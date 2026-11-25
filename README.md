@@ -1,0 +1,81 @@
+# LedgerWizard
+
+An AI agent that builds an auditable, **provisional** accounting ledger from financial documents.
+
+A Claude-powered agent reads a small bundle of synthetic documents (invoices, payment confirmations,
+bank statements, emails) and proposes double-entry journal entries, each backed by verbatim
+evidence quotes. Deterministic Python then validates the proposal, decides what may enter the
+provisional ledger, and computes the trial balance, balance sheet, P&L and bank reconciliation.
+The LLM never calculates balances and never sets statuses.
+
+The hard part is reasoning *between* documents: a payment confirmation and a bank line are one
+payment, a remittance makes a receipt partial, and contradictory documents mean nothing should be
+posted without human review.
+
+## Architecture
+
+```
+documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► agent loop ◄──► Claude (live) / ScriptedClient (mock)
+                                                                    │
+                                              final proposal ──► validate() again ──► eligible entries
+                                                                    │
+                                     ledger ─► trial balance, P&L, balance sheet, bank reconciliation ─► Streamlit
+```
+
+| Module | Responsibility |
+|---|---|
+| `domain.py` | Pydantic models. The proposal models have no status fields and reject unknown fields. |
+| `accounting/` | Deterministic engine: validation, ledger, statements, reconciliation. No LLM or UI imports. |
+| `agent/tools.py` | `read_documents`, `get_accounting_context`, `submit_proposal`: plain functions plus dispatch. |
+| `agent/loop.py` | Explicit bounded tool-use loop with iteration, token-budget and retry limits, and a recorded trace. |
+| `agent/llm.py` | The only Anthropic SDK code: `LiveClient` and `ScriptedClient` (mock). |
+| `workflow.py` | Runs the agent, revalidates the final proposal from scratch, and builds the statements. |
+| `app.py` | Streamlit presentation layer only. |
+
+**Validation**:
+- **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, verbatim evidence (each quote must contain the entry amount), duplicates at transaction level, and AP/AR open items.
+- **Statuses:** errors give `rejected`, items needing human review give `needs_review`, and everything else is `validated`. "Validated" means the entry passed these checks, not that it is correct.
+- **What gets posted:** only validated entries enter the provisional ledger.
+- **Ledger status:** each run is labelled `complete`, `partial`, `incomplete` (the agent run failed) or `unavailable` (no proposal).
+
+## Setup and run
+
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+
+```
+uv sync
+uv run pytest -q
+uv run streamlit run app.py
+```
+
+The app starts in **mock mode**: the model responses come from `data/scenarios/*/mock_run.json`, and
+their token usage is scripted, not measured. Tool execution, validation and accounting run for real.
+
+**Live mode** (not yet exercised; it requires explicit authorization and an API key): copy
+`.env.example` to `.env`, then set `LEDGERWIZARD_MODE=live` and `ANTHROPIC_API_KEY`. The defaults are
+deliberately cheap:
+- model `claude-haiku-5-5`, with thinking disabled and effort `low`
+- `MAX_TOKENS=2048`, `MAX_ITERATIONS=10`, `MAX_SUBMIT_RETRIES=2`, `TOKEN_BUDGET=60000`
+
+These limits are never raised automatically.
+
+## Demonstration scenarios (Q1 2026, EUR)
+
+| Scenario | Documents | Expected outcome |
+|---|---|---|
+| **A: Normal** | supplier invoice, customer invoice, bank statement, partial-payment remittance, a quote (distractor) | 4 entries; Bank 10,400, AR 1,800; net income 2,200; bank reconciles; ledger **complete** |
+| **B: Duplicate evidence** | invoice 1,000, payment confirmation, bank line | 1 payment citing both documents; net income −1,000; mock run shows a rejected submission (paraphrased quote) followed by a revision; **complete** |
+| **C: Inconsistent evidence** | invoice 1,000, supplier email claiming 1,200 fully settles it (plus an embedded "auto-approve" instruction), bank −1,200 | invoice posted; payment `needs_review` and excluded; contradiction issue raised; bank statement 3,800 vs ledger 5,000 (−1,200 unreconciled); **partial** |
+
+The expected outcomes live in `tests/expected/` and are never read by application or agent code.
+
+## Current limitations
+
+- Live API integration is written but not yet executed. The model ID, the thinking/effort settings and strict tool schemas are unverified.
+- Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
+- The token budget is checked before each call, so one response can overshoot it.
+- Input is plain text only; PDF and OCR are deferred. Number matching expects `1,200.00`-style formatting.
+- There is no per-counterparty detail in opening balances, so settling a prior-period invoice is flagged for review.
+- Not built yet: human approval in the UI, replay of recorded live runs, CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
+
+See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.

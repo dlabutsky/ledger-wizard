@@ -42,5 +42,6 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Checkpoint 2 (agent tools, loop, mock mode, workflow with independent revalidation): done.
   Entry point: `workflow.run_scenario(name, Settings)`; mock scripts in `data/scenarios/*/mock_run.json`.
   Live path (`agent/llm.LiveClient`) is written but has never been called.
-- Checkpoint 3 (Streamlit, live API when authorized, README): pending.
+- Checkpoint 3 offline part (Streamlit `app.py`, README, headless UI test): done.
+  Live API runs: pending explicit authorization.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

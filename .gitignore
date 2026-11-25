@@ -29,3 +29,6 @@ data/private/
 
 # Agent run traces
 runs/
+
+# Local Claude Code config
+.claude/

@@ -1,0 +1,11 @@
+ALPINE BANK - ACCOUNT STATEMENT
+Account holder:    Alpine Analytics GmbH
+Account:           Business current account (EUR)
+Statement period:  2026-02-01 to 2026-02-28
+
+Opening balance 2026-02-01: 5,000.00
+
+Date        Reference   Description                                  Amount
+2026-02-25  TRX-40877   SEPA transfer Keller Consulting PO-88213   -1,000.00
+
+Closing balance 2026-02-28: 4,000.00

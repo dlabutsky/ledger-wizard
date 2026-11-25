@@ -1,0 +1,12 @@
+ALPINE BANK - ACCOUNT STATEMENT
+Account holder:    Alpine Analytics GmbH
+Account:           Business current account (EUR)
+Statement period:  2026-03-01 to 2026-03-31
+
+Opening balance 2026-03-01: 10,000.00
+
+Date        Reference   Description                                  Amount
+2026-03-20  TRX-55012   Transfer to Northwind IT Services NW-118     -800.00
+2026-03-28  TRX-55107   Incoming Contoso Retail AG SI-0042          1,200.00
+
+Closing balance 2026-03-31: 10,400.00

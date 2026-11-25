@@ -1,0 +1,44 @@
+# LedgerWizard — development instructions
+
+AI accounting/reconciliation agent portfolio MVP. Product brief: `docs/PROJECT_BRIEF.md`.
+Approved plan & progress: see "Status" below; keep this file current at each checkpoint.
+
+## Commands
+- `uv run pytest -q` — all tests (offline, no API calls)
+- `uv add <pkg>` — dependencies (Python 3.14, Windows)
+
+## Architecture rules
+- Layers: `domain` ← `accounting` ← `agent` ← `workflow` ← `app.py`. No upward imports.
+- `accounting/` never imports anthropic, streamlit or agent code. Only `agent/llm.py` imports `anthropic`.
+- Streamlit (`app.py`) is presentation only: no accounting math, no agent orchestration.
+- Agent tools are pure functions over (context, documents, input); keep them framework-free.
+
+## Accounting invariants
+- Money is `Decimal`, max 2 dp, never float. Balances are signed: debit positive.
+- The LLM proposes (`domain.Proposal`, no status fields, `extra="forbid"`). Statuses come only from
+  `accounting/validation.validate()`, recomputed from scratch; never trust an earlier result or model text.
+- Only `validated` entries (+ entries a human explicitly approved) enter the provisional ledger; rejected never.
+- Agent flags (low confidence, issues) may only downgrade a status.
+- Duplicates are judged at transaction level (same amount-bearing span, payment_ref, or
+  counterparty+amount+date) and go to review; reusing a document is not by itself a duplicate.
+- Never invent amounts/fees to make things balance; unresolved differences stay visible
+  (e.g. bank reconciliation difference). No suspense account in the MVP.
+- All statements are labelled PROVISIONAL.
+
+## Data rules
+- `data/scenarios/<name>/` = agent-visible inputs (+ `mock_run.json` for mock mode).
+- `tests/expected/*.json` = gold outcomes, read by tests only. Never load them from app/agent code.
+- Synthetic documents only. Never commit `.env`, keys, or real financial data.
+
+## Cost rules (runtime and development)
+- No live API calls without explicit user authorization.
+- Default model: cheapest Haiku; thinking off/lowest effort; limits from `.env`
+  (MAX_TOKENS=2048, MAX_ITERATIONS=10, MAX_SUBMIT_RETRIES=2, TOKEN_BUDGET). Never auto-raise
+  limits or switch to Sonnet/Opus — ask first.
+- Development: targeted reads/changes, no subagents unless necessary, concise reports.
+
+## Status
+- Checkpoint 1 (deterministic core, scenarios, validation, tests): done.
+- Checkpoint 2 (agent tools, loop, mock mode, workflow): next.
+- Checkpoint 3 (Streamlit, live API when authorized, README): pending.
+- Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

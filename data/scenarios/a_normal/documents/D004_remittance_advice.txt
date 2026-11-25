@@ -1,0 +1,12 @@
+From:    accounts.payable@contoso-retail.example
+To:      billing@alpine-analytics.example
+Date:    2026-03-28
+Subject: Remittance advice - SI-0042
+
+Hello,
+
+we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042 (invoice total EUR 3,000.00).
+The remaining balance of EUR 1,800.00 will be paid in April 2026.
+
+Kind regards,
+Contoso Retail AG, Accounts Payable

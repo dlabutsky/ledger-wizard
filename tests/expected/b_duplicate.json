@@ -1,0 +1,42 @@
+{
+  "_note": "Gold outcome for tests only. Never load this from application or agent code.",
+  "proposal": {
+    "entries": [
+      {
+        "entry_id": "E1", "date": "2026-02-10", "description": "Keller strategy workshop",
+        "event_type": "supplier_invoice", "document_ref": "KC-2026-031",
+        "lines": [
+          {"account": "6100", "side": "debit", "amount": "1000.00"},
+          {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Keller Consulting"}
+        ],
+        "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 1,000.00"}]
+      },
+      {
+        "entry_id": "E2", "date": "2026-02-25", "description": "Payment of KC-2026-031",
+        "event_type": "supplier_payment", "document_ref": "KC-2026-031", "payment_ref": "PO-88213",
+        "lines": [
+          {"account": "2000", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
+          {"account": "1000", "side": "credit", "amount": "1000.00"}
+        ],
+        "evidence": [
+          {"doc_id": "D002", "quote": "Amount: EUR 1,000.00"},
+          {"doc_id": "D003", "quote": "2026-02-25 TRX-40877 SEPA transfer Keller Consulting PO-88213 -1,000.00"}
+        ]
+      }
+    ],
+    "issues": [],
+    "bank_balances": [
+      {"account": "1000", "date": "2026-02-28", "balance": "4000.00",
+       "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"}}
+    ]
+  },
+  "expected": {
+    "statuses": {"E1": "validated", "E2": "validated"},
+    "closing_balances": {"1000": "4000.00", "2000": "0.00", "3000": "-5000.00", "6100": "1000.00"},
+    "net_income": "-1000.00",
+    "total_assets": "4000.00",
+    "total_liabilities": "0.00",
+    "total_equity": "4000.00",
+    "bank_reconciliation": {"status": "reconciled", "statement_balance": "4000.00", "ledger_balance": "4000.00", "difference": "0.00"}
+  }
+}

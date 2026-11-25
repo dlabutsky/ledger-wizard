@@ -1,0 +1,57 @@
+company = "Alpine Analytics GmbH"
+currency = "EUR"
+period_start = 2026-01-01
+period_end = 2026-03-31
+
+policies = [
+  "Accrual basis: recognise expenses when a supplier invoice is received for services delivered in the period, and revenue when a customer invoice is issued for services delivered in the period.",
+  "Record exactly one journal entry per economic event. Payment confirmations, remittance advices and bank statement lines are evidence of settlements, not separate events.",
+  "Do not record fees, discounts, write-offs or other adjustments unless a document explicitly states them.",
+  "Quotes, offers and purchase orders do not create accounting entries.",
+  "Supplier and customer balances are tracked per counterparty and invoice number (document_ref).",
+]
+
+accounts = [
+  { code = "1000", name = "Bank", type = "asset", control = "bank" },
+  { code = "1100", name = "Accounts Receivable", type = "asset", control = "ar" },
+  { code = "1500", name = "Equipment", type = "asset" },
+  { code = "2000", name = "Accounts Payable", type = "liability", control = "ap" },
+  { code = "3000", name = "Share Capital", type = "equity" },
+  { code = "3100", name = "Retained Earnings", type = "equity" },
+  { code = "4000", name = "Service Revenue", type = "revenue" },
+  { code = "6100", name = "Consulting Expense", type = "expense" },
+  { code = "6200", name = "IT Services Expense", type = "expense" },
+  { code = "6300", name = "Marketing Expense", type = "expense" },
+  { code = "6400", name = "Office Expense", type = "expense" },
+]
+
+# Signed: debit positive, credit negative. Must net to zero.
+[opening_balances]
+"1000" = "10000.00"
+"3000" = "-10000.00"
+
+# Allowed account classes per event type (class = control kind if any, else account type).
+[posting_rules.supplier_invoice]
+kind = "recognition"
+debit = ["expense"]
+credit = ["ap"]
+
+[posting_rules.customer_invoice]
+kind = "recognition"
+debit = ["ar"]
+credit = ["revenue"]
+
+[posting_rules.supplier_payment]
+kind = "settlement"
+debit = ["ap"]
+credit = ["bank"]
+
+[posting_rules.customer_payment]
+kind = "settlement"
+debit = ["bank"]
+credit = ["ar"]
+
+# UI metadata only; not part of the accounting context given to the agent.
+[scenario]
+title = "A - Normal accounting workflow"
+description = "Supplier invoice and payment, customer invoice with a partial customer payment, a bank statement, and one non-accounting document."

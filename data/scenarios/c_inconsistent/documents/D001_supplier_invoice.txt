@@ -1,0 +1,15 @@
+BRIGHTLINE MARKETING
+Leopoldstrasse 50, 80802 Munich, Germany
+
+INVOICE
+
+Invoice No:      BM-552
+Invoice date:    2026-02-05
+Bill to:         Alpine Analytics GmbH
+Service period:  February 2026
+
+Description                                   Amount (EUR)
+Product launch campaign design                    1,000.00
+
+Total due: EUR 1,000.00
+Payment terms: 14 days net

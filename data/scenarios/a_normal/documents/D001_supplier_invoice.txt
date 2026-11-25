@@ -1,0 +1,15 @@
+NORTHWIND IT SERVICES GmbH
+Industriestrasse 12, 80331 Munich, Germany
+
+INVOICE
+
+Invoice No:      NW-118
+Invoice date:    2026-03-03
+Bill to:         Alpine Analytics GmbH
+Service period:  March 2026
+
+Description                                   Amount (EUR)
+IT support and maintenance, March 2026              800.00
+
+Total due: EUR 800.00
+Payment terms: 30 days net. Please quote NW-118 with your payment.

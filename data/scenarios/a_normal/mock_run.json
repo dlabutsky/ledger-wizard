@@ -1,0 +1,61 @@
+{
+  "_note": "Scripted model responses for MOCK mode only (never shown to the agent). Usage numbers are illustrative, not measured.",
+  "responses": [
+    {
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens": 1500, "output_tokens": 90},
+      "content": [
+        {"type": "text", "text": "Loading the accounting context and all five documents."},
+        {"type": "tool_use", "id": "toolu_a1", "name": "get_accounting_context", "input": {}},
+        {"type": "tool_use", "id": "toolu_a2", "name": "read_documents", "input": {"doc_ids": ["D001", "D002", "D003", "D004", "D005"]}}
+      ]
+    },
+    {
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens": 3300, "output_tokens": 1150},
+      "content": [
+        {"type": "text", "text": "Four economic events: two invoices and two settlements. D003 and D004 describe the same customer receipt. D005 is a quote and creates no entry."},
+        {"type": "tool_use", "id": "toolu_a3", "name": "submit_proposal", "input": {
+          "entries": [
+            {"entry_id": "E1", "date": "2026-03-03", "description": "Northwind IT support March 2026",
+             "event_type": "supplier_invoice", "document_ref": "NW-118", "payment_ref": null, "currency": "EUR",
+             "lines": [
+               {"account": "6200", "side": "debit", "amount": "800.00", "counterparty": null},
+               {"account": "2000", "side": "credit", "amount": "800.00", "counterparty": "Northwind IT Services GmbH"}],
+             "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 800.00"}],
+             "explanation": "IT services received in March; expense and payable.", "confidence": "high"},
+            {"entry_id": "E2", "date": "2026-03-10", "description": "Invoice SI-0042 to Contoso Retail AG",
+             "event_type": "customer_invoice", "document_ref": "SI-0042", "payment_ref": null, "currency": "EUR",
+             "lines": [
+               {"account": "1100", "side": "debit", "amount": "3000.00", "counterparty": "Contoso Retail AG"},
+               {"account": "4000", "side": "credit", "amount": "3000.00", "counterparty": null}],
+             "evidence": [{"doc_id": "D002", "quote": "Total due: EUR 3,000.00"}],
+             "explanation": "Consulting delivered Feb-Mar; revenue and receivable.", "confidence": "high"},
+            {"entry_id": "E3", "date": "2026-03-20", "description": "Payment of NW-118",
+             "event_type": "supplier_payment", "document_ref": "NW-118", "payment_ref": "TRX-55012", "currency": "EUR",
+             "lines": [
+               {"account": "2000", "side": "debit", "amount": "800.00", "counterparty": "Northwind IT Services GmbH"},
+               {"account": "1000", "side": "credit", "amount": "800.00", "counterparty": null}],
+             "evidence": [{"doc_id": "D003", "quote": "2026-03-20  TRX-55012   Transfer to Northwind IT Services NW-118     -800.00"}],
+             "explanation": "Bank line settles NW-118 in full.", "confidence": "high"},
+            {"entry_id": "E4", "date": "2026-03-28", "description": "Partial receipt for SI-0042",
+             "event_type": "customer_payment", "document_ref": "SI-0042", "payment_ref": "TRX-55107", "currency": "EUR",
+             "lines": [
+               {"account": "1000", "side": "debit", "amount": "1200.00", "counterparty": null},
+               {"account": "1100", "side": "credit", "amount": "1200.00", "counterparty": "Contoso Retail AG"}],
+             "evidence": [
+               {"doc_id": "D003", "quote": "2026-03-28  TRX-55107   Incoming Contoso Retail AG SI-0042          1,200.00"},
+               {"doc_id": "D004", "quote": "we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042"}],
+             "explanation": "Partial payment; EUR 1,800.00 remains open per the remittance advice.", "confidence": "high"}
+          ],
+          "issues": [],
+          "bank_balances": [
+            {"account": "1000", "date": "2026-03-31", "balance": "10400.00",
+             "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-03-31: 10,400.00"}}
+          ],
+          "summary": "4 entries; D005 (quote) not booked."
+        }}
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ description = "AI agent that builds an auditable, provisional accounting ledger 
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "anthropic>=2.14.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
 ]

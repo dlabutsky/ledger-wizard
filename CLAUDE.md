@@ -39,6 +39,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 
 ## Status
 - Checkpoint 1 (deterministic core, scenarios, validation, tests): done.
-- Checkpoint 2 (agent tools, loop, mock mode, workflow): next.
+- Checkpoint 2 (agent tools, loop, mock mode, workflow with independent revalidation): done.
+  Entry point: `workflow.run_scenario(name, Settings)`; mock scripts in `data/scenarios/*/mock_run.json`.
+  Live path (`agent/llm.LiveClient`) is written but has never been called.
 - Checkpoint 3 (Streamlit, live API when authorized, README): pending.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

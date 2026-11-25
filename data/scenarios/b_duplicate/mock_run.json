@@ -1,0 +1,79 @@
+{
+  "_note": "Scripted model responses for MOCK mode only (never shown to the agent). The first submission paraphrases a quote, so it is rejected and then revised. Usage numbers are illustrative, not measured.",
+  "responses": [
+    {
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens": 1450, "output_tokens": 80},
+      "content": [
+        {"type": "tool_use", "id": "toolu_b1", "name": "get_accounting_context", "input": {}},
+        {"type": "tool_use", "id": "toolu_b2", "name": "read_documents", "input": {"doc_ids": ["D001", "D002", "D003"]}}
+      ]
+    },
+    {
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens": 2600, "output_tokens": 700},
+      "content": [
+        {"type": "text", "text": "D002 (payment order PO-88213) and the D003 bank line with the same reference are one payment."},
+        {"type": "tool_use", "id": "toolu_b3", "name": "submit_proposal", "input": {
+          "entries": [
+            {"entry_id": "E1", "date": "2026-02-10", "description": "Keller Consulting workshop",
+             "event_type": "supplier_invoice", "document_ref": "KC-2026-031", "payment_ref": null, "currency": "EUR",
+             "lines": [
+               {"account": "6100", "side": "debit", "amount": "1000.00", "counterparty": null},
+               {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Keller Consulting"}],
+             "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 1,000.00"}],
+             "explanation": "Consulting received in February.", "confidence": "high"},
+            {"entry_id": "E2", "date": "2026-02-25", "description": "Payment of KC-2026-031",
+             "event_type": "supplier_payment", "document_ref": "KC-2026-031", "payment_ref": "PO-88213", "currency": "EUR",
+             "lines": [
+               {"account": "2000", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
+               {"account": "1000", "side": "credit", "amount": "1000.00", "counterparty": null}],
+             "evidence": [
+               {"doc_id": "D002", "quote": "Payment of EUR 1,000.00 to Keller Consulting executed"},
+               {"doc_id": "D003", "quote": "SEPA transfer Keller Consulting PO-88213 -1,000.00"}],
+             "explanation": "One payment confirmed by two documents.", "confidence": "high"}
+          ],
+          "issues": [],
+          "bank_balances": [
+            {"account": "1000", "date": "2026-02-28", "balance": "4000.00",
+             "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"}}
+          ],
+          "summary": "2 entries; payment evidenced by D002 and D003."
+        }}
+      ]
+    },
+    {
+      "stop_reason": "tool_use",
+      "usage": {"input_tokens": 3500, "output_tokens": 700},
+      "content": [
+        {"type": "text", "text": "The D002 quote was paraphrased; replacing it with verbatim text."},
+        {"type": "tool_use", "id": "toolu_b4", "name": "submit_proposal", "input": {
+          "entries": [
+            {"entry_id": "E1", "date": "2026-02-10", "description": "Keller Consulting workshop",
+             "event_type": "supplier_invoice", "document_ref": "KC-2026-031", "payment_ref": null, "currency": "EUR",
+             "lines": [
+               {"account": "6100", "side": "debit", "amount": "1000.00", "counterparty": null},
+               {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Keller Consulting"}],
+             "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 1,000.00"}],
+             "explanation": "Consulting received in February.", "confidence": "high"},
+            {"entry_id": "E2", "date": "2026-02-25", "description": "Payment of KC-2026-031",
+             "event_type": "supplier_payment", "document_ref": "KC-2026-031", "payment_ref": "PO-88213", "currency": "EUR",
+             "lines": [
+               {"account": "2000", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
+               {"account": "1000", "side": "credit", "amount": "1000.00", "counterparty": null}],
+             "evidence": [
+               {"doc_id": "D002", "quote": "Amount:             EUR 1,000.00"},
+               {"doc_id": "D003", "quote": "SEPA transfer Keller Consulting PO-88213   -1,000.00"}],
+             "explanation": "One payment confirmed by two documents.", "confidence": "high"}
+          ],
+          "issues": [],
+          "bank_balances": [
+            {"account": "1000", "date": "2026-02-28", "balance": "4000.00",
+             "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"}}
+          ],
+          "summary": "2 entries; payment evidenced by D002 and D003."
+        }}
+      ]
+    }
+  ]
+}

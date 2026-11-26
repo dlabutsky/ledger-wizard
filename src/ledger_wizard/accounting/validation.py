@@ -53,8 +53,9 @@ def validate(
         findings[i] += ev_findings
 
     _check_duplicates(entries, spans, context, findings)
-    _check_open_items(entries, context, findings)
     general = _apply_agent_flags(proposal, docs, findings)
+    # Last: settlements depend on the final eligibility of their recognition entries.
+    _check_open_items(entries, context, findings)
 
     assessments = [
         EntryAssessment(entry_id=e.entry_id, status=_status(f), findings=f, evidence=s)
@@ -235,9 +236,11 @@ def _check_open_items(
 ) -> None:
     """Replay AP/AR open items per (counterparty, document_ref); flag over-settlement.
 
-    Only entries without errors take part. Recognitions open items, settlements
-    (in date order) reduce them. Settling more than is open, or settling an
-    unknown item, needs review. Partial payments are fine.
+    Entries with errors are ignored. Only recognitions that are themselves eligible
+    for posting open items. Events are replayed in date order. A settlement needs
+    review if it exceeds the open amount, precedes its recognition, depends on a
+    non-eligible recognition, or settles an unknown item. Partial payments are fine.
+    Runs after duplicate and agent-flag checks so their review findings count.
     """
 
     def control_amount(entry: JournalEntry) -> Decimal:
@@ -251,26 +254,45 @@ def _check_open_items(
     def key(entry: JournalEntry) -> tuple[str, str]:
         return ((entry.counterparty or "").strip().casefold(), entry.document_ref.strip().casefold())
 
-    eligible = [
+    def kind(e: JournalEntry) -> str:
+        return context.posting_rules[e.event_type].kind
+
+    # Entries with errors never post; skip them entirely.
+    candidates = [
         (i, e)
         for i, e in enumerate(entries)
         if e.event_type in context.posting_rules and not any(f.severity == E for f in findings[i])
     ]
-    open_items: dict[tuple[str, str], Decimal] = {}
-    for _, e in eligible:
-        if context.posting_rules[e.event_type].kind == "recognition":
-            open_items[key(e)] = open_items.get(key(e), Decimal(0)) + control_amount(e)
+    # A recognition opens an item only if it will itself post (no review flags either).
+    blocked: dict[tuple[str, str], str] = {}  # key -> entry_id of a non-eligible recognition
+    later: dict[tuple[str, str], str] = {}  # key -> entry_id of an eligible recognition
+    not_eligible: set[int] = set()
+    for i, e in candidates:
+        if kind(e) == "recognition":
+            if any(f.severity == R for f in findings[i]):
+                blocked.setdefault(key(e), e.entry_id)
+                not_eligible.add(i)
+            else:
+                later.setdefault(key(e), e.entry_id)
 
-    settlements = [
-        (i, e) for i, e in eligible if context.posting_rules[e.event_type].kind == "settlement"
-    ]
-    for i, e in sorted(settlements, key=lambda t: (t[1].date, t[0])):
-        amount = control_amount(e)
+    # Chronological replay; on the same date a recognition comes before a settlement.
+    open_items: dict[tuple[str, str], Decimal] = {}
+    for i, e in sorted(candidates, key=lambda t: (t[1].date, kind(t[1]) != "recognition", t[0])):
         k = key(e)
+        if kind(e) == "recognition":
+            if i not in not_eligible:
+                open_items[k] = open_items.get(k, Decimal(0)) + control_amount(e)
+            continue
+        amount = control_amount(e)
         if k not in open_items:
-            findings[i].append(
-                _f(R, "open_item", f"no open item {e.document_ref} for {e.counterparty} in this proposal", e)
-            )
+            if k in later:
+                msg = (f"dated before recognition {later[k]} of {e.document_ref}; "
+                       "prepayments are not supported in this MVP")
+            elif k in blocked:
+                msg = f"recognition {blocked[k]} of {e.document_ref} is not eligible for posting"
+            else:
+                msg = f"no open item {e.document_ref} for {e.counterparty} in this proposal"
+            findings[i].append(_f(R, "open_item", msg, e))
             continue
         remaining = open_items[k]
         if amount > remaining:

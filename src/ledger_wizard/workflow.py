@@ -103,12 +103,23 @@ def build_result(
     recs = bank_reconciliation(ctx, run.proposal.bank_balances, posted, docs)
     for r in recs:
         if r.status != "reconciled":
-            notes.append(f"Bank {r.account} at {r.date}: {r.status} (difference {r.difference}). {r.note}".strip())
+            notes.append(
+                f"Bank {r.account} at {r.date} ({r.doc_id}): {r.status} (difference {r.difference}). {r.note}".strip()
+            )
+    issues = run.proposal.issues
+    if issues:
+        notes.append(f"{len(issues)} unresolved issue(s) raised by the agent require human review.")
+    if not run.proposal.entries:
+        notes.append("No accounting events were proposed.")
 
+    # COMPLETE only if: the run succeeded, every entry validated and posted, no open
+    # issues, and every bank statement reconciles against a verified closing balance.
+    # (Bank statements without a verified claim appear in recs as 'unavailable'.)
     if not run.accepted:
         status: LedgerStatus = "incomplete"
     elif (
         excluded
+        or issues
         or any(a.status != EntryStatus.VALIDATED for a in report.assessments)
         or any(r.status != "reconciled" for r in recs)
     ):

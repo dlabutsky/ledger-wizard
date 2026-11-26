@@ -44,4 +44,6 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Live path (`agent/llm.LiveClient`) is written but has never been called.
 - Checkpoint 3 offline part (Streamlit `app.py`, README, headless UI test): done.
   Live API runs: pending explicit authorization.
+- Reliability checkpoint (5 review findings: ledger status, settlement dependencies, verified bank
+  closing balances, chronological open items, accepted-proposal guard): done.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

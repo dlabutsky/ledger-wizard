@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Iterable
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel
 
-from ledger_wizard.accounting.evidence import amounts_in, locate_quote
+from ledger_wizard.accounting.evidence import locate_quote, normalize
 from ledger_wizard.accounting.ledger import ZERO, post
 from ledger_wizard.domain import (
     AccountingContext,
@@ -89,11 +90,65 @@ def balance_sheet(context: AccountingContext, balances: dict[str, Decimal]) -> B
 class BankReconciliation(BaseModel):
     account: str
     date: dt.date
-    statement_balance: Decimal  # as read from the source document
+    statement_balance: Decimal | None  # as read from the source document
     ledger_balance: Decimal  # provisional ledger, same date
     difference: Decimal | None  # statement - ledger; None if claim unverified
-    status: Literal["reconciled", "unreconciled", "unverified"]
+    status: Literal["reconciled", "unreconciled", "unverified", "unavailable"]
+    doc_id: str | None = None
     note: str = ""
+
+
+class ClosingBalance(NamedTuple):
+    date: dt.date
+    amount: Decimal
+    start: int  # span of the closing-balance line in the normalized text
+    end: int
+
+
+# Matches our synthetic statement format: "Closing balance 2026-02-28: 4,000.00" (sign kept).
+_CLOSING = re.compile(r"closing balance (\d{4}-\d{2}-\d{2}) ?: ?(-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})")
+
+
+def statement_closing_balance(doc: SourceDocument) -> ClosingBalance | None:
+    """The single closing balance stated in a bank statement, or None if absent/ambiguous.
+
+    Deliberately narrow: recognises only the synthetic statement format used here.
+    """
+    matches = list(_CLOSING.finditer(normalize(doc.text)))
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    return ClosingBalance(
+        dt.date.fromisoformat(m.group(1)), Decimal(m.group(2).replace(",", "")), m.start(), m.end()
+    )
+
+
+def _is_bank_statement(doc: SourceDocument) -> bool:
+    return doc.doc_type == "bank_statement" or "closing balance" in normalize(doc.text)
+
+
+def _verify_claim(
+    claim: BankBalanceClaim, context: AccountingContext, docs: dict[str, SourceDocument]
+) -> str:
+    """Empty string if the claim is the statement's own closing balance, else the problem."""
+    acc = context.account(claim.account)
+    doc = docs.get(claim.evidence.doc_id)
+    if acc is None or acc.control != "bank":
+        return f"{claim.account} is not a bank account"
+    if doc is None:
+        return f"unknown document {claim.evidence.doc_id}"
+    closing = statement_closing_balance(doc)
+    if closing is None:
+        return "no unambiguous closing balance found in the document"
+    span = locate_quote(claim.evidence.quote, doc.text)
+    if span is None or span[1] <= closing.start or span[0] >= closing.end:
+        return "quote is not the statement's closing balance line"
+    if claim.date != closing.date or claim.balance != closing.amount:
+        return (
+            f"claimed {claim.balance} on {claim.date} does not match the statement closing "
+            f"balance {closing.amount} on {closing.date}"
+        )
+    return ""
 
 
 def bank_reconciliation(
@@ -102,24 +157,21 @@ def bank_reconciliation(
     posted_entries: list[JournalEntry],
     documents: list[SourceDocument],
 ) -> list[BankReconciliation]:
-    """Compare statement balances (grounded in documents) with the provisional ledger."""
+    """Compare verified statement closing balances with the provisional ledger.
+
+    A claim counts only if it matches the closing balance independently found in
+    the cited statement (amount, sign, date, line). Every bank statement without
+    such a claim yields an 'unavailable' result, never a silent pass.
+    """
     docs = {d.doc_id: d for d in documents}
     result = []
+    covered: set[str] = set()
     for claim in claims:
         ledger_bal = post(context.opening_balances, posted_entries, as_of=claim.date).get(
             claim.account, ZERO
         )
-        acc = context.account(claim.account)
-        doc = docs.get(claim.evidence.doc_id)
-        problem = ""
-        if acc is None or acc.control != "bank":
-            problem = f"{claim.account} is not a bank account"
-        elif doc is None:
-            problem = f"unknown document {claim.evidence.doc_id}"
-        elif locate_quote(claim.evidence.quote, doc.text) is None:
-            problem = "quoted balance not found verbatim in document"
-        elif abs(claim.balance) not in amounts_in(claim.evidence.quote):
-            problem = "quote does not contain the claimed balance"
+        problem = _verify_claim(claim, context, docs)
+        covered.add(claim.evidence.doc_id)
         if problem:
             result.append(
                 BankReconciliation(
@@ -129,6 +181,7 @@ def bank_reconciliation(
                     ledger_balance=ledger_bal,
                     difference=None,
                     status="unverified",
+                    doc_id=claim.evidence.doc_id,
                     note=problem,
                 )
             )
@@ -142,6 +195,27 @@ def bank_reconciliation(
                 ledger_balance=ledger_bal,
                 difference=diff,
                 status="reconciled" if diff == 0 else "unreconciled",
+                doc_id=claim.evidence.doc_id,
+            )
+        )
+
+    bank_accounts = [a.code for a in context.accounts if a.control == "bank"]
+    for doc in documents:
+        if doc.doc_id in covered or not _is_bank_statement(doc):
+            continue
+        closing = statement_closing_balance(doc)
+        as_of = closing.date if closing else context.period_end
+        account = bank_accounts[0] if len(bank_accounts) == 1 else "?"
+        result.append(
+            BankReconciliation(
+                account=account,
+                date=as_of,
+                statement_balance=None,
+                ledger_balance=post(context.opening_balances, posted_entries, as_of=as_of).get(account, ZERO),
+                difference=None,
+                status="unavailable",
+                doc_id=doc.doc_id,
+                note="no verified closing balance reported for this statement",
             )
         )
     return result

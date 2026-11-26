@@ -169,7 +169,10 @@ def test_partial_payments_from_one_statement_are_fine(scenario_b):
 
 
 def test_overpayment_and_unknown_open_item_need_review(scenario_b):
-    docs = scenario_b.documents + [SourceDocument(doc_id="D010", filename="x.txt", text=PARTIALS_STATEMENT)]
+    docs = scenario_b.documents + [
+        SourceDocument(doc_id="D010", filename="x.txt", text=PARTIALS_STATEMENT),
+        SourceDocument(doc_id="D011", filename="y.txt", text="Invoice KC-2026-031. Total due: EUR 900.00"),
+    ]
     p1 = payment(amount="400.00", date="2026-02-20", payment_ref="TRX-1",
                  evidence=[{"doc_id": "D010", "quote": "TRX-1 Keller Consulting KC-2026-031 partial -400.00"}])
     p2 = payment(amount="600.00", entry_id="E3", date="2026-02-27", payment_ref="TRX-2",
@@ -179,7 +182,8 @@ def test_overpayment_and_unknown_open_item_need_review(scenario_b):
     _, a = check(scenario_b, invoice(lines=[
         {"account": "6100", "side": "debit", "amount": "900.00"},
         {"account": "2000", "side": "credit", "amount": "900.00", "counterparty": "Keller Consulting"},
-    ], evidence=[{"doc_id": "D001", "quote": "Strategy consulting workshop (2 days) 1,000.00"}]), p1, p2, p3, docs=docs)
+    ], evidence=[{"doc_id": "D011", "quote": "Total due: EUR 900.00"}]), p1, p2, p3, docs=docs)
+    assert a["E1"].status == "validated"
     assert a["E2"].status == "validated"
     assert "open_item" in categories(a["E3"])  # 600 > remaining 500
     assert "open_item" in categories(a["E4"])  # settles KC-2026-031 a 3rd time / unexplained

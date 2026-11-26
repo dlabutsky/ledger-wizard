@@ -84,6 +84,12 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
         if response.stop_reason == "tool_use":
             results, accepted = [], False
             for block in (b for b in response.content if b.type == "tool_use"):
+                if accepted:  # final proposal already accepted: later calls are not executed
+                    run.tool_calls.append(ToolCallRecord(
+                        iteration=run.iterations, name=block.name, input=block.input,
+                        output="not executed: a proposal was already accepted", is_error=True,
+                    ))
+                    continue
                 outcome = toolbox.execute(block.name, block.input)
                 run.tool_calls.append(
                     ToolCallRecord(
@@ -124,6 +130,6 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
         }.get(response.stop_reason, f"stopped:{response.stop_reason}")
         break
 
-    run.proposal = toolbox.last_proposal
+    run.proposal = toolbox.accepted_proposal or toolbox.last_proposal
     run.est_cost_usd = settings.estimate_cost(run.input_tokens, run.output_tokens)
     return run

@@ -184,8 +184,11 @@ class Toolbox:
     documents: list[SourceDocument]
     sent_docs: set[str] = field(default_factory=set)
     last_proposal: Proposal | None = None
+    accepted_proposal: Proposal | None = None  # once set, never replaced
 
     def execute(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        if name == "submit_proposal" and self.accepted_proposal is not None:
+            return ToolOutcome("a proposal was already accepted; further submissions are ignored", is_error=True)
         try:
             if name == "read_documents":
                 content, sent, is_error = read_documents(self.documents, list(args.get("doc_ids", [])), self.sent_docs)
@@ -197,6 +200,8 @@ class Toolbox:
                 result = submit_proposal(self.context, self.documents, args)
                 if result.proposal is not None:
                     self.last_proposal = result.proposal
+                if result.accepted:
+                    self.accepted_proposal = result.proposal
                 return ToolOutcome(result.content, is_error=not result.accepted, accepted=result.accepted)
             return ToolOutcome(f"unknown tool {name}", is_error=True)
         except Exception as exc:  # a tool failure must reach the model, not crash the run

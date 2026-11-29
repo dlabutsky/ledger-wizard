@@ -1,0 +1,47 @@
+{
+  "_note": "Gold outcome for tests only. Never load this from application or agent code.",
+  "proposal": {
+    "entries": [
+      {
+        "entry_id": "E1", "date": "2026-02-05", "description": "Brightline campaign design",
+        "event_type": "supplier_invoice", "document_ref": "BM-552",
+        "lines": [
+          {"account": "6300", "side": "debit", "amount": "1000.00"},
+          {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Brightline Marketing"}
+        ],
+        "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 1,000.00"}]
+      },
+      {
+        "entry_id": "E2", "date": "2026-02-20", "description": "Payment to Brightline (amount disputed)",
+        "event_type": "supplier_payment", "document_ref": "BM-552", "payment_ref": "TRX-41203",
+        "lines": [
+          {"account": "2000", "side": "debit", "amount": "1200.00", "counterparty": "Brightline Marketing"},
+          {"account": "1000", "side": "credit", "amount": "1200.00"}
+        ],
+        "evidence": [
+          {"doc_id": "D003", "quote": "2026-02-20 TRX-41203 Transfer to Brightline Marketing BM-552 -1,200.00"},
+          {"doc_id": "D002", "quote": "thank you for your payment of EUR 1,200.00 received on 2026-02-20, which fully settles invoice BM-552"}
+        ],
+        "confidence": "low"
+      }
+    ],
+    "issues": [
+      {"kind": "contradiction",
+       "description": "Invoice BM-552 is EUR 1,000.00, but EUR 1,200.00 was paid and described as full settlement. The EUR 200.00 difference is unexplained.",
+       "doc_ids": ["D001", "D002", "D003"], "entry_ids": ["E2"]}
+    ],
+    "bank_balances": [
+      {"account": "1000", "date": "2026-02-28", "balance": "3800.00",
+       "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 3,800.00"}}
+    ]
+  },
+  "expected": {
+    "statuses": {"E1": "validated", "E2": "needs_review"},
+    "closing_balances": {"1000": "5000.00", "2000": "-1000.00", "3000": "-5000.00", "6300": "1000.00"},
+    "net_income": "-1000.00",
+    "total_assets": "5000.00",
+    "total_liabilities": "1000.00",
+    "total_equity": "4000.00",
+    "bank_reconciliation": {"status": "unreconciled", "statement_balance": "3800.00", "ledger_balance": "5000.00", "difference": "-1200.00"}
+  }
+}

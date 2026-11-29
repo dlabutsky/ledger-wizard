@@ -26,3 +26,9 @@ htmlcov/
 
 # Local financial documents
 data/private/
+
+# Agent run traces
+runs/
+
+# Local Claude Code config
+.claude/

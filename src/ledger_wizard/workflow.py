@@ -1,0 +1,144 @@
+"""End-to-end workflow: agent run -> independent revalidation -> provisional statements.
+
+Entry point for any interface (Streamlit, CLI, API). Never trusts statuses or
+validation results produced during the agent run: the final proposal is
+revalidated here from scratch.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel
+
+from ledger_wizard.accounting.ledger import (
+    LedgerAccount,
+    TrialBalance,
+    general_ledger,
+    post,
+    trial_balance,
+)
+from ledger_wizard.accounting.statements import (
+    BalanceSheet,
+    BankReconciliation,
+    ProfitAndLoss,
+    balance_sheet,
+    bank_reconciliation,
+    profit_and_loss,
+)
+from ledger_wizard.accounting.validation import eligible_entries, validate
+from ledger_wizard.agent.llm import LiveClient, ScriptedClient
+from ledger_wizard.agent.loop import AgentRun, ModelClient, run_agent
+from ledger_wizard.agent.tools import Toolbox
+from ledger_wizard.config import Settings
+from ledger_wizard.domain import EntryStatus, ValidationReport
+from ledger_wizard.ingestion import SCENARIOS_DIR, Scenario, load_scenario
+
+LedgerStatus = Literal["complete", "partial", "incomplete", "unavailable"]
+
+
+class RunResult(BaseModel):
+    scenario: str
+    run: AgentRun
+    ledger_status: LedgerStatus
+    notes: list[str]
+    report: ValidationReport | None = None
+    posted_entry_ids: list[str] = []
+    excluded: dict[str, str] = {}  # entry_id -> status
+    balances: dict[str, Decimal] = {}
+    general_ledger: list[LedgerAccount] = []
+    trial_balance: TrialBalance | None = None
+    profit_and_loss: ProfitAndLoss | None = None
+    balance_sheet: BalanceSheet | None = None
+    bank_reconciliation: list[BankReconciliation] = []
+
+
+def make_client(scenario_name: str, settings: Settings) -> ModelClient:
+    if settings.mode == "live":
+        return LiveClient(settings)
+    if settings.mode == "mock":
+        return ScriptedClient.from_file(SCENARIOS_DIR / scenario_name / "mock_run.json")
+    raise ValueError(f"unknown mode {settings.mode!r}")
+
+
+def run_scenario(
+    name: str, settings: Settings | None = None, client: ModelClient | None = None
+) -> RunResult:
+    settings = settings or Settings.from_env()
+    scenario = load_scenario(name)
+    client = client or make_client(name, settings)
+    run = run_agent(client, Toolbox(scenario.context, scenario.documents), settings, mode=settings.mode)
+    return build_result(scenario, run)
+
+
+def build_result(
+    scenario: Scenario, run: AgentRun, approved_ids: frozenset[str] = frozenset()
+) -> RunResult:
+    ctx, docs = scenario.context, scenario.documents
+    notes: list[str] = []
+    if not run.accepted:
+        notes.append(
+            f"Agent run did not complete successfully (termination: {run.termination}). "
+            "Statements, if shown, cover only entries that passed validation and are incomplete."
+        )
+    if run.proposal is None:
+        notes.append("No proposal was produced; no provisional statements available.")
+        return RunResult(scenario=scenario.name, run=run, ledger_status="unavailable", notes=notes)
+
+    # Independent revalidation: never reuse the agent-time validation result.
+    report = validate(run.proposal, ctx, docs)
+    posted = eligible_entries(run.proposal, report, approved_ids)
+    posted_ids = {e.entry_id for e in posted}
+    excluded = {
+        a.entry_id: a.status.value for a in report.assessments if a.entry_id not in posted_ids
+    }
+    if excluded:
+        notes.append(
+            f"{len(excluded)} entr{'y' if len(excluded) == 1 else 'ies'} excluded from the provisional "
+            "ledger (rejected or awaiting review)."
+        )
+
+    balances = post(ctx.opening_balances, posted)
+    recs = bank_reconciliation(ctx, run.proposal.bank_balances, posted, docs)
+    for r in recs:
+        if r.status != "reconciled":
+            notes.append(
+                f"Bank {r.account} at {r.date} ({r.doc_id}): {r.status} (difference {r.difference}). {r.note}".strip()
+            )
+    issues = run.proposal.issues
+    if issues:
+        notes.append(f"{len(issues)} unresolved issue(s) raised by the agent require human review.")
+    if not run.proposal.entries:
+        notes.append("No accounting events were proposed.")
+
+    # COMPLETE only if: the run succeeded, every entry validated and posted, no open
+    # issues, and every bank statement reconciles against a verified closing balance.
+    # (Bank statements without a verified claim appear in recs as 'unavailable'.)
+    if not run.accepted:
+        status: LedgerStatus = "incomplete"
+    elif (
+        excluded
+        or issues
+        or any(a.status != EntryStatus.VALIDATED for a in report.assessments)
+        or any(r.status != "reconciled" for r in recs)
+    ):
+        status = "partial"
+    else:
+        status = "complete"
+
+    return RunResult(
+        scenario=scenario.name,
+        run=run,
+        ledger_status=status,
+        notes=notes,
+        report=report,
+        posted_entry_ids=[e.entry_id for e in posted],
+        excluded=excluded,
+        balances=balances,
+        general_ledger=general_ledger(ctx, posted),
+        trial_balance=trial_balance(ctx, balances),
+        profit_and_loss=profit_and_loss(ctx, balances),
+        balance_sheet=balance_sheet(ctx, balances),
+        bank_reconciliation=recs,
+    )

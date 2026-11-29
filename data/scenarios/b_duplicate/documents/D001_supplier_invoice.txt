@@ -1,0 +1,15 @@
+KELLER CONSULTING
+Marienplatz 8, 80331 Munich, Germany
+
+INVOICE
+
+Invoice No:      KC-2026-031
+Invoice date:    2026-02-10
+Bill to:         Alpine Analytics GmbH
+Service period:  February 2026
+
+Description                                   Amount (EUR)
+Strategy consulting workshop (2 days)             1,000.00
+
+Total due: EUR 1,000.00
+Due date: 2026-03-12

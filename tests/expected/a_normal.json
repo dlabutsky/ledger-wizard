@@ -1,0 +1,60 @@
+{
+  "_note": "Gold outcome for tests only. Never load this from application or agent code.",
+  "proposal": {
+    "entries": [
+      {
+        "entry_id": "E1", "date": "2026-03-03", "description": "Northwind IT support March 2026",
+        "event_type": "supplier_invoice", "document_ref": "NW-118",
+        "lines": [
+          {"account": "6200", "side": "debit", "amount": "800.00"},
+          {"account": "2000", "side": "credit", "amount": "800.00", "counterparty": "Northwind IT Services GmbH"}
+        ],
+        "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 800.00"}]
+      },
+      {
+        "entry_id": "E2", "date": "2026-03-10", "description": "Invoice SI-0042 to Contoso",
+        "event_type": "customer_invoice", "document_ref": "SI-0042",
+        "lines": [
+          {"account": "1100", "side": "debit", "amount": "3000.00", "counterparty": "Contoso Retail AG"},
+          {"account": "4000", "side": "credit", "amount": "3000.00"}
+        ],
+        "evidence": [{"doc_id": "D002", "quote": "Total due: EUR 3,000.00"}]
+      },
+      {
+        "entry_id": "E3", "date": "2026-03-20", "description": "Payment of NW-118",
+        "event_type": "supplier_payment", "document_ref": "NW-118", "payment_ref": "TRX-55012",
+        "lines": [
+          {"account": "2000", "side": "debit", "amount": "800.00", "counterparty": "Northwind IT Services GmbH"},
+          {"account": "1000", "side": "credit", "amount": "800.00"}
+        ],
+        "evidence": [{"doc_id": "D003", "quote": "2026-03-20 TRX-55012 Transfer to Northwind IT Services NW-118 -800.00"}]
+      },
+      {
+        "entry_id": "E4", "date": "2026-03-28", "description": "Partial receipt for SI-0042",
+        "event_type": "customer_payment", "document_ref": "SI-0042", "payment_ref": "TRX-55107",
+        "lines": [
+          {"account": "1000", "side": "debit", "amount": "1200.00"},
+          {"account": "1100", "side": "credit", "amount": "1200.00", "counterparty": "Contoso Retail AG"}
+        ],
+        "evidence": [
+          {"doc_id": "D003", "quote": "2026-03-28 TRX-55107 Incoming Contoso Retail AG SI-0042 1,200.00"},
+          {"doc_id": "D004", "quote": "we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042"}
+        ]
+      }
+    ],
+    "issues": [],
+    "bank_balances": [
+      {"account": "1000", "date": "2026-03-31", "balance": "10400.00",
+       "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-03-31: 10,400.00"}}
+    ]
+  },
+  "expected": {
+    "statuses": {"E1": "validated", "E2": "validated", "E3": "validated", "E4": "validated"},
+    "closing_balances": {"1000": "10400.00", "1100": "1800.00", "2000": "0.00", "3000": "-10000.00", "4000": "-3000.00", "6200": "800.00"},
+    "net_income": "2200.00",
+    "total_assets": "12200.00",
+    "total_liabilities": "0.00",
+    "total_equity": "12200.00",
+    "bank_reconciliation": {"status": "reconciled", "statement_balance": "10400.00", "ledger_balance": "10400.00", "difference": "0.00"}
+  }
+}

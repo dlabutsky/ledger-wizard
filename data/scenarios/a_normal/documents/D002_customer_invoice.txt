@@ -1,0 +1,15 @@
+ALPINE ANALYTICS GmbH
+Seestrasse 4, 6300 Zug
+
+INVOICE
+
+Invoice No:      SI-0042
+Invoice date:    2026-03-10
+Customer:        Contoso Retail AG
+Service period:  February - March 2026
+
+Description                                   Amount (EUR)
+Sales data analytics consulting (15 days)         3,000.00
+
+Total due: EUR 3,000.00
+Payment terms: 30 days net.

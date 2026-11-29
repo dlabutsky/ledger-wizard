@@ -1,10 +1,15 @@
 [project]
 name = "ledger-wizard"
 version = "0.1.0"
-description = "Add your description here"
+description = "AI agent that builds an auditable, provisional accounting ledger from financial documents"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "anthropic>=2.14.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.67.0",
+]
 
 [project.scripts]
 ledger-wizard = "ledger_wizard:main"
@@ -12,3 +17,26 @@ ledger-wizard = "ledger_wizard:main"
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+    "unit: isolated test of one module; in-memory data, external boundaries mocked",
+    "integration: crosses modules or uses scenario files / expected answers",
+    "ui: Streamlit AppTest end-to-end UI tests",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["ledger_wizard", "app"]
+
+[tool.coverage.report]
+show_missing = true

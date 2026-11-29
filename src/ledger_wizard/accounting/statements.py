@@ -103,23 +103,57 @@ class ClosingBalance(NamedTuple):
     amount: Decimal
     start: int  # span of the closing-balance line in the normalized text
     end: int
+    currency: str | None = None  # stated or implied statement currency, if the format has one
 
 
-# Matches our synthetic statement format: "Closing balance 2026-02-28: 4,000.00" (sign kept).
-_CLOSING = re.compile(r"closing balance (\d{4}-\d{2}-\d{2}) ?: ?(-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})")
+_AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}"
+# Format 1 (our synthetic statements): "Closing balance 2026-02-28: 4,000.00" (sign kept).
+_CLOSING = re.compile(rf"closing balance (\d{{4}}-\d{{2}}-\d{{2}}) ?: ?(-?{_AMOUNT})")
+# Format 2 (imported FinBalance statements): "Closing Balance: $36,015.09" / "Closing Balance: GBP 57,028.77",
+# dated by a separate "Date:" / "Document Date:" header line, currency by "Statement Currency: XXX".
+_CLOSING_UNDATED = re.compile(rf"closing balance ?: ?(-?)(?:\$|(usd|gbp|eur) )?(-?)({_AMOUNT})")
+_HEADER_DATE = re.compile(r"^\s*(?:document )?date:\s*(\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4})\s*$", re.I | re.M)
+_STATEMENT_CURRENCY = re.compile(r"^\s*statement currency:\s*([a-z]{3})\s*$", re.I | re.M)
+
+
+def _parse_header_date(value: str) -> dt.date | None:
+    """ISO (2025-03-31) or DD/MM/YYYY (31/03/2025); None if not a real date."""
+    try:
+        if "/" in value:
+            return dt.datetime.strptime(value, "%d/%m/%Y").date()
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 def statement_closing_balance(doc: SourceDocument) -> ClosingBalance | None:
     """The single closing balance stated in a bank statement, or None if absent/ambiguous.
 
-    Deliberately narrow: recognises only the synthetic statement format used here.
+    Deliberately narrow: recognises only the two statement formats used in this project.
+    Any ambiguity (several closing balances, several header dates or stated currencies,
+    a currency symbol contradicting the stated currency, an invalid date) yields None.
     """
-    matches = list(_CLOSING.finditer(normalize(doc.text)))
-    if len(matches) != 1:
+    text = normalize(doc.text)
+    dated, undated = list(_CLOSING.finditer(text)), list(_CLOSING_UNDATED.finditer(text))
+    if len(dated) + len(undated) != 1:
         return None
-    m = matches[0]
+    if dated:
+        m = dated[0]
+        return ClosingBalance(
+            dt.date.fromisoformat(m.group(1)), Decimal(m.group(2).replace(",", "")), m.start(), m.end()
+        )
+    m = undated[0]
+    dates = _HEADER_DATE.findall(doc.text)
+    stated = [c.upper() for c in _STATEMENT_CURRENCY.findall(doc.text)]
+    date = _parse_header_date(dates[0]) if len(dates) == 1 else None
+    if date is None or len(stated) > 1:
+        return None
+    symbol = "USD" if "$" in m.group(0) else (m.group(2) or "").upper() or None
+    if symbol and stated and symbol != stated[0]:
+        return None
+    sign = -1 if (m.group(1) or m.group(3)) else 1
     return ClosingBalance(
-        dt.date.fromisoformat(m.group(1)), Decimal(m.group(2).replace(",", "")), m.start(), m.end()
+        date, sign * Decimal(m.group(4).replace(",", "")), m.start(), m.end(), (stated or [symbol])[0]
     )
 
 
@@ -140,6 +174,8 @@ def _verify_claim(
     closing = statement_closing_balance(doc)
     if closing is None:
         return "no unambiguous closing balance found in the document"
+    if closing.currency is not None and closing.currency != context.currency:
+        return f"statement currency {closing.currency} differs from reporting currency {context.currency}"
     span = locate_quote(claim.evidence.quote, doc.text)
     if span is None or span[1] <= closing.start or span[0] >= closing.end:
         return "quote is not the statement's closing balance line"

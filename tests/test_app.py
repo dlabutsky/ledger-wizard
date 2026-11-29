@@ -10,7 +10,7 @@ APP = str(Path(__file__).parents[1] / "app.py")
 
 @pytest.mark.parametrize(
     "index, banner",
-    [(0, "COMPLETE"), (1, "COMPLETE"), (2, "PARTIAL")],
+    [(0, "COMPLETE"), (1, "COMPLETE"), (2, "PARTIAL"), (3, "COMPLETE")],  # 3 = first FinBalance import
 )
 def test_scenario_runs_in_ui(monkeypatch, index, banner):
     monkeypatch.setenv("LEDGERWIZARD_MODE", "mock")

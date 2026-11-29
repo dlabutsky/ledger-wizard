@@ -15,7 +15,7 @@ from ledger_wizard.ingestion import list_scenarios, load_scenario
 
 
 def test_all_scenarios_present():
-    assert list_scenarios() == SCENARIOS
+    assert set(SCENARIOS) <= set(list_scenarios())
 
 
 @pytest.mark.parametrize("name", SCENARIOS)

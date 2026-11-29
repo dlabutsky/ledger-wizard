@@ -1,0 +1,162 @@
+{
+  "_note": "Scripted model responses for MOCK mode only, written for FinBalance COV_HEA_M1_0060. Usage numbers are illustrative, not measured.",
+  "responses": [
+    {
+      "stop_reason": "tool_use",
+      "usage": {
+        "input_tokens": 1800,
+        "output_tokens": 90
+      },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_f1",
+          "name": "get_accounting_context",
+          "input": {}
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_f2",
+          "name": "read_documents",
+          "input": {
+            "doc_ids": [
+              "D001",
+              "D003",
+              "D002",
+              "D004",
+              "D005"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stop_reason": "tool_use",
+      "usage": {
+        "input_tokens": 4200,
+        "output_tokens": 900
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "3 invoices to recognise; the opening trial balance, bank statement and any memo create no entries."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_f3",
+          "name": "submit_proposal",
+          "input": {
+            "entries": [
+              {
+                "entry_id": "E1",
+                "date": "2025-03-12",
+                "description": "patient billing D002",
+                "event_type": "customer_invoice",
+                "document_ref": "PTINV-0001",
+                "payment_ref": null,
+                "currency": "USD",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "1075.64",
+                    "counterparty": "Noah Ferreira"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "1075.64",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D002",
+                    "quote": "Gross Charge: $1,075.64"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Service Revenue.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E2",
+                "date": "2025-03-02",
+                "description": "clinic supplies bill D003",
+                "event_type": "supplier_invoice",
+                "document_ref": "BILL-0001",
+                "payment_ref": null,
+                "currency": "USD",
+                "lines": [
+                  {
+                    "account": "6010",
+                    "side": "debit",
+                    "amount": "1682.26",
+                    "counterparty": null
+                  },
+                  {
+                    "account": "2010",
+                    "side": "credit",
+                    "amount": "1682.26",
+                    "counterparty": "Meridian Support LLP"
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D003",
+                    "quote": "Total: $1,682.26"
+                  }
+                ],
+                "explanation": "Office Supplies Expense / Accounts Payable.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E3",
+                "date": "2025-03-21",
+                "description": "patient billing D004",
+                "event_type": "customer_invoice",
+                "document_ref": "PTINV-0002",
+                "payment_ref": null,
+                "currency": "USD",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "2069.17",
+                    "counterparty": "Marcus Lee"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "2069.17",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D004",
+                    "quote": "Gross Charge: $2,069.17"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Service Revenue.",
+                "confidence": "high"
+              }
+            ],
+            "issues": [],
+            "bank_balances": [
+              {
+                "account": "1010",
+                "date": "2025-03-31",
+                "balance": "36015.09",
+                "evidence": {
+                  "doc_id": "D005",
+                  "quote": "Closing Balance: $36,015.09"
+                }
+              }
+            ],
+            "summary": "3 entries; opening trial balance, bank statement and memos create no entries."
+          }
+        }
+      ]
+    }
+  ]
+}

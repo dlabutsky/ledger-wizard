@@ -1,0 +1,79 @@
+{
+  "source": "https://github.com/Devansh1105/finbalance record COV_HEA_M1_0060 (CC BY 4.0)",
+  "record_id": "COV_HEA_M1_0060",
+  "industry": "healthcare_clinic",
+  "currency": "USD",
+  "period_start": "2025-03-01",
+  "period_end": "2025-03-31",
+  "opening_balance": {
+    "date": "2025-03-01",
+    "assets": {
+      "Cash": 36015.09,
+      "Accounts Receivable": 7090.65
+    },
+    "liabilities": {
+      "Accounts Payable": 4286.87
+    },
+    "equity": {
+      "Owner's Equity": 38818.87
+    }
+  },
+  "allowed_accounts": [
+    "Cash",
+    "Accounts Receivable",
+    "Prepaid Insurance",
+    "Office Supplies",
+    "Equipment",
+    "Accumulated Depreciation",
+    "Accounts Payable",
+    "Accrued Expenses",
+    "Loans Payable",
+    "Notes Payable",
+    "Owner's Equity",
+    "Retained Earnings",
+    "Service Revenue",
+    "Office Supplies Expense",
+    "Insurance Expense",
+    "Salaries Expense",
+    "Payroll Tax Expense",
+    "Depreciation Expense",
+    "Interest Expense"
+  ],
+  "documents": [
+    {
+      "doc_id": "D001",
+      "doc_type": "opening_trial_balance",
+      "title": "Opening Trial Balance",
+      "date": "2025-03-01",
+      "ocr_text": "OPENING TRIAL BALANCE\n=====================\n\nSummary\n-------\nStatement Date: 2025-03-01\nPrepared By: Synthetic finance engine\n\nAccount Lines\n-------------\nAccounts:\n  - Section assets | Account Cash | Amount $36,015.09\n  - Section assets | Account Accounts Receivable | Amount $7,090.65\n  - Section liabilities | Account Accounts Payable | Amount $4,286.87\n  - Section equity | Account Owner's Equity | Amount $38,818.87\n\nNotes\n-----\nOpening balances are source inputs and should tie to the rest of the packet."
+    },
+    {
+      "doc_id": "D003",
+      "doc_type": "vendor_invoice",
+      "title": "Vendor Invoice",
+      "date": "2025-03-02",
+      "ocr_text": "VENDOR INVOICE\n==============\n\nFrom\n----\nPioneer Retail Group\n75 Market Road, Mumbai\nDate: 2025-03-02\n\nTo\n--\nMeridian Support LLP\nVendor remittance address on file\n\nReference Box\n-------------\nDocument ID: D003\nDocument Type: vendor_invoice\nPeriod: March 2025\n\nTerms\n-----\nDue Date: 2025-03-20\n\nSupplier Header\n---------------\nVendor: Meridian Support LLP\nExpense Label: Office Supplies Expense\nCurrency: USD\n\nBill Details\n------------\nInvoice Number: BILL-0001\nDue Date: 2025-03-20\nTotal: $1,682.26\n\nBill Lines\n----------\nLines:\n  - Description Support package | Amount $522.23\n  - Description Support fee | Amount $1,160.03\n\nFooter\n------\nInternal document packet copy.\nPage marker: D003"
+    },
+    {
+      "doc_id": "D002",
+      "doc_type": "patient_invoice",
+      "title": "Patient Invoice",
+      "date": "2025-03-12",
+      "ocr_text": "PATIENT INVOICE\n===============\n\nFrom\n----\nPioneer Retail Group\n75 Market Road, Mumbai\nDocument Date: 2025-03-12\n\nTo\n--\nNoah Ferreira\nPatient billing contact\n\nReference Box\n-------------\nDocument ID: D002\nDocument Type: patient_invoice\nPeriod: March 2025\n\nInvoice Summary\n---------------\nInvoice Number: PTINV-0001\nPatient: Noah Ferreira\nPayer: Harbor Health Network\nService Date: 2025-03-12\nGross Charge: $1,075.64\nPatient Due: 188.89\nInsurer Due: 886.75\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D002"
+    },
+    {
+      "doc_id": "D004",
+      "doc_type": "patient_invoice",
+      "title": "Patient Invoice",
+      "date": "2025-03-21",
+      "ocr_text": "PATIENT INVOICE\n===============\n\nFrom\n----\nPioneer Retail Group\n75 Market Road, Mumbai\nDate: 2025-03-21\n\nTo\n--\nMarcus Lee\nPatient billing contact\n\nReference Box\n-------------\nDocument ID: D004\nDocument Type: patient_invoice\nPeriod: March 2025\n\nInvoice Summary\n---------------\nInvoice Number: PTINV-0002\nPatient: Marcus Lee\nPayer: Harbor Health Network\nService Date: 2025-03-21\nGross Charge: $2,069.17\nPatient Due: 571.16\nInsurer Due: 1,498.01\n\nFooter\n------\nInternal document packet copy.\nPage marker: D004"
+    },
+    {
+      "doc_id": "D005",
+      "doc_type": "bank_statement",
+      "title": "Bank Statement",
+      "date": "2025-03-31",
+      "ocr_text": "BANK STATEMENT\n==============\n\nFrom\n----\nPioneer Retail Group\n75 Market Road, Mumbai\nDate: 2025-03-31\n\nReference Box\n-------------\nDocument ID: D005\nDocument Type: bank_statement\nPeriod: March 2025\n\nAccount Summary\n---------------\nAccount Name: Operating Account\nAccount Number: 1002-0060\nStatement Currency: USD\nOpening Balance: $36,015.09\nClosing Balance: $36,015.09\n\nStatement Rows\n--------------\nRows: None\n\nNotes\n-----\nGenerated from the internal cash ledger so that every listed movement is consistent.\n\nFooter\n------\nInternal document packet copy.\nPage marker: D005"
+    }
+  ]
+}

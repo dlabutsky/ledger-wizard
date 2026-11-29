@@ -60,5 +60,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   closing balances, chronological open items, accepted-proposal guard): done.
 - Checkpoint 3.2 (unit/integration/ui markers, 100% unit line+branch coverage): done.
 - Checkpoint 4 (FinBalance adapter, 3 original coverage records, FinBalance closing-balance format, import command
-  `ledger-wizard-import-finbalance`; branch feature/finbalance-integration): awaiting review, not merged.
+  `ledger-wizard-import-finbalance`): merged into main, tagged v0.2.0.
+- Checkpoint 5.1 (FastEmbed bge-small-en-v1.5 + native Qdrant 1.20.2 verified; see docs/VECTOR_SEARCH_SETUP.md;
+  branch feature/vector-search): awaiting review. Runtime files live in `C:\Users\Dmitry\.ledgerwizard` (not
+  `%LOCALAPPDATA%`, which Claude Desktop virtualizes). Start Qdrant from that `qdrant` folder.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

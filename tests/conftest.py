@@ -1,3 +1,5 @@
+pytest_plugins = ["marker_policy", "pytester"]
+
 import datetime as dt
 import json
 from decimal import Decimal
@@ -152,3 +154,50 @@ def simple_entry(dr_acc, cr_acc, amount, date="2026-02-10", dr_amount=None, entr
             {"account": cr_acc, "side": "credit", "amount": amount, "counterparty": "C"},
         ],
     })
+
+
+# ------------------------------------------------------------- retrieval test doubles
+
+
+class FakeEmbedder:
+    """Deterministic, offline stand-in for BgeEmbedder.
+
+    Tokens are whitespace-separated words (spans = real character offsets); +2 for [CLS]/[SEP].
+    Vectors are normalized hashed bags of lower-cased words, so texts sharing words score higher.
+    """
+
+    model_name = "fake-bge"
+    max_tokens = 512
+
+    def __init__(self, dim: int = 16):
+        self.dim = dim
+        self.passage_calls = 0
+
+    def token_spans(self, text):
+        import re
+        return [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
+
+    def count_tokens(self, text):
+        return len(self.token_spans(text)) + 2
+
+    def _vector(self, text):
+        import hashlib
+        import math
+        import re
+        v = [0.0] * self.dim
+        for word in re.findall(r"[a-z0-9]+", text.lower()):
+            v[int(hashlib.md5(word.encode()).hexdigest(), 16) % self.dim] += 1.0
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / norm for x in v] if any(v) else [1.0] + [0.0] * (self.dim - 1)
+
+    def embed_passages(self, texts):
+        self.passage_calls += 1
+        return [self._vector(t) for t in texts]
+
+    def embed_query(self, query):
+        return self._vector(query)
+
+
+@pytest.fixture
+def fake_embedder():
+    return FakeEmbedder()

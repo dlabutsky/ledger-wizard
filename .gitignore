@@ -32,3 +32,6 @@ runs/
 
 # Local Claude Code config
 .claude/
+
+# Qdrant marker if the server is started from the repo by mistake
+.qdrant-initialized

@@ -31,13 +31,22 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `agent/llm.py` | The only Anthropic SDK code: `LiveClient` and `ScriptedClient` (mock). |
 | `workflow.py` | Runs the agent, revalidates the final proposal from scratch, and builds the statements. |
 | `finbalance.py` | Minimal adapter from FinBalance benchmark records to scenarios. Keeps runtime inputs and gold answers apart. |
+| `retrieval/` | Semantic search, independent of accounting and the agent: token-aware chunking, BGE-small embeddings (FastEmbed, CPU), a Qdrant collection with idempotent per-scenario indexing, and search that is always scoped to one scenario. See `docs/VECTOR_SEARCH_SETUP.md`. |
 | `app.py` | Streamlit presentation layer only. |
 
 **Validation**:
-- **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, verbatim evidence (each quote must contain the entry amount), duplicates at transaction level, and AP/AR open items.
+- **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, evidence, duplicates at transaction level, and AP/AR open items.
+- **Evidence matching:** each quote must appear in its cited document after whitespace and case are normalized. At least one of an entry's quotes, not necessarily every one, must contain the entry amount as money.
+  - Money means a number with two decimals (`800.00`, `1,200.00`, `$1,682.26`), or a number directly after a currency marker (`EUR 900`).
+  - Dates, invoice and transaction numbers, and plain integers never count as money.
+  - This is a deterministic consistency check, not semantic verification.
 - **Statuses:** errors give `rejected`, items needing human review give `needs_review`, and everything else is `validated`. "Validated" means the entry passed these checks, not that it is correct.
 - **What gets posted:** only validated entries enter the provisional ledger.
 - **Ledger status:** each run is labelled `complete`, `partial`, `incomplete` (the agent run failed) or `unavailable` (no proposal).
+- **What COMPLETE means:** the run succeeded, every *proposed* entry passed the deterministic checks, no issues are open, and every bank statement reconciles.
+  - It does **not** guarantee that the model found every economic event in the documents.
+  - Bank reconciliation catches only missed events that move cash.
+  - Documents that no entry, issue or bank balance refers to are listed as an informational diagnostic, not an error: in scenario A the quote D005, and in the FinBalance records the opening trial balance and a memo.
 
 ## Setup and run
 
@@ -69,12 +78,55 @@ Tests are split by pytest marker; nothing calls the Claude API.
 | `unit` | one module at a time, external boundaries (model client, Anthropic SDK, Streamlit) mocked | in-memory fixtures (`tests/conftest.py`) |
 | `integration` | cross-module flows, mock agent runs, scenario files, gold outcomes in `tests/expected/` | `data/scenarios/` |
 | `ui` | Streamlit AppTest end-to-end in mock mode | `data/scenarios/` |
+| `smoke` | real embedding model + real Qdrant server (opt-in, skipped by default) | temporary collection, removed afterwards |
 
 ```
-uv run pytest -q                       # everything
+uv run pytest -q                       # everything offline (smoke tests are skipped)
 uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-report=html --cov-fail-under=100
-uv run pytest -m "integration or ui"   # cross-module and UI tests
+uv run pytest -m "integration or ui"   # cross-module and UI tests (Qdrant local mode, no server)
+$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v   # needs a running Qdrant + cached model
 ```
+
+## Semantic search (optional, local)
+
+This is **standalone semantic retrieval**: it ranks document chunks by embedding similarity and shows them. It is **not RAG**, because no language model reads the retrieved chunks or generates an answer, and the accounting agent doesn't use retrieval.
+
+Search refuses to run if:
+- the index is **stale**, i.e. built from different document content (changed, added, removed or emptied documents are detected by SHA-256), or
+- the index was built with another model, other dimensions, another distance or another chunking.
+
+So results and character offsets always refer to the current documents. Every current demo document (68–242 tokens) fits in one default 256-token chunk. Multi-chunk splitting is exercised by tests, which use smaller chunk sizes.
+
+Retrieval needs a local Qdrant server. Install it and start it from the template in
+`deploy/qdrant/config.yaml`, following `docs/VECTOR_SEARCH_SETUP.md`. Then:
+
+```
+uv run ledger-wizard-retrieval index
+uv run ledger-wizard-retrieval search a_normal "price offer for office furniture"
+```
+
+The first use downloads the 65 MB model to `%USERPROFILE%\.ledgerwizard\models\fastembed`.
+
+**Semantic search tab.** The Streamlit app has a **🔎 Semantic search** tab for the selected scenario.
+
+What it shows:
+- the model, its dimensions, the chunking settings, the collection name, the Qdrant URL and a link to the Qdrant Dashboard
+- whether Qdrant is reachable, and how many chunks are indexed for this scenario
+
+What you can do:
+- index or re-index the scenario with an explicit button
+- pick an example query, or type your own
+- set top-k and an optional document-type filter
+
+Each result shows its real **cosine similarity** (−1 to 1; not a probability), the chunk text, the document ID and type, the chunk index, the character offsets and the token count. Every result expands to show the full chunk and its metadata. The query time is shown too.
+
+Example queries show which document is expected and report the rank it actually reached. One example is a deliberately kept **known miss**: the customer-payment question ranks the remittance advice 3rd, behind both invoices. It's the baseline for comparing BM25, hybrid search and reranking later.
+
+How the tab handles startup and problems:
+- Opening the app never downloads the model or indexes anything.
+- The model is loaded once, on first use, and reused across reruns.
+- If the model isn't cached yet, downloading it needs explicit consent.
+- If Qdrant is unreachable, the index is missing, or the collection is incompatible, a message is shown instead of an error.
 
 Unit tests alone must keep **100% line and branch coverage** of `src/ledger_wizard` and `app.py`
 (HTML report in `htmlcov/`). No `pragma: no cover` exclusions.
@@ -106,7 +158,7 @@ How the adapter (`ledger_wizard/finbalance.py`) handles these records:
 - **What is added:** account codes and types for FinBalance's account names, plus LedgerWizard's own posting rules and policies.
 - **Gold answers:** stored in `tests/expected/finbalance/`. Integration tests check three things:
   - replaying FinBalance's own gold postings through our engine reproduces its balance sheet exactly
-  - each scripted mock entry matches a gold posting: debit and credit account, amount, posting date and document references
+  - each scripted mock entry matches a gold posting: debit and credit account, amount, posting date and document references. The mock responses were written from the gold answers, so this verifies the software pipeline (ingestion, tools, validation, ledger), **not** an LLM's accounting reasoning.
   - each run reconciles the bank statement and ends **COMPLETE**
 
 **Re-importing** from a local copy of the original `data/coverage/records.jsonl`:

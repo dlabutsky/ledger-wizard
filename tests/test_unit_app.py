@@ -208,9 +208,11 @@ def test_render_statements_banner_matches_ledger_status(st, result, status, elem
 
 
 def test_render_statements_stops_without_statements(st):
-    r = SimpleNamespace(ledger_status="unavailable", notes=["no proposal"], balance_sheet=None)
+    r = SimpleNamespace(ledger_status="unavailable", notes=["no proposal"], balance_sheet=None,
+                        unreferenced_documents=["D002"])
     app.render_statements(r)
     assert "- no proposal" in texts(st.markdown)
+    assert "informational" in texts(st.info) and "D002" in texts(st.info)
     st.dataframe.assert_not_called()
 
 
@@ -218,12 +220,15 @@ def test_render_statements_full(st, result):
     app.render_statements(result)
     assert "Balanced ✅" in texts(st.caption) and "Assets = Liabilities + Equity ✅" in texts(st.caption)
     assert "Excluded" not in texts(st.markdown)
+    assert "(informational" in texts(st.info) and texts(st.info).endswith("D002")  # payment confirmation uncited
+    assert "does not guarantee that the model found every economic event" in texts(st.success)
     assert "**1000 Bank** — opening 5,000.00, closing 4,000.00" in texts(st.markdown)
     assert st.dataframe.call_count == 4 + sum(1 for a in result.general_ledger if a.rows)
 
 
 def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
     result.excluded = {"E2": "needs_review"}
+    result.unreferenced_documents = []
     result.bank_reconciliation = []
     result.trial_balance = TrialBalance(rows=[TrialBalanceRow(code="1", name="x", debit=Decimal("1"), credit=Decimal("0"))],
                                         total_debit=Decimal("1"), total_credit=Decimal("0"))
@@ -234,6 +239,7 @@ def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
     captions = texts(st.caption)
     assert "Not available: no bank statement" in captions and "NOT balanced ❌" in captions and "Does NOT balance ❌" in captions
     assert st.dataframe.call_count == 3  # P&L, TB, BS; no recon, no ledger rows
+    st.info.assert_not_called()  # every document referenced: no diagnostic
 
 
 # ------------------------------------------------------------------------------ main
@@ -246,8 +252,10 @@ def main_env(monkeypatch, st, scenario_unit, result):
     monkeypatch.setattr(app, "load_scenario", lambda name: scenario_unit)
     calls = []
     monkeypatch.setattr(app, "run_scenario", lambda name, settings: calls.append(name) or result)
+    searched = []
+    monkeypatch.setattr(app, "render_semantic_search", lambda sc: searched.append(sc.name))  # tested separately
     st.radio.return_value = "unit"
-    return SimpleNamespace(st=st, calls=calls)
+    return SimpleNamespace(st=st, calls=calls, searched=searched)
 
 
 def test_main_before_run_shows_inputs_and_hints(main_env):
@@ -262,10 +270,12 @@ def test_main_before_run_shows_inputs_and_hints(main_env):
 def test_main_hint_on_each_result_tab(monkeypatch, main_env):
     main_env.st.button.return_value = False
     made = []
-    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-4:]
+    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-5:]
     app.main()
-    for tab in made[1:]:
+    for tab in made[1:4]:  # agent run, entries, statements
         tab.info.assert_called_once_with("Press **▶ Run agent** in the sidebar.")
+    made[4].info.assert_not_called()  # semantic search works without an agent run
+    assert main_env.searched == ["unit"]
 
 
 def test_main_runs_and_caches_result(main_env, result):

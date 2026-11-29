@@ -9,7 +9,11 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   — unit tests must keep 100% line + branch coverage
 
 ## Testing rules
-- Every test module has exactly one marker: `unit`, `integration` or `ui` (`--strict-markers`).
+- Every test has exactly one category marker: `unit`, `integration`, `ui` or `smoke`. This is enforced at
+  collection by `tests/marker_policy.py`; `--strict-markers` is on; coverage `fail_under = 100` is in pyproject.
+- `smoke` = real model + real Qdrant server, skipped unless `LEDGERWIZARD_SMOKE=1`; never part of the coverage
+  gate. Ordinary tests must not download models, start servers or use the network (Qdrant local mode `:memory:`
+  for integration, `FakeEmbedder` from conftest for unit).
 - `unit`: one module, in-memory fixtures from `tests/conftest.py`, boundaries mocked (model client,
   `anthropic.Anthropic`, `app.st`); no scenario files, no `tests/expected`. Integration/UI tests never count
   toward the coverage gate.
@@ -23,6 +27,11 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `accounting/` never imports anthropic, streamlit or agent code. Only `agent/llm.py` imports `anthropic`.
 - Streamlit (`app.py`) is presentation only: no accounting math, no agent orchestration.
 - Agent tools are pure functions over (context, documents, input); keep them framework-free.
+- `retrieval/` depends only on `ingestion`/`domain`, never on accounting, agent or workflow. Search is always
+  scoped by `scenario_id` inside `store.search_documents`. Index only `Scenario.documents` (payload whitelist);
+  never gold answers, FinBalance roles/metadata or mock responses. Never delete Qdrant collections in app code;
+  the `learning_demo` collection belongs to the user.
+- No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
 - Money is `Decimal`, max 2 dp, never float. Balances are signed: debit positive.
@@ -60,5 +69,15 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   closing balances, chronological open items, accepted-proposal guard): done.
 - Checkpoint 3.2 (unit/integration/ui markers, 100% unit line+branch coverage): done.
 - Checkpoint 4 (FinBalance adapter, 3 original coverage records, FinBalance closing-balance format, import command
-  `ledger-wizard-import-finbalance`; branch feature/finbalance-integration): awaiting review, not merged.
+  `ledger-wizard-import-finbalance`): merged into main, tagged v0.2.0.
+- Checkpoint 5.1 (FastEmbed bge-small-en-v1.5 + native Qdrant 1.20.2 verified): approved.
+- Checkpoint 5.2 (retrieval layer `ledger_wizard/retrieval`, CLI `ledger-wizard-retrieval`, Qdrant config template
+  `deploy/qdrant/config.yaml`): approved.
+- Checkpoint 5.3 (Streamlit Semantic Search tab: status, explicit indexing, example queries incl. a known miss kept
+  for BM25/hybrid/rerank comparison): approved.
+- Checkpoint 5.4 (review fixes: monetary evidence parsing, index freshness + compatibility enforced in
+  `search_documents`, unreferenced-document diagnostics, Streamlit result state, marker policy, fail_under;
+  branch feature/vector-search): awaiting review, not merged.
+  Runtime files live in `%USERPROFILE%\.ledgerwizard` (not `%LOCALAPPDATA%`, which Claude Desktop virtualizes);
+  start Qdrant from that `qdrant` folder. See docs/VECTOR_SEARCH_SETUP.md.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

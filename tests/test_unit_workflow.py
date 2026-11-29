@@ -138,3 +138,17 @@ def test_empty_proposal_without_bank_statement_can_be_complete(books):
     quote_only = SimpleNamespace(name="q", context=books.context, documents=books.documents[:1])
     r = workflow.build_result(quote_only, agent_run({}))
     assert r.ledger_status == "complete" and r.bank_reconciliation == []
+
+
+def test_unreferenced_documents_are_reported_but_do_not_change_status(scenario):
+    """Regression (F3): a document nobody cites is surfaced as a diagnostic, not as an error."""
+    p = good_proposal_dict()  # cites D001 (invoice) and D003 (bank line + closing balance), never D002
+    r = workflow.build_result(scenario, agent_run(p))
+    assert r.unreferenced_documents == ["D002"] and r.ledger_status == "complete"
+
+
+def test_documents_cited_only_by_issues_or_bank_claims_count_as_referenced(scenario):
+    p = {"issues": [{"kind": "other", "description": "x", "doc_ids": ["D002"], "entry_ids": []}],
+         "bank_balances": [bank_claim()]}
+    assert workflow.unreferenced_documents(Proposal.model_validate(p), scenario.documents) == ["D001"]
+    assert workflow.build_result(scenario, agent_run(None, accepted=False)).unreferenced_documents == []

@@ -32,7 +32,7 @@ from ledger_wizard.agent.llm import LiveClient, ScriptedClient
 from ledger_wizard.agent.loop import AgentRun, ModelClient, run_agent
 from ledger_wizard.agent.tools import Toolbox
 from ledger_wizard.config import Settings
-from ledger_wizard.domain import EntryStatus, ValidationReport
+from ledger_wizard.domain import EntryStatus, Proposal, SourceDocument, ValidationReport
 from ledger_wizard.ingestion import SCENARIOS_DIR, Scenario, load_scenario
 
 LedgerStatus = Literal["complete", "partial", "incomplete", "unavailable"]
@@ -52,6 +52,9 @@ class RunResult(BaseModel):
     profit_and_loss: ProfitAndLoss | None = None
     balance_sheet: BalanceSheet | None = None
     bank_reconciliation: list[BankReconciliation] = []
+    # Informational only: documents no entry, issue or bank claim refers to. Some are legitimately
+    # non-accounting (quotes, memos, opening trial balances); others may be missed events.
+    unreferenced_documents: list[str] = []
 
 
 def make_client(scenario_name: str, settings: Settings) -> ModelClient:
@@ -70,6 +73,14 @@ def run_scenario(
     client = client or make_client(name, settings)
     run = run_agent(client, Toolbox(scenario.context, scenario.documents), settings, mode=settings.mode)
     return build_result(scenario, run)
+
+
+def unreferenced_documents(proposal: Proposal, documents: list[SourceDocument]) -> list[str]:
+    """IDs of documents cited by no entry evidence, issue or bank balance claim (diagnostic, not an error)."""
+    cited = {ev.doc_id for e in proposal.entries for ev in e.evidence}
+    cited |= {d for issue in proposal.issues for d in issue.doc_ids}
+    cited |= {b.evidence.doc_id for b in proposal.bank_balances}
+    return [d.doc_id for d in documents if d.doc_id not in cited]
 
 
 def build_result(
@@ -141,4 +152,5 @@ def build_result(
         profit_and_loss=profit_and_loss(ctx, balances),
         balance_sheet=balance_sheet(ctx, balances),
         bank_reconciliation=recs,
+        unreferenced_documents=unreferenced_documents(run.proposal, docs),
     )

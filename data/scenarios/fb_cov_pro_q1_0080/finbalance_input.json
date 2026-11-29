@@ -1,0 +1,101 @@
+{
+  "source": "https://github.com/Devansh1105/finbalance record COV_PRO_Q1_0080 (CC BY 4.0)",
+  "record_id": "COV_PRO_Q1_0080",
+  "industry": "property_management",
+  "currency": "GBP",
+  "period_start": "2025-01-01",
+  "period_end": "2025-03-31",
+  "opening_balance": {
+    "date": "2025-01-01",
+    "assets": {
+      "Cash": 57028.77,
+      "Accounts Receivable": 4437.03
+    },
+    "liabilities": {
+      "Accounts Payable": 4768.4
+    },
+    "equity": {
+      "Owner's Equity": 56697.4
+    }
+  },
+  "allowed_accounts": [
+    "Cash",
+    "Accounts Receivable",
+    "Prepaid Insurance",
+    "Equipment",
+    "Accumulated Depreciation",
+    "Accounts Payable",
+    "Accrued Expenses",
+    "Loans Payable",
+    "Notes Payable",
+    "Security Deposits Payable",
+    "Owner's Equity",
+    "Retained Earnings",
+    "Rental Revenue",
+    "Maintenance Expense",
+    "Utilities Expense",
+    "Insurance Expense",
+    "Salaries Expense",
+    "Payroll Tax Expense",
+    "Depreciation Expense",
+    "Interest Expense"
+  ],
+  "documents": [
+    {
+      "doc_id": "D001",
+      "doc_type": "opening_trial_balance",
+      "title": "Opening Trial Balance",
+      "date": "2025-01-01",
+      "ocr_text": "OPENING TRIAL BALANCE\n=====================\n\nSummary\n-------\nStatement Date: 01/01/2025\nPrepared By: Synthetic finance engine\n\nAccount Lines\n-------------\nAccounts:\n  - Section assets | Account Cash | Amount GBP 57,028.77\n  - Section assets | Account Accounts Receivable | Amount GBP 4,437.03\n  - Section liabilities | Account Accounts Payable | Amount GBP 4,768.40\n  - Section equity | Account Owner's Equity | Amount GBP 56,697.40\n\nNotes\n-----\nOpening balances are source inputs and should tie to the rest of the packet."
+    },
+    {
+      "doc_id": "D005",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2025-01-06",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDocument Date: 06/01/2025\n\nReference Box\n-------------\nDocument ID: D005\nDocument Type: rent_roll\nPeriod: Q1 FY 2025\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0003\nProperty: Park Lane Residences\nPeriod: Q1 FY 2025\nTotal Rent: GBP 11,566.48\n\nTenant Rows\n-----------\nRows:\n  - Unit D-404 | Tenant Unit D - Khan | Amount GBP 11,566.48\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D005"
+    },
+    {
+      "doc_id": "D002",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2025-01-07",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDate: 07/01/2025\n\nReference Box\n-------------\nDocument ID: D002\nDocument Type: rent_roll\nPeriod: Q1 FY 2025\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0001\nProperty: Harbor View Offices\nPeriod: Q1 FY 2025\nTotal Rent: GBP 6,898.94\n\nTenant Rows\n-----------\nRows:\n  - Unit C-303 | Tenant Unit B - Romero | Amount GBP 6,898.94\n\nFooter\n------\nInternal document packet copy.\nPage marker: D002"
+    },
+    {
+      "doc_id": "D003",
+      "doc_type": "vendor_invoice",
+      "title": "Vendor Invoice",
+      "date": "2025-01-07",
+      "ocr_text": "VENDOR INVOICE\n==============\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDocument Date: 07/01/2025\n\nTo\n--\nPace Office Mart\nVendor remittance address on file\n\nReference Box\n-------------\nDocument ID: D003\nDocument Type: vendor_invoice\nPeriod: Q1 FY 2025\n\nTerms\n-----\nDue Date: 24/01/2025\n\nSupplier Header\n---------------\nVendor: Pace Office Mart\nExpense Label: Maintenance Expense\nCurrency: GBP\n\nBill Details\n------------\nInvoice Number: BILL-0001\nDue Date: 24/01/2025\nTotal: GBP 12,392.73\n\nBill Lines\n----------\nLines:\n  - Description Monthly retainer | Amount GBP 4,094.48\n  - Description Support fee | Amount GBP 8,298.25\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D003"
+    },
+    {
+      "doc_id": "D006",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2025-01-07",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDate: 07/01/2025\n\nReference Box\n-------------\nDocument ID: D006\nDocument Type: rent_roll\nPeriod: Q1 FY 2025\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0004\nProperty: Cedar Plaza\nPeriod: Q1 FY 2025\nTotal Rent: GBP 5,576.71\n\nTenant Rows\n-----------\nRows:\n  - Unit D-404 | Tenant Unit A - Ellis | Amount GBP 5,576.71\n\nFooter\n------\nInternal document packet copy.\nPage marker: D006"
+    },
+    {
+      "doc_id": "D004",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2025-01-08",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDate: 08/01/2025\n\nReference Box\n-------------\nDocument ID: D004\nDocument Type: rent_roll\nPeriod: Q1 FY 2025\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0002\nProperty: Cedar Plaza\nPeriod: Q1 FY 2025\nTotal Rent: GBP 11,263.15\n\nTenant Rows\n-----------\nRows:\n  - Unit C-303 | Tenant Unit C - Shah | Amount GBP 11,263.15\n\nFooter\n------\nInternal document packet copy.\nPage marker: D004"
+    },
+    {
+      "doc_id": "D007",
+      "doc_type": "memo",
+      "title": "Memo",
+      "date": "2025-03-31",
+      "ocr_text": "MEMO\n====\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDate: 31/03/2025\n\nReference Box\n-------------\nDocument ID: D007\nDocument Type: memo\nPeriod: Q1 FY 2025\n\nApproval / Context\n------------------\nSubject: Document retention reminder\n\nMemo Summary\n------------\nMemo ID: INFO-0001\nSubject: Document retention reminder\nAudience: Back Office\n\nMemo Body\n---------\nNarrative: Follow the internal document-retention checklist before the binder is archived.\n\nNotes\n-----\nAdministrative note included in the scanned packet.\n\nFooter\n------\nInternal document packet copy.\nPage marker: D007"
+    },
+    {
+      "doc_id": "D008",
+      "doc_type": "bank_statement",
+      "title": "Bank Statement",
+      "date": "2025-03-31",
+      "ocr_text": "BANK STATEMENT\n==============\n\nFrom\n----\nGranite Distribution\n75 Market Road, Mumbai\nDocument Date: 31/03/2025\n\nReference Box\n-------------\nDocument ID: D008\nDocument Type: bank_statement\nPeriod: Q1 FY 2025\n\nAccount Summary\n---------------\nAccount Name: Operating Account\nAccount Number: 1002-0080\nStatement Currency: GBP\nOpening Balance: GBP 57,028.77\nClosing Balance: GBP 57,028.77\n\nStatement Rows\n--------------\nRows: None\n\nNotes\n-----\nGenerated from the internal cash ledger so that every listed movement is consistent.\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D008"
+    }
+  ]
+}

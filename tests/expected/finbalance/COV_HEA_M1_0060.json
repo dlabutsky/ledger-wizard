@@ -1,0 +1,56 @@
+{
+  "record_id": "COV_HEA_M1_0060",
+  "expected_entries": [
+    {
+      "doc_refs": [
+        "D002"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Service Revenue",
+      "amount": 1075.64,
+      "posting_date": "2025-03-12",
+      "label": "patient_billing"
+    },
+    {
+      "doc_refs": [
+        "D003"
+      ],
+      "debit_account": "Office Supplies Expense",
+      "credit_account": "Accounts Payable",
+      "amount": 1682.26,
+      "posting_date": "2025-03-02",
+      "label": "clinic_supplies_bill"
+    },
+    {
+      "doc_refs": [
+        "D004"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Service Revenue",
+      "amount": 2069.17,
+      "posting_date": "2025-03-21",
+      "label": "patient_billing"
+    }
+  ],
+  "expected_balance_sheet": {
+    "date": "2025-03-31",
+    "assets": {
+      "Cash": 36015.09,
+      "Accounts Receivable": 10235.46
+    },
+    "liabilities": {
+      "Accounts Payable": 5969.13
+    },
+    "equity": {
+      "Owner's Equity": 38818.87,
+      "Retained Earnings": 1462.55
+    },
+    "total_assets": 46250.55,
+    "total_liabilities": 5969.13,
+    "total_equity": 40281.42,
+    "balanced": true
+  },
+  "expected_inconsistency": false,
+  "expected_inconsistency_codes": [],
+  "inconsistency_reasons": []
+}

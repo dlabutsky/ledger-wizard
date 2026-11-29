@@ -1,0 +1,76 @@
+{
+  "record_id": "COV_PRO_Q1_0080",
+  "expected_entries": [
+    {
+      "doc_refs": [
+        "D002"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Rental Revenue",
+      "amount": 6898.94,
+      "posting_date": "2025-01-07",
+      "label": "rent_roll"
+    },
+    {
+      "doc_refs": [
+        "D003"
+      ],
+      "debit_account": "Maintenance Expense",
+      "credit_account": "Accounts Payable",
+      "amount": 12392.73,
+      "posting_date": "2025-01-07",
+      "label": "maintenance_bill"
+    },
+    {
+      "doc_refs": [
+        "D004"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Rental Revenue",
+      "amount": 11263.15,
+      "posting_date": "2025-01-08",
+      "label": "rent_roll"
+    },
+    {
+      "doc_refs": [
+        "D005"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Rental Revenue",
+      "amount": 11566.48,
+      "posting_date": "2025-01-06",
+      "label": "rent_roll"
+    },
+    {
+      "doc_refs": [
+        "D006"
+      ],
+      "debit_account": "Accounts Receivable",
+      "credit_account": "Rental Revenue",
+      "amount": 5576.71,
+      "posting_date": "2025-01-07",
+      "label": "rent_roll"
+    }
+  ],
+  "expected_balance_sheet": {
+    "date": "2025-03-31",
+    "assets": {
+      "Cash": 57028.77,
+      "Accounts Receivable": 39742.31
+    },
+    "liabilities": {
+      "Accounts Payable": 17161.13
+    },
+    "equity": {
+      "Owner's Equity": 56697.4,
+      "Retained Earnings": 22912.55
+    },
+    "total_assets": 96771.08,
+    "total_liabilities": 17161.13,
+    "total_equity": 79609.95,
+    "balanced": true
+  },
+  "expected_inconsistency": false,
+  "expected_inconsistency_codes": [],
+  "inconsistency_reasons": []
+}

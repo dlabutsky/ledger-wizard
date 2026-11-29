@@ -1,0 +1,80 @@
+{
+  "source": "https://github.com/Devansh1105/finbalance record COV_PRO_M1_0075 (CC BY 4.0)",
+  "record_id": "COV_PRO_M1_0075",
+  "industry": "property_management",
+  "currency": "USD",
+  "period_start": "2024-03-01",
+  "period_end": "2024-03-31",
+  "opening_balance": {
+    "date": "2024-03-01",
+    "assets": {
+      "Cash": 41648.69,
+      "Accounts Receivable": 6949.49
+    },
+    "liabilities": {
+      "Accounts Payable": 2679.03
+    },
+    "equity": {
+      "Owner's Equity": 45919.15
+    }
+  },
+  "allowed_accounts": [
+    "Cash",
+    "Accounts Receivable",
+    "Prepaid Insurance",
+    "Equipment",
+    "Accumulated Depreciation",
+    "Accounts Payable",
+    "Accrued Expenses",
+    "Loans Payable",
+    "Notes Payable",
+    "Security Deposits Payable",
+    "Owner's Equity",
+    "Retained Earnings",
+    "Rental Revenue",
+    "Maintenance Expense",
+    "Utilities Expense",
+    "Insurance Expense",
+    "Salaries Expense",
+    "Payroll Tax Expense",
+    "Depreciation Expense",
+    "Interest Expense"
+  ],
+  "documents": [
+    {
+      "doc_id": "D001",
+      "doc_type": "opening_trial_balance",
+      "title": "Opening Trial Balance",
+      "date": "2024-03-01",
+      "ocr_text": "OPENING TRIAL BALANCE\n=====================\n\nSummary\n-------\nStatement Date: 2024-03-01\nPrepared By: Synthetic finance engine\n\nAccount Lines\n-------------\nAccounts:\n  - Section assets | Account Cash | Amount $41,648.69\n  - Section assets | Account Accounts Receivable | Amount $6,949.49\n  - Section liabilities | Account Accounts Payable | Amount $2,679.03\n  - Section equity | Account Owner's Equity | Amount $45,919.15\n\nNotes\n-----\nOpening balances are source inputs and should tie to the rest of the packet."
+    },
+    {
+      "doc_id": "D002",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2024-03-03",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nSummit Operations\n220 Lake View Road, Bengaluru\nDocument Date: 2024-03-03\n\nReference Box\n-------------\nDocument ID: D002\nDocument Type: rent_roll\nPeriod: March 2024\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0001\nProperty: Harbor View Offices\nPeriod: March 2024\nTotal Rent: $5,590.23\n\nTenant Rows\n-----------\nRows:\n  - Unit B-202 | Tenant Unit A - Ellis | Amount $5,590.23\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D002"
+    },
+    {
+      "doc_id": "D003",
+      "doc_type": "vendor_invoice",
+      "title": "Vendor Invoice",
+      "date": "2024-03-03",
+      "ocr_text": "VENDOR INVOICE\n==============\n\nFrom\n----\nSummit Operations\n220 Lake View Road, Bengaluru\nDate: 2024-03-03\n\nTo\n--\nOakline Services\nVendor remittance address on file\n\nReference Box\n-------------\nDocument ID: D003\nDocument Type: vendor_invoice\nPeriod: March 2024\n\nTerms\n-----\nDue Date: 2024-03-15\n\nSupplier Header\n---------------\nVendor: Oakline Services\nExpense Label: Maintenance Expense\nCurrency: USD\n\nBill Details\n------------\nInvoice Number: BILL-0001\nDue Date: 2024-03-15\nTotal: $3,499.11\n\nBill Lines\n----------\nLines:\n  - Description Review pack | Amount $1,062.36\n  - Description Support fee | Amount $2,436.75\n\nFooter\n------\nInternal document packet copy.\nPage marker: D003"
+    },
+    {
+      "doc_id": "D004",
+      "doc_type": "rent_roll",
+      "title": "Rent Roll",
+      "date": "2024-03-03",
+      "ocr_text": "RENT ROLL\n=========\n\nFrom\n----\nSummit Operations\n220 Lake View Road, Bengaluru\nDocument Date: 2024-03-03\n\nReference Box\n-------------\nDocument ID: D004\nDocument Type: rent_roll\nPeriod: March 2024\n\nRent Roll Summary\n-----------------\nRoll Number: ROLL-0002\nProperty: Harbor View Offices\nPeriod: March 2024\nTotal Rent: $3,996.36\n\nTenant Rows\n-----------\nRows:\n  - Unit B-202 | Tenant Unit B - Romero | Amount $3,996.36\n\nFooter\n------\nGenerated for synthetic accounting research use.\nPage marker: D004"
+    },
+    {
+      "doc_id": "D005",
+      "doc_type": "bank_statement",
+      "title": "Bank Statement",
+      "date": "2024-03-31",
+      "ocr_text": "BANK STATEMENT\n==============\n\nFrom\n----\nSummit Operations\n220 Lake View Road, Bengaluru\nDate: 2024-03-31\n\nReference Box\n-------------\nDocument ID: D005\nDocument Type: bank_statement\nPeriod: March 2024\n\nAccount Summary\n---------------\nAccount Name: Operating Account\nAccount Number: 1002-0075\nStatement Currency: USD\nOpening Balance: $41,648.69\nClosing Balance: $41,648.69\n\nStatement Rows\n--------------\nRows: None\n\nNotes\n-----\nGenerated from the internal cash ledger so that every listed movement is consistent.\n\nFooter\n------\nInternal document packet copy.\nPage marker: D005"
+    }
+  ]
+}

@@ -1,0 +1,227 @@
+{
+  "_note": "Scripted model responses for MOCK mode only, written for FinBalance COV_PRO_Q1_0080. Usage numbers are illustrative, not measured.",
+  "responses": [
+    {
+      "stop_reason": "tool_use",
+      "usage": {
+        "input_tokens": 1800,
+        "output_tokens": 90
+      },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_f1",
+          "name": "get_accounting_context",
+          "input": {}
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_f2",
+          "name": "read_documents",
+          "input": {
+            "doc_ids": [
+              "D001",
+              "D005",
+              "D002",
+              "D003",
+              "D006",
+              "D004",
+              "D007",
+              "D008"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stop_reason": "tool_use",
+      "usage": {
+        "input_tokens": 4200,
+        "output_tokens": 1500
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "5 invoices to recognise; the opening trial balance, bank statement and any memo create no entries."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_f3",
+          "name": "submit_proposal",
+          "input": {
+            "entries": [
+              {
+                "entry_id": "E1",
+                "date": "2025-01-07",
+                "description": "rent roll D002",
+                "event_type": "customer_invoice",
+                "document_ref": "ROLL-0001",
+                "payment_ref": null,
+                "currency": "GBP",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "6898.94",
+                    "counterparty": "Unit B - Romero"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "6898.94",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D002",
+                    "quote": "Total Rent: GBP 6,898.94"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Rental Revenue.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E2",
+                "date": "2025-01-07",
+                "description": "maintenance bill D003",
+                "event_type": "supplier_invoice",
+                "document_ref": "BILL-0001",
+                "payment_ref": null,
+                "currency": "GBP",
+                "lines": [
+                  {
+                    "account": "6010",
+                    "side": "debit",
+                    "amount": "12392.73",
+                    "counterparty": null
+                  },
+                  {
+                    "account": "2010",
+                    "side": "credit",
+                    "amount": "12392.73",
+                    "counterparty": "Pace Office Mart"
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D003",
+                    "quote": "Total: GBP 12,392.73"
+                  }
+                ],
+                "explanation": "Maintenance Expense / Accounts Payable.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E3",
+                "date": "2025-01-08",
+                "description": "rent roll D004",
+                "event_type": "customer_invoice",
+                "document_ref": "ROLL-0002",
+                "payment_ref": null,
+                "currency": "GBP",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "11263.15",
+                    "counterparty": "Unit C - Shah"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "11263.15",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D004",
+                    "quote": "Total Rent: GBP 11,263.15"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Rental Revenue.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E4",
+                "date": "2025-01-06",
+                "description": "rent roll D005",
+                "event_type": "customer_invoice",
+                "document_ref": "ROLL-0003",
+                "payment_ref": null,
+                "currency": "GBP",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "11566.48",
+                    "counterparty": "Unit D - Khan"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "11566.48",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D005",
+                    "quote": "Total Rent: GBP 11,566.48"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Rental Revenue.",
+                "confidence": "high"
+              },
+              {
+                "entry_id": "E5",
+                "date": "2025-01-07",
+                "description": "rent roll D006",
+                "event_type": "customer_invoice",
+                "document_ref": "ROLL-0004",
+                "payment_ref": null,
+                "currency": "GBP",
+                "lines": [
+                  {
+                    "account": "1020",
+                    "side": "debit",
+                    "amount": "5576.71",
+                    "counterparty": "Unit A - Ellis"
+                  },
+                  {
+                    "account": "4010",
+                    "side": "credit",
+                    "amount": "5576.71",
+                    "counterparty": null
+                  }
+                ],
+                "evidence": [
+                  {
+                    "doc_id": "D006",
+                    "quote": "Total Rent: GBP 5,576.71"
+                  }
+                ],
+                "explanation": "Accounts Receivable / Rental Revenue.",
+                "confidence": "high"
+              }
+            ],
+            "issues": [],
+            "bank_balances": [
+              {
+                "account": "1010",
+                "date": "2025-03-31",
+                "balance": "57028.77",
+                "evidence": {
+                  "doc_id": "D008",
+                  "quote": "Closing Balance: GBP 57,028.77"
+                }
+              }
+            ],
+            "summary": "5 entries; opening trial balance, bank statement and memos create no entries."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -38,6 +38,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 
 ## Data rules
 - `data/scenarios/<name>/` = agent-visible inputs (+ `mock_run.json` for mock mode).
+  FinBalance imports: `data/scenarios/fb_*/finbalance_input.json` (runtime fields only); gold in `tests/expected/finbalance/`.
 - `tests/expected/*.json` = gold outcomes, read by tests only. Never load them from app/agent code.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
 
@@ -58,4 +59,5 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Reliability checkpoint (5 review findings: ledger status, settlement dependencies, verified bank
   closing balances, chronological open items, accepted-proposal guard): done.
 - Checkpoint 3.2 (unit/integration/ui markers, 100% unit line+branch coverage): done.
+- Checkpoint 4 (minimal FinBalance adapter + 3 original coverage records, branch feature/finbalance-integration): awaiting review.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

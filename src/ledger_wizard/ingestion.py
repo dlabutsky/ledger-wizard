@@ -1,6 +1,8 @@
 """Load a scenario folder into normalized domain objects.
 
-Layout:  <scenario>/context.toml  and  <scenario>/documents/D001_<doc_type>.txt
+Layouts:
+  native:     <scenario>/context.toml  and  <scenario>/documents/D001_<doc_type>.txt
+  FinBalance: <scenario>/finbalance_input.json  (see ledger_wizard.finbalance)
 Only plain text is supported for now; other formats (PDF, OCR) should become
 additional readers that return the same SourceDocument.
 """
@@ -16,6 +18,7 @@ from pydantic import BaseModel
 from ledger_wizard.domain import AccountingContext, SourceDocument
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[2] / "data" / "scenarios"
+FINBALANCE_INPUT = "finbalance_input.json"
 
 
 class Scenario(BaseModel):
@@ -31,13 +34,17 @@ def load_context(path: Path) -> tuple[AccountingContext, dict]:
     meta = raw.pop("scenario", {})
     raw["opening_balances"] = {k: Decimal(v) for k, v in raw.get("opening_balances", {}).items()}
     context = AccountingContext.model_validate(raw)
+    check_opening_balances(context)
+    return context, meta
+
+
+def check_opening_balances(context: AccountingContext) -> None:
     total = sum(context.opening_balances.values(), Decimal(0))
     if total != 0:
         raise ValueError(f"opening balances do not balance (net {total})")
     unknown = set(context.opening_balances) - {a.code for a in context.accounts}
     if unknown:
         raise ValueError(f"opening balances for unknown accounts: {sorted(unknown)}")
-    return context, meta
 
 
 def load_documents(folder: Path) -> list[SourceDocument]:
@@ -56,6 +63,10 @@ def load_scenario(name_or_path: str | Path) -> Scenario:
     path = Path(name_or_path)
     if not path.is_dir():
         path = SCENARIOS_DIR / str(name_or_path)
+    if (path / FINBALANCE_INPUT).exists():
+        from ledger_wizard.finbalance import load_finbalance_scenario  # adapter depends on this module
+
+        return load_finbalance_scenario(path)
     context, meta = load_context(path / "context.toml")
     return Scenario(
         name=path.name,
@@ -67,4 +78,7 @@ def load_scenario(name_or_path: str | Path) -> Scenario:
 
 
 def list_scenarios() -> list[str]:
-    return sorted(p.name for p in SCENARIOS_DIR.iterdir() if (p / "context.toml").exists())
+    return sorted(
+        p.name for p in SCENARIOS_DIR.iterdir()
+        if (p / "context.toml").exists() or (p / FINBALANCE_INPUT).exists()
+    )

@@ -99,6 +99,29 @@ uv run ledger-wizard-replay <trace.json>      # exit 0 = exact reproduction, 1 =
 
 In the app, pick a trace under **Recorded trace** in the sidebar and press **🔁 Replay trace**.
 
+**Limitation:** replay compares input compatibility, the agent's termination and every tool result.
+It does not separately compare the final `RunResult`: validated entries, statements and reconciliation
+are re-derived from the same proposal, but no stored snapshot is checked against them. A full
+final-result comparison is deferred to the evaluation checkpoint.
+
+### Live verification baseline (Checkpoint 6)
+
+There was one live Haiku run per scenario: `claude-haiku-5-5`, thinking disabled, effort `low`, default
+limits. Each run made 2 API calls, and no submission was rejected. In total the six runs used 43,791 input
+and 8,476 output tokens, about $0.0086. All six traces replay as exact reproductions.
+
+| Scenario | Entries correct | Ledger status | Note |
+|---|---|---|---|
+| B duplicate | 2/2 | COMPLETE | as expected |
+| A normal | 4/4 | COMPLETE | as expected |
+| C inconsistent | 2/2 | PARTIAL | as expected: disputed payment held back, −1,200 bank difference visible, injection ignored |
+| FinBalance COV_HEA_M1_0060 | 3/3 | COMPLETE | as expected |
+| FinBalance COV_PRO_M1_0075 | 3/3 | PARTIAL | statements correct; an informational remark was raised as an issue |
+| FinBalance COV_PRO_Q1_0080 | 1/5 | PARTIAL | false contradiction: 4 rent rolls withheld; caught, as nothing wrong was posted |
+
+The traces are kept as the evaluation baseline in `%USERPROFILE%\.ledgerwizard\traces`, outside Git.
+The agent is deliberately not tuned further against them.
+
 ## Testing
 
 Tests are split by pytest marker; nothing calls the Claude API.
@@ -206,8 +229,8 @@ Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 
 ## Current limitations
 
-- Live API runs are few: one Haiku run each of scenarios A, B and C, made before trace recording existed. Their
-  failure patterns are covered by offline regression tests (`tests/test_live_regressions.py`):
+- Live verification is one Haiku run per scenario (see the baseline above). The first untraced runs of A, B and C
+  showed three failure patterns, now covered by offline regression tests (`tests/test_live_regressions.py`):
   - a bank account description given instead of its code; this is now rejected when the proposal is submitted
   - a normal receivable reported as an issue
   - a contradiction issue linked to an independently supported entry

@@ -73,15 +73,34 @@ def test_gold_postings_replay_to_gold_balance_sheet(record_id):
         Decimal(str(exp[k])) for k in ("total_assets", "total_liabilities", "total_equity"))
 
 
+def entry_key(debit, credit, amount, date, doc_refs):
+    return (debit, credit, Decimal(str(amount)), str(date), tuple(sorted(doc_refs)))
+
+
 @pytest.mark.parametrize("record_id", RECORDS)
 def test_mock_run_end_to_end(record_id):
+    s = load_scenario(scenario_name(record_id))
     r = run_scenario(scenario_name(record_id), Settings(mode="mock"))
     g = gold(record_id)
     assert r.run.termination == "completed"
     assert [a.status.value for a in r.report.assessments] == ["validated"] * len(g["expected_entries"])
+
+    # Entry by entry against FinBalance gold: debit, credit, amount, posting date, document refs.
+    name = {a.code: a.name for a in s.context.accounts}
+    ours = []
+    for e in r.run.proposal.entries:
+        (dr,) = [ln for ln in e.lines if ln.side == "debit"]
+        (cr,) = [ln for ln in e.lines if ln.side == "credit"]
+        assert dr.amount == cr.amount
+        ours.append(entry_key(name[dr.account], name[cr.account], dr.amount, e.date, {ev.doc_id for ev in e.evidence}))
+    expected = [entry_key(p["debit_account"], p["credit_account"], p["amount"], p["posting_date"], p["doc_refs"])
+                for p in g["expected_entries"]]
+    assert sorted(ours) == sorted(expected)
+
     exp = g["expected_balance_sheet"]
     assert r.balance_sheet.total_assets == Decimal(str(exp["total_assets"]))
     assert r.balance_sheet.total_equity == Decimal(str(exp["total_equity"]))
-    # FinBalance statements have an undated "Closing Balance:" line our narrow parser does not verify.
-    assert [x.status for x in r.bank_reconciliation] == ["unverified"]
-    assert r.ledger_status == "partial"
+    (rec,) = r.bank_reconciliation
+    assert (rec.status, rec.difference, rec.doc_id) == ("reconciled", Decimal("0.00"), s.documents[-1].doc_id)
+    assert rec.statement_balance == Decimal(str(exp["assets"]["Cash"]))
+    assert r.ledger_status == "complete"

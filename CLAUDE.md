@@ -59,5 +59,6 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Reliability checkpoint (5 review findings: ledger status, settlement dependencies, verified bank
   closing balances, chronological open items, accepted-proposal guard): done.
 - Checkpoint 3.2 (unit/integration/ui markers, 100% unit line+branch coverage): done.
-- Checkpoint 4 (minimal FinBalance adapter + 3 original coverage records, branch feature/finbalance-integration): awaiting review.
+- Checkpoint 4 (FinBalance adapter, 3 original coverage records, FinBalance closing-balance format, import command
+  `ledger-wizard-import-finbalance`; branch feature/finbalance-integration): awaiting review, not merged.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

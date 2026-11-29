@@ -13,3 +13,5 @@
 - Gold answers (expected entries, balance sheet, inconsistency labels) are in `tests/expected/finbalance/` and are
   read by tests only.
 - `mock_run.json` files are LedgerWizard's own scripted model responses, not part of FinBalance.
+- Reproduce or verify: `uv run ledger-wizard-import-finbalance <records.jsonl> COV_HEA_M1_0060 COV_PRO_M1_0075
+  COV_PRO_Q1_0080 --gold-dir tests/expected/finbalance [--check]`.

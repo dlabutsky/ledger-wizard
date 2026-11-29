@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from conftest import bank_claim, invoice_entry, make_context, payment_entry, simple_entry
 
+from ledger_wizard.accounting.evidence import normalize
 from ledger_wizard.accounting.ledger import general_ledger, post, signed, trial_balance
 from ledger_wizard.accounting.statements import (
     balance_sheet,
@@ -218,3 +219,69 @@ def test_issue_references_to_unknown_entries_and_documents_are_warnings(books):
     assert [f.message for f in report.general] == [
         "issue references unknown entry E404", "issue references unknown document D404"]
     assert a["E1"].status == "needs_review"
+
+
+# ------------------------------------------------- FinBalance statement format (format 2)
+
+FB_USD = """BANK STATEMENT
+From
+Clinic Ltd
+Date: 2025-03-31
+Account Summary
+Statement Currency: USD
+Opening Balance: $36,015.09
+Closing Balance: $36,015.09
+"""
+
+
+def fb(text):
+    return doc(text)
+
+
+@pytest.mark.parametrize("text, expected", [
+    (FB_USD, (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
+    (FB_USD.replace("Date: 2025-03-31", "Document Date: 31/03/2025").replace("USD", "GBP")
+           .replace("$", "GBP "), (dt.date(2025, 3, 31), Decimal("36015.09"), "GBP")),
+    (FB_USD.replace("Closing Balance: $", "Closing Balance: -$"), (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD")),
+    (FB_USD.replace("Closing Balance: $", "Closing Balance: $-"), (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD")),
+    (FB_USD.replace("Statement Currency: USD\n", ""), (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
+    (FB_USD.replace("Statement Currency: USD\n", "").replace("$", ""), (dt.date(2025, 3, 31), Decimal("36015.09"), None)),
+    (FB_USD.replace("Statement Currency: USD", "Statement Currency: EUR").replace("$", "EUR "),
+     (dt.date(2025, 3, 31), Decimal("36015.09"), "EUR")),
+])
+def test_finbalance_closing_balance_format(text, expected):
+    found = statement_closing_balance(fb(text))
+    assert (found.date, found.amount, found.currency) == expected
+    assert normalize(text)[found.start:found.end].startswith("closing balance:")  # evidence span = closing line
+
+
+@pytest.mark.parametrize("text", [
+    FB_USD.replace("Date: 2025-03-31\n", ""),  # no date
+    FB_USD + "Date: 2025-04-01\n",  # two header dates
+    FB_USD.replace("2025-03-31", "2025-02-30"),  # invalid ISO date
+    FB_USD.replace("Date: 2025-03-31", "Date: 31/02/2025"),  # invalid DD/MM date
+    FB_USD.replace("Statement Currency: USD", "Statement Currency: GBP"),  # $ contradicts GBP
+    FB_USD + "Statement Currency: GBP\n",  # two stated currencies
+    FB_USD + "Closing Balance: $1.00\n",  # two closing balances
+    FB_USD + "Closing balance 2025-03-31: 36,015.09\n",  # both formats present
+    FB_USD.replace("Closing Balance: $36,015.09\n", ""),  # only an opening balance
+])
+def test_finbalance_closing_balance_rejects_ambiguity(text):
+    assert statement_closing_balance(fb(text)) is None
+
+
+def test_reconciliation_with_finbalance_statement():
+    ctx = make_context(currency="USD", opening_balances={"1000": Decimal("36015.09"), "3000": Decimal("-36015.09")})
+    docs = [fb(FB_USD)]
+    good = claim(balance="36015.09", quote="Closing Balance: $36,015.09", date="2025-03-31")
+    (rec,) = bank_reconciliation(ctx, [good], [], docs)
+    assert (rec.status, rec.difference) == ("reconciled", Decimal("0.00"))
+    opening = claim(balance="36015.09", quote="Opening Balance: $36,015.09", date="2025-03-31")
+    (rec,) = bank_reconciliation(ctx, [opening], [], docs)
+    assert rec.status == "unverified" and "closing balance line" in rec.note
+
+
+def test_reconciliation_rejects_statement_in_other_currency(books):
+    (rec,) = bank_reconciliation(books.context, [claim(balance="36015.09", quote="Closing Balance: $36,015.09",
+                                                       date="2025-03-31")], [], [fb(FB_USD)])
+    assert rec.status == "unverified" and "statement currency USD differs from reporting currency EUR" in rec.note

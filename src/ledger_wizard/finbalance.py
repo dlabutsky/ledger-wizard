@@ -17,6 +17,7 @@ accounts cannot be classified are rejected rather than guessed.
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 from decimal import Decimal
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ledger_wizard.domain import Account, AccountingContext, AccountType, PostingRule, SourceDocument
-from ledger_wizard.ingestion import FINBALANCE_INPUT, Scenario, check_opening_balances
+from ledger_wizard.ingestion import FINBALANCE_INPUT, SCENARIOS_DIR, Scenario, check_opening_balances
 
 SOURCE_URL = "https://github.com/Devansh1105/finbalance"
 DOC_FIELDS = ("doc_id", "doc_type", "title", "date", "ocr_text")
@@ -157,3 +158,69 @@ def to_scenario(inputs: dict[str, Any], name: str) -> Scenario:
 def load_finbalance_scenario(path: Path) -> Scenario:
     inputs = json.loads((path / FINBALANCE_INPUT).read_text(encoding="utf-8"))
     return to_scenario(inputs, path.name)
+
+
+# ------------------------------------------------------------------ offline import tool
+
+
+def import_records(
+    records_file: Path, record_ids: list[str], scenarios_dir: Path, gold_dir: Path, check: bool = False
+) -> list[Path]:
+    """Import selected records from an original FinBalance ``records.jsonl``.
+
+    Runtime inputs go to ``<scenarios_dir>/fb_<record_id>/finbalance_input.json`` and gold
+    answers to ``<gold_dir>/<record_id>.json`` (two separate trees). Every record must pass
+    ``to_scenario`` before anything is written. With ``check=True`` nothing is written; the
+    paths whose committed content differs from a fresh import are returned instead.
+    """
+    wanted = set(record_ids)
+    found: dict[str, dict[str, Any]] = {}
+    with records_file.open(encoding="utf-8") as fh:
+        for line in fh:
+            record = json.loads(line)
+            if record["record_id"] in wanted:
+                found[record["record_id"]] = record
+    missing = wanted - set(found)
+    if missing:
+        raise ValueError(f"records not found in {records_file}: {sorted(missing)}")
+
+    outputs: dict[Path, str] = {}
+    for rid in record_ids:
+        inputs, gold = split_record(found[rid])
+        to_scenario(inputs, f"fb_{rid.lower()}")  # reject incompatible records before writing
+        outputs[scenarios_dir / f"fb_{rid.lower()}" / FINBALANCE_INPUT] = inputs
+        outputs[gold_dir / f"{rid}.json"] = gold
+    changed = []
+    for path, data in outputs.items():
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if check:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
+                changed.append(path)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+            changed.append(path)
+    return changed
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: ledger-wizard-import-finbalance RECORDS_JSONL RECORD_ID... --gold-dir DIR [--check]"""
+    parser = argparse.ArgumentParser(
+        prog="ledger-wizard-import-finbalance",
+        description="Import selected FinBalance records (runtime inputs and gold answers kept apart).",
+    )
+    parser.add_argument("records", type=Path, help="original FinBalance records.jsonl")
+    parser.add_argument("record_ids", nargs="+", help="record IDs to import, e.g. COV_HEA_M1_0060")
+    parser.add_argument("--gold-dir", type=Path, required=True, help="where gold answers are written")
+    parser.add_argument("--scenarios-dir", type=Path, default=SCENARIOS_DIR)
+    parser.add_argument("--check", action="store_true", help="verify committed files instead of writing")
+    args = parser.parse_args(argv)
+    paths = import_records(args.records, args.record_ids, args.scenarios_dir, args.gold_dir, args.check)
+    if args.check:
+        for path in paths:
+            print(f"differs: {path}")
+        print("OK: committed files match a fresh import" if not paths else f"{len(paths)} file(s) differ")
+        return 1 if paths else 0
+    for path in paths:
+        print(f"wrote {path}")
+    return 0

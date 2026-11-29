@@ -149,3 +149,63 @@ def test_load_finbalance_scenario_and_ingestion_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(ingestion, "SCENARIOS_DIR", tmp_path)
     assert ingestion.list_scenarios() == ["fb_x"]
     assert ingestion.load_scenario("fb_x") == direct
+
+
+# ------------------------------------------------------------------- import tool
+
+
+@pytest.fixture
+def records_file(tmp_path):
+    other = copy.deepcopy(RAW) | {"record_id": "COV_Y_0002"}
+    bad = copy.deepcopy(RAW) | {"record_id": "COV_BAD_0003", "allowed_accounts": RAW["allowed_accounts"] + ["Goodwill"]}
+    path = tmp_path / "records.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in (RAW, other, bad)) + "\n", encoding="utf-8")
+    return path
+
+
+def test_import_records_writes_inputs_and_gold_to_separate_trees(tmp_path, records_file):
+    scen, gold = tmp_path / "scenarios", tmp_path / "gold"
+    written = finbalance.import_records(records_file, ["COV_X_0001"], scen, gold)
+    inp_path, gold_path = scen / "fb_cov_x_0001" / ingestion.FINBALANCE_INPUT, gold / "COV_X_0001.json"
+    assert written == [inp_path, gold_path]
+    assert json.loads(inp_path.read_text(encoding="utf-8")) == finbalance.split_record(RAW)[0]
+    assert json.loads(gold_path.read_text(encoding="utf-8")) == finbalance.split_record(RAW)[1]
+    assert b"\r\n" not in inp_path.read_bytes()
+    assert finbalance.load_finbalance_scenario(scen / "fb_cov_x_0001").documents[0].doc_id == "D002"
+
+
+def test_import_records_check_mode_reports_differences(tmp_path, records_file):
+    scen, gold = tmp_path / "scenarios", tmp_path / "gold"
+    assert finbalance.import_records(records_file, ["COV_X_0001"], scen, gold, check=True) == [
+        scen / "fb_cov_x_0001" / ingestion.FINBALANCE_INPUT, gold / "COV_X_0001.json"]  # nothing written yet
+    assert not scen.exists()
+    finbalance.import_records(records_file, ["COV_X_0001"], scen, gold)
+    assert finbalance.import_records(records_file, ["COV_X_0001"], scen, gold, check=True) == []
+    (gold / "COV_X_0001.json").write_text("{}", encoding="utf-8")
+    assert finbalance.import_records(records_file, ["COV_X_0001"], scen, gold, check=True) == [gold / "COV_X_0001.json"]
+
+
+def test_import_records_rejects_missing_and_incompatible_records(tmp_path, records_file):
+    with pytest.raises(ValueError, match=r"records not found .*\['COV_NOPE'\]"):
+        finbalance.import_records(records_file, ["COV_X_0001", "COV_NOPE"], tmp_path / "s", tmp_path / "g")
+    with pytest.raises(ValueError, match="cannot classify"):
+        finbalance.import_records(records_file, ["COV_X_0001", "COV_BAD_0003"], tmp_path / "s", tmp_path / "g")
+    assert not (tmp_path / "s").exists()  # all-or-nothing: validated before writing
+
+
+def test_cli_write_and_check(tmp_path, records_file, capsys):
+    args = [str(records_file), "COV_X_0001", "COV_Y_0002", "--gold-dir", str(tmp_path / "g"),
+            "--scenarios-dir", str(tmp_path / "s")]
+    assert finbalance.main(args) == 0
+    assert capsys.readouterr().out.count("wrote ") == 4
+    assert finbalance.main(args + ["--check"]) == 0
+    assert "OK: committed files match a fresh import" in capsys.readouterr().out
+    (tmp_path / "s" / "fb_cov_y_0002" / ingestion.FINBALANCE_INPUT).unlink()
+    assert finbalance.main(args + ["--check"]) == 1
+    out = capsys.readouterr().out
+    assert "differs: " in out and "fb_cov_y_0002" in out and "1 file(s) differ" in out
+
+
+def test_cli_requires_gold_dir(records_file):
+    with pytest.raises(SystemExit):
+        finbalance.main([str(records_file), "COV_X_0001"])

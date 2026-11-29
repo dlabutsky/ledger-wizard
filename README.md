@@ -104,9 +104,21 @@ How the adapter (`ledger_wizard/finbalance.py`) handles these records:
 - **Selection:** these were the simplest records whose gold postings use only operations LedgerWizard already supports. No other complete coverage record was compatible without tax, payroll, inventory or depreciation.
 - **What is kept:** the original document IDs and OCR text, unchanged. Document roles, metadata and all gold answers are dropped.
 - **What is added:** account codes and types for FinBalance's account names, plus LedgerWizard's own posting rules and policies.
-- **Gold answers:** stored in `tests/expected/finbalance/`. Integration tests check two things:
+- **Gold answers:** stored in `tests/expected/finbalance/`. Integration tests check three things:
   - replaying FinBalance's own gold postings through our engine reproduces its balance sheet exactly
-  - the scripted mock runs validate and give the same totals
+  - each scripted mock entry matches a gold posting: debit and credit account, amount, posting date and document references
+  - each run reconciles the bank statement and ends **COMPLETE**
+
+**Re-importing** from a local copy of the original `data/coverage/records.jsonl`:
+
+```
+uv run ledger-wizard-import-finbalance path/to/records.jsonl COV_HEA_M1_0060 COV_PRO_M1_0075 COV_PRO_Q1_0080 --gold-dir tests/expected/finbalance
+```
+
+- `--check` compares instead of writing, and exits 1 if any committed file differs. All six committed files currently match a fresh import.
+- Runtime inputs go to `data/scenarios/fb_*`, and gold answers only to `--gold-dir`.
+- Every record is checked by the adapter before anything is written.
+- `mock_run.json` files are LedgerWizard's own scripted responses. The importer does not create them.
 
 Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 
@@ -115,7 +127,11 @@ Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 - Live API integration is written but not yet executed. The model ID, the thinking/effort settings and strict tool schemas are unverified.
 - Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
 - The token budget is checked before each call, so one response can overshoot it.
-- FinBalance bank statements use an undated `Closing Balance: $…` line that the closing-balance check does not recognise. Bank reconciliation for those records is therefore `unverified`, and the ledger status is PARTIAL even when every entry validates.
+- Bank statement closing balances are recognised in exactly two formats:
+  - our synthetic one: `Closing balance <date>: <amount>`
+  - FinBalance's: `Closing Balance: $…` or `GBP …`, dated by a single `Date:` or `Document Date:` header in ISO or DD/MM/YYYY form, and checked against `Statement Currency:`
+
+  Anything else, or anything ambiguous, is `unverified`.
 - Input is plain text only; PDF and OCR are deferred. Number matching expects `1,200.00`-style formatting.
 - There is no per-counterparty detail in opening balances, so settling a prior-period invoice is flagged for review.
 - Not built yet: human approval in the UI, replay of recorded live runs, CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.

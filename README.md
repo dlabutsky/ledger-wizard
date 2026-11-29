@@ -82,13 +82,19 @@ Mock runs are not recorded, because they are already scripted. A trace contains:
 - timing, token totals, termination status and any error
 
 **Replay** makes no API call. It feeds the recorded model responses back through the *current* tools,
-validation and accounting code, then reports any difference from the recording: termination, tool results,
-or the number of tool calls. It also notes when the prompt, tool schemas or documents have changed since
-the recording.
+validation and accounting code. It reports two things separately:
+- **Input compatibility:** whether the system prompt, tool schemas, task message, document hashes,
+  accounting context or configuration fields differ from the recording. A whitespace-only edit to a
+  document still counts as a difference.
+- **Execution results:** termination, the tool calls and their results.
+
+Only compatible inputs with identical results count as an **exact reproduction**. If any input differs,
+the run is a **diagnostic replay**, even when its results happen to match. It still runs against the
+changed inputs, but it is never reported as a success.
 
 ```
 uv run ledger-wizard-replay --list [--scenario a_normal]
-uv run ledger-wizard-replay <trace.json>      # exit 0 = identical, 1 = differs
+uv run ledger-wizard-replay <trace.json>      # exit 0 = exact reproduction, 1 = incompatible or different
 ```
 
 In the app, pick a trace under **Recorded trace** in the sidebar and press **🔁 Replay trace**.

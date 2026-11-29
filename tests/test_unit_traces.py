@@ -10,7 +10,7 @@ import pytest
 from ledger_wizard import traces
 from ledger_wizard.agent.loop import AgentRun, ModelCallRecord, ToolCallRecord
 from ledger_wizard.agent.prompts import SYSTEM_PROMPT
-from ledger_wizard.agent.tools import TOOL_SCHEMAS
+from ledger_wizard.agent.tools import TOOL_SCHEMAS, get_accounting_context
 from ledger_wizard.config import Settings
 
 pytestmark = pytest.mark.unit
@@ -52,6 +52,7 @@ def test_build_trace_contains_configuration_prompt_documents_and_run(scenario, m
     assert trace["system_prompt"] == SYSTEM_PROMPT and trace["tools"] == TOOL_SCHEMAS
     assert "D001 | supplier_invoice" in trace["task_message"]
     assert set(trace["documents"]) == {"D001", "D002", "D003"} and len(trace["documents"]["D001"]) == 64
+    assert len(trace["accounting_context"]) == 64
     run = trace["run"]
     assert run["model_calls"][0]["response"] == RESPONSE and run["model_calls"][0]["latency_ms"] == 900.5
     assert (run["termination"], run["input_tokens"], run["duration_ms"]) == ("completed", 1200, 1500.0)
@@ -124,20 +125,94 @@ def test_compare_runs_reports_termination_count_and_field_differences():
     ]
 
 
-def test_changed_inputs_none_when_unchanged(scenario):
+def edited(scenario, **changes):
+    """A copy of the scenario whose documents/context differ from the recorded ones."""
+    docs = [d.model_copy(update={"text": changes[d.doc_id]}) if d.doc_id in changes else d for d in scenario.documents]
+    return SimpleNamespace(name=scenario.name, documents=docs, context=changes.get("context", scenario.context))
+
+
+def test_compatibility_none_when_unchanged(scenario):
     trace = traces.build_trace(scenario, Settings(), recorded_run())
-    assert traces.changed_inputs(trace, scenario) == []
+    assert trace["accounting_context"] == traces.context_hash(scenario)
+    assert traces.compatibility_issues(trace, scenario) == []
 
 
-def test_changed_inputs_reports_prompt_tools_and_documents(scenario):
+@pytest.mark.parametrize("change", [
+    lambda d: d + "\n\n",  # trailing whitespace only: invisible to the model (text is stripped), still a mismatch
+    lambda d: d.replace("1,000.00", "1,100.00"),  # material change
+])
+def test_compatibility_flags_any_document_change(scenario, change):
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    current = edited(scenario, D002=change(scenario.documents[1].text))
+    assert traces.compatibility_issues(trace, current) == [
+        "documents changed, added or removed since recording: D002"]
+
+
+def test_compatibility_flags_added_and_removed_documents(scenario):
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    del trace["documents"]["D002"]  # added since recording
+    trace["documents"]["D009"] = "1" * 64  # removed since recording
+    assert traces.compatibility_issues(trace, scenario) == [
+        "documents changed, added or removed since recording: D002, D009"]
+
+
+def test_compatibility_flags_prompt_tools_and_task_message(scenario):
     trace = traces.build_trace(scenario, Settings(), recorded_run())
     trace["system_prompt"] = "old prompt"
     trace["tools"] = []
-    trace["documents"]["D001"] = "0" * 64  # edited
-    del trace["documents"]["D002"]  # added since recording
-    trace["documents"]["D009"] = "1" * 64  # removed since recording
-    assert traces.changed_inputs(trace, scenario) == [
+    trace["task_message"] = "old task"
+    assert traces.compatibility_issues(trace, scenario) == [
         "system prompt changed since recording (recorded responses came from the old prompt)",
         "tool schemas changed since recording",
-        "documents changed, added or removed since recording: D001, D002, D009",
+        "task message changed since recording",
     ]
+
+
+def test_compatibility_flags_changed_accounting_context(scenario):
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    ctx = scenario.context.model_copy(update={"policies": ["A different policy."]})  # not in the task message
+    assert traces.compatibility_issues(trace, edited(scenario, context=ctx)) == ["accounting context changed"]
+
+
+def legacy_trace(scenario, context_output):
+    """A trace recorded before the context hash existed."""
+    calls = [] if context_output is None else [
+        ToolCallRecord(iteration=1, name="get_accounting_context", input={}, output=context_output, is_error=False)]
+    trace = traces.build_trace(scenario, Settings(), recorded_run(tool_calls=calls))
+    del trace["accounting_context"]
+    return trace
+
+
+def test_legacy_trace_context_checked_against_recorded_rendering(scenario):
+    rendered = get_accounting_context(scenario.context)
+    assert traces.compatibility_issues(legacy_trace(scenario, rendered), scenario) == []
+    assert traces.compatibility_issues(legacy_trace(scenario, rendered + "\nold"), scenario) == [
+        "accounting context changed (recorded get_accounting_context result differs)"]
+
+
+def test_legacy_trace_without_context_call_is_not_verifiable(scenario):
+    assert traces.compatibility_issues(legacy_trace(scenario, None), scenario) == [
+        "accounting context not recorded in this trace; compatibility cannot be verified"]
+
+
+def test_compatibility_flags_configuration_field_mismatch(scenario):
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    trace["settings"]["temperature"] = 0.0
+    del trace["settings"]["record_traces"]
+    assert traces.compatibility_issues(trace, scenario) == [
+        "configuration fields differ (not supported now: temperature; not recorded: record_traces)"]
+    del trace["settings"]["temperature"]
+    assert traces.compatibility_issues(trace, scenario) == [
+        "configuration fields differ (not supported now: -; not recorded: record_traces)"]
+
+
+@pytest.mark.parametrize("compatibility, differences, status", [
+    ([], [], "exact"),
+    ([], ["termination: recorded completed, replayed api_error"], "not_reproduced"),
+    (["accounting context changed"], [], "diagnostic"),  # identical results despite incompatible inputs
+    (["accounting context changed"], ["tool calls: recorded 1, replayed 2"], "diagnostic"),
+])
+def test_replay_status_requires_compatible_inputs_and_identical_results(compatibility, differences, status):
+    rep = traces.ReplayReport(trace="t", recorded_at="", recorded_mode="live", recorded_model="m",
+                              compatibility=compatibility, differences=differences)
+    assert rep.status == status and rep.exact is (status == "exact")

@@ -38,8 +38,8 @@ from ledger_wizard.ingestion import SCENARIOS_DIR, Scenario, load_scenario
 from ledger_wizard.traces import (
     ReplayReport,
     build_trace,
-    changed_inputs,
     compare_runs,
+    compatibility_issues,
     default_trace_dir,
     load_trace,
     replay_client,
@@ -105,8 +105,8 @@ def replay_trace(path: Path) -> RunResult:
     recorded = trace["run"]
     result.replay = ReplayReport(
         trace=str(path), recorded_at=recorded["started_at"], recorded_mode=recorded["mode"],
-        recorded_model=recorded["model"], differences=compare_runs(recorded, run),
-        notes=changed_inputs(trace, scenario),
+        recorded_model=recorded["model"], compatibility=compatibility_issues(trace, scenario),
+        differences=compare_runs(recorded, run),
     )
     return result
 

@@ -240,12 +240,17 @@ def render_trace_info(result: RunResult) -> None:
         "and accounting code; no API call was made.",
         icon="🔁",
     )
-    for note in rep.notes:
-        st.warning(f"Changed since recording: {note}")
+    if rep.compatibility:
+        st.error("**Diagnostic replay, not a reproduction** — inputs or configuration differ from the recording:\n"
+                 + "\n".join(f"- {c}" for c in rep.compatibility))
     if rep.differences:
-        st.error("Replay differs from the recorded run:\n" + "\n".join(f"- {d}" for d in rep.differences))
+        st.error("Execution results differ from the recorded run:\n" + "\n".join(f"- {d}" for d in rep.differences))
+    elif rep.compatibility:
+        st.warning("Execution results match the recording, but because the inputs differ this does not "
+                   "reproduce the recorded run.")
     else:
-        st.success("Replay is identical to the recorded run (same tool results and termination).")
+        st.success("**Exact reproduction** — compatible inputs and identical execution results "
+                   "(same tool results and termination).")
 
 
 def render_entry(entry: JournalEntry, assessment: EntryAssessment, ctx: AccountingContext) -> None:

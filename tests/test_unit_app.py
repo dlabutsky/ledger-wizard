@@ -224,7 +224,7 @@ def test_render_run_replay_shows_recorded_usage_note_and_timing(st):
 
 def replay_report(**kw):
     base = dict(trace=str(Path("traces") / "2026-11-30T10-00-00_unit_live.json"), recorded_at="2026-11-30T10:00:00+00:00",
-                recorded_mode="live", recorded_model="claude-haiku-5-5", differences=[], notes=[])
+                recorded_mode="live", recorded_model="claude-haiku-5-5", differences=[], compatibility=[])
     return ReplayReport(**(base | kw))
 
 
@@ -246,18 +246,38 @@ def test_render_trace_info_identical_replay(st, result):
     app.render_trace_info(result)
     assert "**REPLAY** of `2026-11-30T10-00-00_unit_live.json`" in texts(st.info)
     assert "(live, `claude-haiku-5-5`)" in texts(st.info) and "no API call was made" in texts(st.info)
-    assert "identical to the recorded run" in texts(st.success)
+    assert "**Exact reproduction** — compatible inputs and identical execution results" in texts(st.success)
     st.error.assert_not_called()
     st.warning.assert_not_called()
 
 
-def test_render_trace_info_replay_with_differences_and_changed_inputs(st, result):
-    result.replay = replay_report(differences=["termination: recorded completed, replayed api_error"],
-                                  notes=["system prompt changed since recording"])
+def test_render_trace_info_incompatible_inputs_with_identical_results_is_never_green(st, result):
+    result.replay = replay_report(compatibility=["documents changed, added or removed since recording: D001"])
     app.render_trace_info(result)
-    assert "Changed since recording: system prompt changed" in texts(st.warning)
-    assert "differs from the recorded run:\n- termination: recorded completed, replayed api_error" in texts(st.error)
+    assert "**Diagnostic replay, not a reproduction**" in texts(st.error)
+    assert "- documents changed, added or removed since recording: D001" in texts(st.error)
+    assert "does not reproduce the recorded run" in texts(st.warning)
     st.success.assert_not_called()
+
+
+def test_render_trace_info_compatible_inputs_with_different_results(st, result):
+    result.replay = replay_report(differences=["termination: recorded completed, replayed api_error"])
+    app.render_trace_info(result)
+    assert "Execution results differ from the recorded run:\n- termination: recorded completed, replayed api_error" \
+        in texts(st.error)
+    assert "Diagnostic replay" not in texts(st.error)
+    st.success.assert_not_called()
+    st.warning.assert_not_called()
+
+
+def test_render_trace_info_incompatible_inputs_and_different_results(st, result):
+    result.replay = replay_report(compatibility=["system prompt changed since recording"],
+                                  differences=["tool calls: recorded 1, replayed 2"])
+    app.render_trace_info(result)
+    assert st.error.call_count == 2 and "system prompt changed" in texts(st.error)
+    assert "tool calls: recorded 1, replayed 2" in texts(st.error)
+    st.success.assert_not_called()
+    st.warning.assert_not_called()
 
 
 def test_render_entries_without_proposal(st):

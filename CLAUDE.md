@@ -86,5 +86,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   unknown ledger balance shown as None instead of 0, prompt and schema rules on issue semantics and entry_ids.
   Offline regressions: `tests/test_live_regressions.py`. Traces: `ledger_wizard/traces.py`, written for live runs to
   `%USERPROFILE%\.ledgerwizard\traces` (`LEDGERWIZARD_TRACE_DIR`, `RECORD_TRACES`); replay with
-  `workflow.replay_trace`, CLI `ledger-wizard-replay`, or the sidebar in the app. Next live runs need explicit approval.
+  `workflow.replay_trace`, CLI `ledger-wizard-replay`, or the sidebar in the app. `ReplayReport.compatibility` (inputs)
+  is kept apart from `.differences` (execution); only `status == "exact"` counts as a reproduction.
+  Next live runs need explicit approval.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload.

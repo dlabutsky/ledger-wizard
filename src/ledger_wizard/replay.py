@@ -3,7 +3,8 @@
     uv run ledger-wizard-replay --list [--scenario a_normal]
     uv run ledger-wizard-replay <trace.json>
 
-Exit code 0 if the replay behaves exactly like the recording, 1 if it differs.
+Exit code 0 only for an exact reproduction (compatible inputs and identical execution results);
+1 if inputs/configuration are incompatible or execution results differ. Output is ASCII-only.
 """
 
 from __future__ import annotations
@@ -33,14 +34,18 @@ def main(argv: list[str] | None = None) -> int:
     result = replay_trace(args.trace)
     rep, run = result.replay, result.run
     print(f"Replayed {rep.trace}")
-    print(f"  scenario {result.scenario} · recorded {rep.recorded_at} ({rep.recorded_mode}, {rep.recorded_model})")
-    print(f"  termination {run.termination} · ledger status {result.ledger_status} · "
-          f"{run.api_calls} recorded responses · {run.input_tokens:,} in / {run.output_tokens:,} out tokens")
-    for note in rep.notes:
-        print(f"  note: {note}")
-    if not rep.differences:
-        print("  identical to the recorded run")
-        return 0
+    print(f"  scenario {result.scenario} | recorded {rep.recorded_at} ({rep.recorded_mode}, {rep.recorded_model})")
+    print(f"  termination {run.termination} | ledger status {result.ledger_status} | "
+          f"{run.api_calls} recorded responses | {run.input_tokens:,} in / {run.output_tokens:,} out tokens")
+    print(f"  input compatibility: {'INCOMPATIBLE' if rep.compatibility else 'compatible'}")
+    for issue in rep.compatibility:
+        print(f"    - {issue}")
+    print(f"  execution results: {'DIFFER' if rep.differences else 'identical'}")
     for diff in rep.differences:
-        print(f"  DIFFERS: {diff}")
-    return 1
+        print(f"    - {diff}")
+    print("  verdict: " + {
+        "exact": "EXACT REPRODUCTION",
+        "not_reproduced": "NOT REPRODUCED (compatible inputs, different execution results)",
+        "diagnostic": "DIAGNOSTIC REPLAY ONLY (inputs or configuration differ; not a reproduction)",
+    }[rep.status])
+    return 0 if rep.exact else 1

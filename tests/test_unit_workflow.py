@@ -125,7 +125,7 @@ def test_replay_reexecutes_recorded_responses_identically(trace_dir):
     assert replayed.ledger_status == live.ledger_status == "complete"
     rep = replayed.replay
     assert (rep.trace, rep.recorded_mode, rep.recorded_model) == (live.trace_path, "live", "claude-haiku-5-5")
-    assert rep.recorded_at == live.run.started_at and rep.differences == [] and rep.notes == []
+    assert rep.recorded_at == live.run.started_at and rep.differences == [] and rep.compatibility == [] and rep.exact
     assert replayed.trace_path == "" and len(list(trace_dir.iterdir())) == 1  # a replay is never recorded
 
 
@@ -141,6 +141,7 @@ def test_replay_detects_changed_validation_outcome(trace_dir):
     rep = workflow.replay_trace(path).replay
     assert rep.differences[0] == "termination: recorded completed, replayed api_error"  # script exhausted after reject
     assert "tool call #1 (submit_proposal): input, output, is_error differ" in rep.differences
+    assert rep.compatibility == [] and rep.status == "not_reproduced"
 
 
 # ------------------------------------------------------------------------ build_result

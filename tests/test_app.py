@@ -84,7 +84,7 @@ def test_recorded_trace_can_be_replayed_in_ui(tmp_path):
     replay_button.click().run()
     assert not at.exception
     assert any("**REPLAY** of" in i.value for i in at.info)
-    assert any("identical to the recorded run" in s.value for s in at.success)
+    assert any("**Exact reproduction**" in s.value for s in at.success)
     assert any("ledger status: COMPLETE —" in s.value for s in at.success)
 
 

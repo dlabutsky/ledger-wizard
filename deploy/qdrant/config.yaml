@@ -1,0 +1,28 @@
+# Qdrant configuration template for LedgerWizard (native Windows server, no Docker).
+#
+# Copy this file into your Qdrant folder (e.g. %USERPROFILE%\.ledgerwizard\qdrant\) and start the
+# server FROM THAT FOLDER. All paths below are relative to the working directory, so no
+# user-specific absolute paths are needed:
+#
+#   cd $env:USERPROFILE\.ledgerwizard\qdrant
+#   .\v1.20.2\qdrant.exe --config-path config.yaml
+#
+# Expected layout in that folder:
+#   v1.20.2\qdrant.exe       official release binary
+#   v1.20.2\static\          official Web UI (dist-qdrant.zip) + openapi.json
+#   storage\, snapshots\     created on first start
+
+log_level: INFO
+
+storage:
+  storage_path: ./storage
+  snapshots_path: ./snapshots
+
+service:
+  host: 127.0.0.1          # localhost only; do not expose without an API key and TLS
+  http_port: 6333
+  grpc_port: 6334
+  enable_static_content: true
+  static_content_dir: ./v1.20.2/static
+
+telemetry_disabled: true

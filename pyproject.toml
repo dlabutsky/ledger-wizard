@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 ledger-wizard = "ledger_wizard:main"
 ledger-wizard-import-finbalance = "ledger_wizard.finbalance:main"
+ledger-wizard-retrieval = "ledger_wizard.retrieval.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
@@ -35,6 +36,7 @@ markers = [
     "unit: isolated test of one module; in-memory data, external boundaries mocked",
     "integration: crosses modules or uses scenario files / expected answers",
     "ui: Streamlit AppTest end-to-end UI tests",
+    "smoke: real model + real Qdrant server; opt-in with LEDGERWIZARD_SMOKE=1",
 ]
 
 [tool.coverage.run]

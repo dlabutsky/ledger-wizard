@@ -31,6 +31,7 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `agent/llm.py` | The only Anthropic SDK code: `LiveClient` and `ScriptedClient` (mock). |
 | `workflow.py` | Runs the agent, revalidates the final proposal from scratch, and builds the statements. |
 | `finbalance.py` | Minimal adapter from FinBalance benchmark records to scenarios. Keeps runtime inputs and gold answers apart. |
+| `retrieval/` | Semantic search, independent of accounting and the agent: token-aware chunking, BGE-small embeddings (FastEmbed, CPU), a Qdrant collection with idempotent per-scenario indexing, and search that is always scoped to one scenario. See `docs/VECTOR_SEARCH_SETUP.md`. |
 | `app.py` | Streamlit presentation layer only. |
 
 **Validation**:
@@ -69,12 +70,26 @@ Tests are split by pytest marker; nothing calls the Claude API.
 | `unit` | one module at a time, external boundaries (model client, Anthropic SDK, Streamlit) mocked | in-memory fixtures (`tests/conftest.py`) |
 | `integration` | cross-module flows, mock agent runs, scenario files, gold outcomes in `tests/expected/` | `data/scenarios/` |
 | `ui` | Streamlit AppTest end-to-end in mock mode | `data/scenarios/` |
+| `smoke` | real embedding model + real Qdrant server (opt-in, skipped by default) | temporary collection, removed afterwards |
 
 ```
-uv run pytest -q                       # everything
+uv run pytest -q                       # everything offline (smoke tests are skipped)
 uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-report=html --cov-fail-under=100
-uv run pytest -m "integration or ui"   # cross-module and UI tests
+uv run pytest -m "integration or ui"   # cross-module and UI tests (Qdrant local mode, no server)
+$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v   # needs a running Qdrant + cached model
 ```
+
+## Semantic search (optional, local)
+
+Retrieval needs a local Qdrant server. Install it and start it from the template in
+`deploy/qdrant/config.yaml`, following `docs/VECTOR_SEARCH_SETUP.md`. Then:
+
+```
+uv run ledger-wizard-retrieval index
+uv run ledger-wizard-retrieval search a_normal "price offer for office furniture"
+```
+
+The first use downloads the 65 MB model to `%USERPROFILE%\.ledgerwizard\models\fastembed`.
 
 Unit tests alone must keep **100% line and branch coverage** of `src/ledger_wizard` and `app.py`
 (HTML report in `htmlcov/`). No `pragma: no cover` exclusions.

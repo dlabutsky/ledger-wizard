@@ -20,14 +20,15 @@ from ledger_wizard.ingestion import Scenario, list_scenarios, load_scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
 from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
-from ledger_wizard.retrieval.examples import examples_for, expected_rank
+from ledger_wizard.retrieval.examples import ExampleQuery, examples_for, expected_rank
 from ledger_wizard.retrieval.store import COLLECTION, SearchHit, index_scenario, index_status, search_documents
 from ledger_wizard.workflow import RunResult, run_scenario
 
 STATUS_COLOR = {"validated": "green", "needs_review": "orange", "rejected": "red"}
 SEVERITY_COLOR = {"error": "red", "review": "orange", "warning": "gray"}
 LEDGER_BANNER = {  # status -> (streamlit element name, text)
-    "complete": ("success", "COMPLETE — all proposed entries passed deterministic checks and the bank reconciles."),
+    "complete": ("success", "COMPLETE — all proposed entries passed deterministic checks and the bank reconciles. "
+                 "This does not guarantee that the model found every economic event in the documents."),
     "partial": ("warning", "PARTIAL — some entries are excluded, issues are open, or the bank does not reconcile. Statements are incomplete."),
     "incomplete": ("error", "INCOMPLETE — the agent run did not finish successfully. Statements cover only validated entries."),
     "unavailable": ("error", "UNAVAILABLE — no proposal was produced; no statements can be calculated."),
@@ -253,6 +254,12 @@ def render_statements(result: RunResult) -> None:
     getattr(st, kind)(f"**PROVISIONAL** ledger status: {text}")
     for note in result.notes:
         st.markdown(f"- {note}")
+    if result.unreferenced_documents:
+        st.info(
+            "Not referenced by any entry, issue or bank balance (informational — may be non-accounting "
+            f"documents such as quotes or memos, or missed events): {', '.join(result.unreferenced_documents)}",
+            icon="ℹ️",
+        )
     if result.balance_sheet is None:
         return
     if result.excluded:
@@ -301,10 +308,33 @@ def qdrant_url() -> str:
     return os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL)
 
 
+RESULTS_KEY = "semantic_results"
+
+
+def rank_check(example: ExampleQuery | None, scenario: Scenario, query: str, doc_type: str | None,
+               hits: list[SearchHit]) -> tuple[bool, int | None]:
+    """(applicable, rank of the expected document). Applicable only for the unedited example query and a
+    document-type filter that does not exclude the expected document."""
+    if example is None or query.strip() != example.query:
+        return False, None
+    expected_type = next((d.doc_type for d in scenario.documents if d.doc_id == example.expected_doc_id), None)
+    if doc_type is not None and doc_type != expected_type:
+        return False, None
+    return True, expected_rank(example.expected_doc_id, [h.doc_id for h in hits])
+
+
+def _index_status(client, scenario: Scenario, chunking: ChunkingConfig):
+    try:
+        return index_status(client, BgeEmbedder, scenario, chunking)
+    except Exception as exc:
+        st.error(f"Could not read the index status: {type(exc).__name__}: {exc}")
+        return None
+
+
 def render_semantic_search(scenario: Scenario) -> None:
     chunking = ChunkingConfig()
-    st.caption("Dense retrieval over this scenario's documents: real BGE embeddings in a local Qdrant server. "
-               "Scores are cosine similarities (−1…1), not probabilities.")
+    st.caption("Standalone semantic retrieval (no answer generation, i.e. not RAG): real BGE embeddings in a local "
+               "Qdrant server. Scores are cosine similarities (−1…1), not probabilities.")
     st.markdown(
         f"**Model** `{BgeEmbedder.model_name}` · **Dimensions** {BgeEmbedder.dim} · "
         f"**Chunks** {chunking.chunk_size} tokens, overlap {chunking.overlap} · **Collection** `{COLLECTION}`  \n"
@@ -318,12 +348,16 @@ def render_semantic_search(scenario: Scenario) -> None:
         st.error(f"Qdrant is not reachable at {qdrant_url()} ({type(exc).__name__}). Start the server as described "
                  "in docs/VECTOR_SEARCH_SETUP.md, then reload this page.")
         return
-    status = index_status(client, BgeEmbedder, scenario.name, chunking)
+    status = _index_status(client, scenario, chunking)
+    if status is None:
+        return
     if status.state == "incompatible":
         st.error(f"Index configuration mismatch: {status.detail}. Nothing was changed; resolve it before indexing.")
         return
     if status.state == "indexed":
-        st.success(f"Connected · {status.chunks} chunks indexed for `{scenario.name}`.")
+        st.success(f"Connected · {status.chunks} chunks indexed for `{scenario.name}` (up to date).")
+    elif status.state == "stale":
+        st.warning(f"Index for `{scenario.name}` is out of date ({status.detail}). Reindex before searching.")
     else:
         st.warning(f"Connected · `{scenario.name}` is not indexed yet ({status.detail or 'no chunks'}).")
 
@@ -341,7 +375,10 @@ def render_semantic_search(scenario: Scenario) -> None:
         else:
             st.success(f"Indexed {report.documents} documents → {report.chunks} chunks in {report.seconds:.2f} s "
                        f"(points {report.points_before} → {report.points_after}).")
-            status = index_status(client, BgeEmbedder, scenario.name, chunking)
+            st.session_state.pop(RESULTS_KEY, None)  # results from the previous index are no longer valid
+            status = _index_status(client, scenario, chunking)
+            if status is None:
+                return
 
     examples = examples_for(scenario.name)
     labels = ["(custom query)"] + [e.query for e in examples]
@@ -349,36 +386,48 @@ def render_semantic_search(scenario: Scenario) -> None:
     example = next((e for e in examples if e.query == choice), None)
     query = st.text_input("Query", value=example.query if example else "", key=f"query_{scenario.name}_{choice}")
     left, right = st.columns(2)
-    top_k = left.number_input("Top-k", min_value=1, max_value=20, value=5, step=1)
+    top_k = int(left.number_input("Top-k", min_value=1, max_value=20, value=5, step=1))
     doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
-    doc_type = right.selectbox("Document type", ["(all)"] + doc_types)
+    choice_type = right.selectbox("Document type", ["(all)"] + doc_types)
+    doc_type = None if choice_type == "(all)" else choice_type
     if example:
         st.caption(f"Expected source: **{example.expected_doc_id}**. {example.note}")
+    params = {"scenario": scenario.name, "query": query.strip(), "top_k": top_k, "doc_type": doc_type}
 
-    if not st.button("Search", type="primary", disabled=not allow_download):
+    if st.button("Search", type="primary", disabled=not allow_download):
+        if not params["query"]:
+            st.warning("Enter a query.")
+        elif status.state != "indexed":
+            st.warning("Index (or reindex) this scenario first.")
+        else:
+            try:
+                started = time.perf_counter()
+                hits = search_documents(client, get_embedder(), scenario, query, top_k, doc_type, chunking)
+                elapsed_ms = 1000 * (time.perf_counter() - started)
+            except Exception as exc:
+                st.session_state.pop(RESULTS_KEY, None)
+                st.error(f"Search failed: {type(exc).__name__}: {exc}")
+            else:
+                st.session_state[RESULTS_KEY] = {**params, "hits": hits, "elapsed_ms": elapsed_ms}
+
+    stored = st.session_state.get(RESULTS_KEY)
+    if not stored or stored["scenario"] != scenario.name:
+        return  # never show another scenario's results
+    if any(stored[k] != params[k] for k in params) or status.state != "indexed":
+        st.caption("The search parameters or the index changed since the last search; press Search to update.")
         return
-    if not query.strip():
-        st.warning("Enter a query.")
-        return
-    if status.state != "indexed":
-        st.warning("Index this scenario first.")
-        return
-    try:
-        started = time.perf_counter()
-        hits = search_documents(client, get_embedder(), scenario.name, query, int(top_k),
-                                None if doc_type == "(all)" else doc_type)
-        elapsed_ms = 1000 * (time.perf_counter() - started)
-    except Exception as exc:
-        st.error(f"Search failed: {type(exc).__name__}: {exc}")
-        return
-    st.caption(f"{len(hits)} result(s) in {elapsed_ms:.0f} ms (query embedding + Qdrant search).")
-    if example:
-        rank = expected_rank(example.expected_doc_id, [h.doc_id for h in hits])
-        verdict = f"rank {rank}" if rank else f"not in the top {int(top_k)}"
+    hits = stored["hits"]
+    st.caption(f"{len(hits)} result(s) in {stored['elapsed_ms']:.0f} ms (query embedding + Qdrant search).")
+    applicable, rank = rank_check(example, scenario, query, doc_type, hits)
+    if applicable:
+        verdict = f"rank {rank}" if rank else f"not in the top {top_k}"
         (st.success if rank == 1 else st.warning)(f"Expected {example.expected_doc_id}: {verdict}.")
+    elif example:
+        st.caption("Expected-document check not applicable (query edited or filtered out by the document type).")
     st.dataframe(hit_rows(hits), hide_index=True)
-    for rank, h in enumerate(hits, 1):
-        with st.expander(f"#{rank} · {h.score:.4f} · {h.doc_id} · chunk {h.chunk_index} · chars {h.char_start}–{h.char_end}"):
+    for rank_no, h in enumerate(hits, 1):
+        with st.expander(f"#{rank_no} · {h.score:.4f} · {h.doc_id} · chunk {h.chunk_index} · "
+                         f"chars {h.char_start}–{h.char_end}"):
             st.code(h.text, language=None)
             st.json({"scenario_id": h.scenario_id, "doc_id": h.doc_id, "doc_type": h.doc_type,
                      "chunk_index": h.chunk_index, "char_start": h.char_start, "char_end": h.char_end,

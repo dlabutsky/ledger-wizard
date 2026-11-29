@@ -59,7 +59,7 @@ def test_reconciliation_unverified_claims(books):
 
 
 def test_amount_detection():
-    assert amounts_in("Paid -1,200.00 on 2026-02-20") >= {Decimal("1200"), Decimal("2026")}
+    assert amounts_in("Paid -1,200.00 on 2026-02-20") == {Decimal("1200")}  # the date is not money
 
 
 pytestmark = pytest.mark.unit

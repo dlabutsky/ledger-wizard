@@ -16,7 +16,7 @@ from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig, chunk_text
 from ledger_wizard.retrieval.cli import connect
 from ledger_wizard.retrieval.embedding import BgeEmbedder
-from ledger_wizard.retrieval.store import index_scenario, search_documents
+from ledger_wizard.retrieval.store import StaleIndexError, index_scenario, index_status, search_documents
 
 pytestmark = [
     pytest.mark.smoke,
@@ -59,16 +59,16 @@ def test_index_search_isolation_idempotency_and_reindex(env):
     assert total == sum(r.chunks for r in reports.values())
 
     # paraphrased queries with an identifiable source document
-    assert search_documents(client, e, "b_duplicate", "confirmation that the bank carried out the transfer "
+    assert search_documents(client, e, load_scenario("b_duplicate"), "confirmation that the bank carried out the transfer "
                             "to the consultant", top_k=3, collection=col)[0].doc_id == "D002"
-    assert search_documents(client, e, "fb_cov_pro_q1_0080", "reminder about record keeping before the files "
+    assert search_documents(client, e, load_scenario("fb_cov_pro_q1_0080"), "reminder about record keeping before the files "
                             "are archived", collection=col)[0].doc_id == "D007"
-    assert search_documents(client, e, "a_normal", "price offer for office furniture that is not a bill",
+    assert search_documents(client, e, load_scenario("a_normal"), "price offer for office furniture that is not a bill",
                             collection=col)[0].doc_id == "D005"
 
     # repeated doc IDs (D001..D003) never leak across scenarios
     for n in SCENARIOS:
-        hits = search_documents(client, e, n, "invoice total", top_k=50, collection=col)
+        hits = search_documents(client, e, load_scenario(n), "invoice total", top_k=50, collection=col)
         assert {h.scenario_id for h in hits} == {n}
 
     # idempotent re-indexing
@@ -76,10 +76,13 @@ def test_index_search_isolation_idempotency_and_reindex(env):
         index_scenario(client, e, load_scenario(n), collection=col)
     assert client.count(col, exact=True).count == total
 
-    # a changed document replaces its chunks
+    # a changed document makes the index stale (search refused) until it is reindexed
     changed = load_scenario("b_duplicate")
     changed.documents[1].text = "Payment confirmation: the transfer of EUR 1,000.00 to Keller Consulting failed."
+    assert index_status(client, e, changed, collection=col).state == "stale"
+    with pytest.raises(StaleIndexError, match="changed: D002"):
+        search_documents(client, e, changed, "the bank transfer failed", collection=col)
     index_scenario(client, e, changed, collection=col)
-    top = search_documents(client, e, "b_duplicate", "the bank transfer failed", top_k=1, collection=col)[0]
+    top = search_documents(client, e, changed, "the bank transfer failed", top_k=1, collection=col)[0]
     assert top.doc_id == "D002" and "failed" in top.text
     assert client.count(col, exact=True).count == total

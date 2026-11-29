@@ -14,7 +14,9 @@ from ledger_wizard.retrieval.store import (
     COLLECTION,
     PAYLOAD_FIELDS,
     IncompatibleIndexError,
+    StaleIndexError,
     index_scenario,
+    index_status,
     search_documents,
 )
 
@@ -63,7 +65,7 @@ def test_reindexing_is_idempotent(qdrant, fake_embedder):
 def test_repeated_doc_ids_stay_isolated_per_scenario(qdrant, fake_embedder):
     index_all(qdrant, fake_embedder)
     for scenario_id in ("a_normal", "b_duplicate", "c_inconsistent"):
-        hits = search_documents(qdrant, fake_embedder, scenario_id, "supplier invoice total due", top_k=50)
+        hits = search_documents(qdrant, fake_embedder, load_scenario(scenario_id), "supplier invoice total due", top_k=50)
         assert hits and {h.scenario_id for h in hits} == {scenario_id}
         assert len(hits) == len(load_scenario(scenario_id).documents)  # all chunks of that scenario, no others
 
@@ -71,9 +73,9 @@ def test_repeated_doc_ids_stay_isolated_per_scenario(qdrant, fake_embedder):
 def test_search_ranks_by_shared_content_and_filters_doc_type(qdrant):
     wide = FakeEmbedder(dim=1024)  # fewer hash collisions: ranking reflects shared words
     index_all(qdrant, wide)
-    hits = search_documents(qdrant, wide, "a_normal", "Closing balance 2026-03-31 TRX-55107 Contoso")
+    hits = search_documents(qdrant, wide, load_scenario("a_normal"), "Closing balance 2026-03-31 TRX-55107 Contoso")
     assert hits[0].doc_id == "D003" and hits[0].score >= hits[-1].score and len(hits) == 5
-    only = search_documents(qdrant, wide, "a_normal", "invoice", doc_type="supplier_quote")
+    only = search_documents(qdrant, wide, load_scenario("a_normal"), "invoice", doc_type="supplier_quote")
     assert [h.doc_id for h in only] == ["D005"]
 
 
@@ -99,3 +101,36 @@ def test_incompatible_configuration_is_rejected_not_mixed(qdrant, fake_embedder)
     with pytest.raises(IncompatibleIndexError, match="expected 8-dim cosine"):
         index_scenario(qdrant, FakeEmbedder(dim=8), scenario, payload_index=False)
     assert qdrant.collection_exists(COLLECTION) and len(all_points(qdrant)) == 5  # nothing deleted
+
+
+def test_search_refuses_stale_index_until_reindexed(qdrant, fake_embedder):
+    """Regression (F2): results and offsets must refer to the current document version."""
+    scenario = load_scenario("b_duplicate")
+    index_scenario(qdrant, fake_embedder, scenario, payload_index=False)
+    assert index_status(qdrant, fake_embedder, scenario).state == "indexed"
+
+    scenario.documents[0].text = "INVOICE KC-2026-031 corrected. Total due: EUR 1,100.00"
+    status = index_status(qdrant, fake_embedder, scenario)
+    assert status.state == "stale" and status.detail == "changed: D001"
+    with pytest.raises(StaleIndexError, match="changed: D001"):
+        search_documents(qdrant, fake_embedder, scenario, "invoice total")
+
+    index_scenario(qdrant, fake_embedder, scenario, payload_index=False)
+    (top,) = search_documents(qdrant, fake_embedder, scenario, "corrected invoice total 1,100.00", top_k=1)
+    assert top.doc_id == "D001" and scenario.documents[0].text[top.char_start:top.char_end] == top.text
+    assert index_status(qdrant, fake_embedder, load_scenario("a_normal")).state == "not_indexed"  # isolation
+
+
+def test_explicit_non_default_chunking_is_supported_and_enforced(qdrant, fake_embedder):
+    small = ChunkingConfig(chunk_size=24, overlap=4)
+    scenario = load_scenario("fb_cov_pro_q1_0080")
+    report = index_scenario(qdrant, fake_embedder, scenario, small, payload_index=False)
+    assert report.chunks > len(scenario.documents)  # real multi-chunk documents
+    hits = search_documents(qdrant, fake_embedder, scenario, "memo document retention", top_k=3, chunking=small)
+    assert hits and all(scenario_doc(scenario, h.doc_id)[h.char_start:h.char_end] == h.text for h in hits)
+    with pytest.raises(IncompatibleIndexError, match="chunk=24/4"):
+        search_documents(qdrant, fake_embedder, scenario, "memo")  # default chunking: refused, not mixed
+
+
+def scenario_doc(scenario, doc_id):
+    return next(d.text for d in scenario.documents if d.doc_id == doc_id)

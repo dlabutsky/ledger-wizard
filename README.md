@@ -35,10 +35,18 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `app.py` | Streamlit presentation layer only. |
 
 **Validation**:
-- **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, verbatim evidence (each quote must contain the entry amount), duplicates at transaction level, and AP/AR open items.
+- **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, evidence, duplicates at transaction level, and AP/AR open items.
+- **Evidence matching:** each quote must appear in its cited document after whitespace and case are normalized. At least one of an entry's quotes, not necessarily every one, must contain the entry amount as money.
+  - Money means a number with two decimals (`800.00`, `1,200.00`, `$1,682.26`), or a number directly after a currency marker (`EUR 900`).
+  - Dates, invoice and transaction numbers, and plain integers never count as money.
+  - This is a deterministic consistency check, not semantic verification.
 - **Statuses:** errors give `rejected`, items needing human review give `needs_review`, and everything else is `validated`. "Validated" means the entry passed these checks, not that it is correct.
 - **What gets posted:** only validated entries enter the provisional ledger.
 - **Ledger status:** each run is labelled `complete`, `partial`, `incomplete` (the agent run failed) or `unavailable` (no proposal).
+- **What COMPLETE means:** the run succeeded, every *proposed* entry passed the deterministic checks, no issues are open, and every bank statement reconciles.
+  - It does **not** guarantee that the model found every economic event in the documents.
+  - Bank reconciliation catches only missed events that move cash.
+  - Documents that no entry, issue or bank balance refers to are listed as an informational diagnostic, not an error: in scenario A the quote D005, and in the FinBalance records the opening trial balance and a memo.
 
 ## Setup and run
 
@@ -80,6 +88,14 @@ $env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v   # needs a running Qdran
 ```
 
 ## Semantic search (optional, local)
+
+This is **standalone semantic retrieval**: it ranks document chunks by embedding similarity and shows them. It is **not RAG**, because no language model reads the retrieved chunks or generates an answer, and the accounting agent doesn't use retrieval.
+
+Search refuses to run if:
+- the index is **stale**, i.e. built from different document content (changed, added, removed or emptied documents are detected by SHA-256), or
+- the index was built with another model, other dimensions, another distance or another chunking.
+
+So results and character offsets always refer to the current documents. Every current demo document (68–242 tokens) fits in one default 256-token chunk. Multi-chunk splitting is exercised by tests, which use smaller chunk sizes.
 
 Retrieval needs a local Qdrant server. Install it and start it from the template in
 `deploy/qdrant/config.yaml`, following `docs/VECTOR_SEARCH_SETUP.md`. Then:
@@ -142,7 +158,7 @@ How the adapter (`ledger_wizard/finbalance.py`) handles these records:
 - **What is added:** account codes and types for FinBalance's account names, plus LedgerWizard's own posting rules and policies.
 - **Gold answers:** stored in `tests/expected/finbalance/`. Integration tests check three things:
   - replaying FinBalance's own gold postings through our engine reproduces its balance sheet exactly
-  - each scripted mock entry matches a gold posting: debit and credit account, amount, posting date and document references
+  - each scripted mock entry matches a gold posting: debit and credit account, amount, posting date and document references. The mock responses were written from the gold answers, so this verifies the software pipeline (ingestion, tools, validation, ledger), **not** an LLM's accounting reasoning.
   - each run reconciles the bank statement and ends **COMPLETE**
 
 **Re-importing** from a local copy of the original `data/coverage/records.jsonl`:

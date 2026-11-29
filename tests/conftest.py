@@ -1,3 +1,5 @@
+pytest_plugins = ["marker_policy", "pytester"]
+
 import datetime as dt
 import json
 from decimal import Decimal

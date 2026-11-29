@@ -213,11 +213,22 @@ def test_scenario_filter_with_doc_type():
     assert [(c.key, c.match.value) for c in f.must] == [("scenario_id", "a"), ("doc_type", "bank_statement")]
 
 
-def mock_client(exists=True, size=16, distance=models.Distance.COSINE, clash=()):
+def mock_client(exists=True, size=16, distance=models.Distance.COSINE, clash=(), indexed=(), page_size=None):
+    """Qdrant client double. ``clash`` answers the compatibility scroll (filter with must_not);
+    ``indexed`` = (doc_id, doc_sha256) pairs answer the per-scenario freshness scroll, optionally paged."""
     client = MagicMock()
     client.collection_exists.return_value = exists
     client.get_collection.return_value.config.params.vectors = models.VectorParams(size=size, distance=distance)
-    client.scroll.return_value = (list(clash), None)
+    points = [SimpleNamespace(payload={"doc_id": d, "doc_sha256": h}) for d, h in indexed]
+
+    def scroll(collection, **kw):
+        if kw["scroll_filter"].must_not:
+            return list(clash), None
+        start = kw.get("offset") or 0
+        end = len(points) if page_size is None else start + page_size
+        return points[start:end], (end if end < len(points) else None)
+
+    client.scroll.side_effect = scroll
     client.count.return_value = SimpleNamespace(count=7)
     return client
 
@@ -312,44 +323,69 @@ def test_index_scenario_embeds_everything_before_writing():
     client.delete.assert_not_called()
 
 
+ALPHA = "alpha beta"
+FRESH = [("D1", store.doc_sha256(ALPHA))]
+
+
+def hit_payload(**kw):
+    return {"scenario_id": "s1", "doc_id": "D1", "doc_type": "memo", "chunk_index": 0, "char_start": 0,
+            "char_end": 5, "text": "alpha", "token_count": 3, "doc_sha256": store.doc_sha256(ALPHA)} | kw
+
+
 def test_search_documents_scopes_and_maps_results():
-    client = mock_client()
-    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.9, payload={
-        "scenario_id": "s1", "doc_id": "D1", "doc_type": "memo", "chunk_index": 0, "char_start": 0,
-        "char_end": 5, "text": "alpha", "token_count": 3})])
-    hits = store.search_documents(client, FakeEmbedder(), "s1", "alpha?", top_k=3, doc_type="memo")
+    client = mock_client(indexed=FRESH)
+    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.9, payload=hit_payload())])
+    hits = store.search_documents(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), "alpha?", top_k=3,
+                                  doc_type="memo")
     assert hits == [store.SearchHit(0.9, "s1", "D1", "memo", 0, 0, 5, "alpha", 3)]
     kwargs = client.query_points.call_args.kwargs
     assert kwargs["limit"] == 3 and [c.match.value for c in kwargs["query_filter"].must] == ["s1", "memo"]
     assert len(kwargs["query"]) == 16
 
 
-def test_search_documents_rejects_foreign_scenario_points():
-    client = mock_client()
-    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.9, payload={"scenario_id": "s2"})])
+@pytest.mark.parametrize("payload", [hit_payload(scenario_id="s2"), None])
+def test_search_documents_rejects_foreign_or_unscoped_points(payload):
+    client = mock_client(indexed=FRESH)
+    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.9, payload=payload)])
     with pytest.raises(RuntimeError, match="scenario isolation violated"):
-        store.search_documents(client, FakeEmbedder(), "s1", "alpha")
+        store.search_documents(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), "alpha")
 
 
-def test_search_documents_handles_missing_payload_and_collection():
-    client = mock_client()
-    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.1, payload=None)])
-    with pytest.raises(RuntimeError, match="isolation"):
-        store.search_documents(client, FakeEmbedder(), "s1", "alpha")
-    with pytest.raises(LookupError, match="index the scenarios first"):
-        store.search_documents(mock_client(exists=False), FakeEmbedder(), "s1", "alpha")
+def test_search_documents_rejects_hit_from_an_older_document_version():
+    """Defence in depth: even if the status check passed, a hit whose hash differs is refused."""
+    client = mock_client(indexed=FRESH)
+    client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(
+        score=0.9, payload=hit_payload(doc_sha256="old"))])
+    with pytest.raises(store.StaleIndexError, match="D1 changed since indexing"):
+        store.search_documents(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), "alpha")
+
+
+@pytest.mark.parametrize("client, error, message", [
+    (mock_client(exists=False), LookupError, "is not indexed"),
+    (mock_client(), LookupError, "is not indexed"),
+    (mock_client(size=384, indexed=FRESH), store.IncompatibleIndexError, "expected 16-dim cosine"),
+    (mock_client(clash=[SimpleNamespace(payload={"index_config": "other-model,dim=16"})], indexed=FRESH),
+     store.IncompatibleIndexError, "other-model"),
+    (mock_client(indexed=[("D1", "old-hash")]), store.StaleIndexError, "changed: D1"),
+])
+def test_search_documents_enforces_index_state_before_querying(client, error, message):
+    with pytest.raises(error, match=message):
+        store.search_documents(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), "alpha")
+    client.query_points.assert_not_called()
 
 
 @pytest.mark.parametrize("top_k", [0, store.MAX_TOP_K + 1])
 def test_search_documents_validates_top_k(top_k):
     with pytest.raises(ValueError, match="top_k"):
-        store.search_documents(mock_client(), FakeEmbedder(), "s1", "alpha", top_k=top_k)
+        store.search_documents(mock_client(indexed=FRESH), FakeEmbedder(), scenario(doc("D1", ALPHA)), "a",
+                               top_k=top_k)
 
 
 def test_search_documents_requires_scenario():
     client = mock_client()
+    nameless = scenario(doc("D1", ALPHA)).model_copy(update={"name": " "})
     with pytest.raises(ValueError, match="scenario_id is required"):
-        store.search_documents(client, FakeEmbedder(), "", "alpha")
+        store.search_documents(client, FakeEmbedder(), nameless, "alpha")
     client.query_points.assert_not_called()
 
 
@@ -383,9 +419,9 @@ def cli_env(monkeypatch):
         calls.indexed.append(sc.name)
         return store.IndexReport(sc.name, 2, 3, ["D9"] if sc.name == "b" else [], 0, 3, 0.5)
 
-    def fake_search(client, e, scenario_id, query, top_k, doc_type):
-        calls.searched.append((scenario_id, query, top_k, doc_type))
-        return [store.SearchHit(0.87654, scenario_id, "D2", "memo", 1, 10, 30, "line one\n  line two", 7)]
+    def fake_search(client, e, sc, query, top_k, doc_type):
+        calls.searched.append((sc.name, query, top_k, doc_type))
+        return [store.SearchHit(0.87654, sc.name, "D2", "memo", 1, 10, 30, "line one\n  line two", 7)]
 
     monkeypatch.setattr(cli, "index_scenario", fake_index)
     monkeypatch.setattr(cli, "search_documents", fake_search)
@@ -433,33 +469,62 @@ def test_is_model_cached_uses_default_dir(monkeypatch, tmp_path):
 
 def test_index_status_never_creates_or_changes_anything():
     client = mock_client(exists=False)
-    status = store.index_status(client, FakeEmbedder(), "s1")
+    status = store.index_status(client, FakeEmbedder(), scenario(doc("D1", ALPHA)))
     assert status == store.IndexStatus("no_collection", 0, "collection 'ledgerwizard_documents' does not exist yet")
     client.create_collection.assert_not_called()
 
 
 def test_index_status_reports_incompatible_collection():
-    client = mock_client(size=384)
-    status = store.index_status(client, FakeEmbedder(), "s1", collection="c")
+    client = mock_client(size=384, indexed=FRESH)
+    status = store.index_status(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), collection="c")
     assert status.state == "incompatible" and "expected 16-dim cosine" in status.detail
-    client.count.assert_not_called()
 
 
-@pytest.mark.parametrize("count, state", [(0, "not_indexed"), (7, "indexed")])
-def test_index_status_counts_scenario_chunks(count, state):
-    client = mock_client()
-    client.count.return_value = SimpleNamespace(count=count)
-    assert store.index_status(client, FakeEmbedder(), "s1") == store.IndexStatus(state, count)
-    assert client.count.call_args.kwargs["count_filter"].must[0].match.value == "s1"
+def test_index_status_fresh_and_unindexed():
+    sc = scenario(doc("D1", ALPHA), doc("D2", "  "))  # whitespace-only D2 is never indexed: not "added"
+    assert store.index_status(mock_client(indexed=FRESH * 2), FakeEmbedder(), sc) == store.IndexStatus("indexed", 2)
+    assert store.index_status(mock_client(), FakeEmbedder(), sc) == store.IndexStatus("not_indexed", 0)
+
+
+@pytest.mark.parametrize("docs, detail", [
+    ([doc("D1", "alpha beta CHANGED")], "changed: D1"),
+    ([doc("D1", ALPHA), doc("D3", "new doc")], "added: D3"),
+    ([], "removed or empty: D1"),
+    ([doc("D1", "   ")], "removed or empty: D1"),  # document became empty
+])
+def test_index_status_detects_stale_content(docs, detail):
+    status = store.index_status(mock_client(indexed=FRESH), FakeEmbedder(), scenario(*docs))
+    assert status == store.IndexStatus("stale", 1, detail)
+
+
+def test_index_status_lists_all_changes_and_reads_every_page():
+    indexed = [("D1", "old"), ("D2", store.doc_sha256("two")), ("D9", "x"), ("D2", store.doc_sha256("two"))]
+    client = mock_client(indexed=indexed, page_size=1)
+    status = store.index_status(client, FakeEmbedder(), scenario(doc("D1", "one"), doc("D2", "two"), doc("D4", "four")))
+    assert status == store.IndexStatus("stale", 4, "changed: D1; added: D4; removed or empty: D9")
+    assert client.scroll.call_count == 1 + 4  # compatibility check + one call per page
+    assert all(c.kwargs["with_vectors"] is False for c in client.scroll.call_args_list[1:])
+
+
+def test_index_status_flags_mixed_versions_of_one_document():
+    client = mock_client(indexed=FRESH + [("D1", "old")])  # chunks from two versions of D1
+    assert store.index_status(client, FakeEmbedder(), scenario(doc("D1", ALPHA))).state == "stale"
 
 
 def test_index_status_accepts_unloaded_bge_class():
     """The UI asks for status before loading the model: class attributes are enough."""
-    client = mock_client(size=384, clash=[])
-    client.count.return_value = SimpleNamespace(count=2)
-    assert store.index_status(client, embedding.BgeEmbedder, "s1").state == "indexed"
-    flt = client.scroll.call_args.kwargs["scroll_filter"]
+    client = mock_client(size=384, indexed=FRESH)
+    assert store.index_status(client, embedding.BgeEmbedder, scenario(doc("D1", ALPHA))).state == "indexed"
+    flt = client.scroll.call_args_list[0].kwargs["scroll_filter"]
     assert flt.must_not[0].match.value == "BAAI/bge-small-en-v1.5,dim=384,chunk=256/32,max=512,chunker=v1"
+
+
+def test_explicit_chunking_must_match_the_index():
+    client = mock_client(clash=[SimpleNamespace(payload={"index_config": "fake-bge,dim=16,chunk=256/32"})],
+                         indexed=FRESH)
+    status = store.index_status(client, FakeEmbedder(), scenario(doc("D1", ALPHA)), ChunkingConfig(chunk_size=128))
+    assert status.state == "incompatible"
+    assert "chunk=128/32" in client.scroll.call_args_list[0].kwargs["scroll_filter"].must_not[0].match.value
 
 
 def test_examples_cover_every_scenario_and_keep_the_known_miss():

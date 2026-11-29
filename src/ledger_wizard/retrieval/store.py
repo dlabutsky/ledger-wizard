@@ -32,6 +32,10 @@ class IncompatibleIndexError(RuntimeError):
     """The existing collection was built with different vectors or chunking."""
 
 
+class StaleIndexError(RuntimeError):
+    """Indexed content no longer matches the scenario's current documents."""
+
+
 @dataclass(frozen=True)
 class IndexReport:
     scenario_id: str
@@ -58,7 +62,7 @@ class SearchHit:
 
 @dataclass(frozen=True)
 class IndexStatus:
-    state: Literal["no_collection", "incompatible", "not_indexed", "indexed"]
+    state: Literal["no_collection", "incompatible", "not_indexed", "stale", "indexed"]
     chunks: int
     detail: str = ""
 
@@ -120,20 +124,60 @@ def _incompatibility(client: QdrantClient, collection: str, embedder: Embedder, 
 
 
 def index_status(
-    client: QdrantClient, embedder: Embedder, scenario_id: str,
+    client: QdrantClient, embedder: Embedder, scenario: Scenario,
     chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
 ) -> IndexStatus:
     """Read-only status for one scenario; never creates or changes anything.
 
-    ``embedder`` only needs ``model_name`` and ``dim`` (the ``BgeEmbedder`` class works without loading the model).
+    Compares the indexed ``doc_sha256`` values with the scenario's current documents, so changed,
+    added, removed or now-empty documents make the index ``stale``. ``embedder`` only needs
+    ``model_name`` and ``dim`` (the ``BgeEmbedder`` class works without loading the model).
     """
     if not client.collection_exists(collection):
         return IndexStatus("no_collection", 0, f"collection {collection!r} does not exist yet")
     problem = _incompatibility(client, collection, embedder, chunking)
     if problem:
         return IndexStatus("incompatible", 0, problem)
-    chunks = _count(client, collection, scenario_id)
-    return IndexStatus("indexed" if chunks else "not_indexed", chunks)
+    indexed, chunks = _indexed_hashes(client, collection, scenario.name)
+    if not chunks:
+        return IndexStatus("not_indexed", 0)
+    changes = _freshness_problems(scenario, indexed)
+    if changes:
+        return IndexStatus("stale", chunks, "; ".join(changes))
+    return IndexStatus("indexed", chunks)
+
+
+def doc_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _current_hashes(scenario: Scenario) -> dict[str, str]:
+    """doc_id -> hash for documents that produce chunks (whitespace-only documents are not indexed)."""
+    return {d.doc_id: doc_sha256(d.text) for d in scenario.documents if d.text.strip()}
+
+
+def _indexed_hashes(client: QdrantClient, collection: str, scenario_id: str) -> tuple[dict[str, set[str]], int]:
+    """doc_id -> doc_sha256 values stored for this scenario, and the number of its points."""
+    hashes: dict[str, set[str]] = {}
+    count, offset = 0, None
+    while True:
+        points, offset = client.scroll(collection, scroll_filter=scenario_filter(scenario_id), limit=256,
+                                       offset=offset, with_payload=["doc_id", "doc_sha256"], with_vectors=False)
+        for p in points:
+            count += 1
+            hashes.setdefault(p.payload.get("doc_id"), set()).add(p.payload.get("doc_sha256"))
+        if offset is None:
+            return hashes, count
+
+
+def _freshness_problems(scenario: Scenario, indexed: dict[str, set[str]]) -> list[str]:
+    current = _current_hashes(scenario)
+    groups = {
+        "changed": [d for d in current if d in indexed and indexed[d] != {current[d]}],
+        "added": [d for d in current if d not in indexed],
+        "removed or empty": [d for d in indexed if d not in current],
+    }
+    return [f"{label}: {', '.join(sorted(ids))}" for label, ids in groups.items() if ids]
 
 
 def _count(client: QdrantClient, collection: str, scenario_id: str) -> int:
@@ -159,7 +203,7 @@ def index_scenario(
             skipped.append(doc.doc_id)
             continue
         vectors = embedder.embed_passages([c.text for c in chunks])
-        digest = hashlib.sha256(doc.text.encode("utf-8")).hexdigest()
+        digest = doc_sha256(doc.text)
         points[doc.doc_id] = [
             models.PointStruct(id=chunk_id(sid, doc.doc_id, c.index), vector=vec, payload={
                 "scenario_id": sid, "doc_id": doc.doc_id, "doc_type": doc.doc_type, "title": doc.title,
@@ -189,15 +233,29 @@ def index_scenario(
 
 
 def search_documents(
-    client: QdrantClient, embedder: Embedder, scenario_id: str, query: str,
-    top_k: int = 5, doc_type: str | None = None, collection: str = COLLECTION,
+    client: QdrantClient, embedder: Embedder, scenario: Scenario, query: str,
+    top_k: int = 5, doc_type: str | None = None,
+    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
 ) -> list[SearchHit]:
-    """Semantic search restricted to one scenario (always enforced here)."""
+    """Semantic search restricted to one scenario. Enforced here, for every caller:
+
+    * scenario scope (filter + per-result check),
+    * compatibility (vector size, cosine distance, model and chunking stamp),
+    * freshness (index built from the scenario's current documents; each hit's hash re-checked),
+    so returned text and offsets always refer to the current document version.
+    """
+    scenario_id = scenario.name
     scope = scenario_filter(scenario_id, doc_type)
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}")
-    if not client.collection_exists(collection):
-        raise LookupError(f"collection {collection!r} does not exist; index the scenarios first")
+    status = index_status(client, embedder, scenario, chunking, collection)
+    if status.state == "incompatible":
+        raise IncompatibleIndexError(status.detail)
+    if status.state in ("no_collection", "not_indexed"):
+        raise LookupError(f"scenario {scenario_id!r} is not indexed ({status.detail or 'no chunks'}); index it first")
+    if status.state == "stale":
+        raise StaleIndexError(f"index for {scenario_id!r} is out of date ({status.detail}); reindex it")
+    current = _current_hashes(scenario)
     vector = embedder.embed_query(query)
     result = client.query_points(collection, query=vector, query_filter=scope, limit=top_k, with_payload=True)
     hits = []
@@ -205,6 +263,8 @@ def search_documents(
         payload = p.payload or {}
         if payload.get("scenario_id") != scenario_id:
             raise RuntimeError(f"scenario isolation violated: got a point from {payload.get('scenario_id')!r}")
+        if payload.get("doc_sha256") != current.get(payload.get("doc_id")):
+            raise StaleIndexError(f"{payload.get('doc_id')} changed since indexing; reindex {scenario_id!r}")
         hits.append(SearchHit(
             score=p.score, scenario_id=scenario_id, doc_id=payload["doc_id"], doc_type=payload.get("doc_type"),
             chunk_index=payload["chunk_index"], char_start=payload["char_start"], char_end=payload["char_end"],

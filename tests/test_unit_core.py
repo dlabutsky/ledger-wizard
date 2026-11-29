@@ -124,10 +124,37 @@ def test_locate_quote(quote, expected):
     assert locate_quote(quote, "Total due:  EUR 1,000.00") == expected
 
 
-def test_amounts_in_parses_english_numbers_and_ignores_sign():
-    found = amounts_in("Paid -1,200.00 and 800 on 2026-02-20; ref NW-118; 12,345,678.9")
-    assert {Decimal("1200"), Decimal("800"), Decimal("118"), Decimal("12345678.9")} <= found
-    assert amounts_in("no numbers") == set()
+@pytest.mark.parametrize("text, expected", [
+    ("Total due: EUR 800.00", {"800.00"}),
+    ("NW-118     -800.00", {"800.00"}),  # sign ignored, invoice number not money
+    ("Closing balance 2026-03-31: 10,400.00.", {"10400.00"}),
+    ("Total: $1,682.26 / Total Rent: GBP 6,898.94", {"1682.26", "6898.94"}),
+    ("EUR 900 deposit, $5 fee, € 7 and £8", {"900", "5", "7", "8"}),  # integers marked as money
+    ("Patient Due: 188.89 (USD -12)", {"188.89", "12"}),
+])
+def test_amounts_in_finds_monetary_amounts(text, expected):
+    assert amounts_in(text) == {Decimal(x) for x in expected}
+
+
+@pytest.mark.parametrize("text", [
+    "Invoice No: NW-118", "BILL-0001 KC-2026-031 PO-88213 TRX-55012 Q-7731", "Date: 2026-03-20",
+    "Document Date: 31/03/2025", "Page marker: D003", "Account Number: 1002-0060",
+    "2 x desk for 15 days in 2026", "ratio 1.5 and 12,345,678.9", "no numbers",
+])
+def test_amounts_in_ignores_dates_identifiers_and_plain_numbers(text):
+    assert amounts_in(text) == set()
+
+
+def test_date_cannot_ground_an_entry_amount(books):
+    """Regression: an entry of 2026 must not be 'supported' by the year in a date."""
+    from ledger_wizard.accounting.validation import validate
+
+    entry = invoice_entry(lines=[{"account": "6100", "side": "debit", "amount": "2026.00"},
+                                 {"account": "2000", "side": "credit", "amount": "2026.00", "counterparty": "K"}],
+                          evidence=[{"doc_id": "D001", "quote": "Invoice date:    2026-02-10"}])
+    (a,) = validate(Proposal.model_validate({"entries": [entry]}), books.context, books.documents).assessments
+    assert a.status == "needs_review" and any("no cited quote contains the entry amount" in f.message
+                                              for f in a.findings)
 
 
 # ------------------------------------------------------------------------- prompts

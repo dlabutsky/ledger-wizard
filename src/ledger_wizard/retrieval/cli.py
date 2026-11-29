@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"{r.points_after}, {r.seconds:.2f}s{skipped}")
         return 0
     started = time.perf_counter()
-    hits = search_documents(client, embedder, args.scenario, args.query, args.top_k, args.doc_type)
+    hits = search_documents(client, embedder, load_scenario(args.scenario), args.query, args.top_k, args.doc_type)
     print(f"{len(hits)} hit(s) in {1000 * (time.perf_counter() - started):.0f} ms")
     for rank, h in enumerate(hits, 1):
         snippet = " ".join(h.text.split())[:100]

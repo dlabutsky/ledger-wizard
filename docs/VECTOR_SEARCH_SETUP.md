@@ -100,9 +100,18 @@ Expected startup warnings that are harmless:
   It only ever reads `Scenario.documents`, so FinBalance roles, gold answers and mock responses can't reach it.
 
 **Search (`search_documents`):**
-- Requires a `scenario_id` and always applies that filter itself; any result from another scenario raises.
+- Takes the `Scenario` object, so it always knows that scenario's current documents.
+- **Scenario scope:** the `scenario_id` filter is always applied, and any result from another scenario raises.
+- **Checks before querying:** search refuses to run unless the index is compatible and fresh:
+  - **Compatible:** vector size, cosine distance, and an `index_config` stamp with model, dimensions and chunking. Non-default chunking must be passed explicitly and must match what was indexed.
+  - **Fresh:** `index_status` compares each document's stored `doc_sha256` with the current text, so changed, added, removed and emptied documents are detected.
+
+  The errors are `IncompatibleIndexError`, `StaleIndexError`, or `LookupError` if the scenario isn't indexed. Every returned hit's hash is re-checked against the current document.
 - `top_k` defaults to 5 and must be between 1 and 50. A `doc_type` filter is optional.
-- Each result carries its real cosine score, the chunk text, the document ID and the source character offsets.
+- Each result carries its real cosine score, the chunk text, the document ID, the source character offsets and the token count.
+- The CLI and the Streamlit tab both go through this function, so they cannot skip the checks.
+
+This is standalone semantic retrieval, not RAG: nothing generates an answer from the retrieved chunks.
 
 Configuration: `QDRANT_URL` (default `http://127.0.0.1:6333`) and `LEDGERWIZARD_MODEL_CACHE`.
 

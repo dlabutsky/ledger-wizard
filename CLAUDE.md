@@ -5,6 +5,17 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 
 ## Commands
 - `uv run pytest -q` — all tests (offline, no API calls)
+- `uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-fail-under=100`
+  — unit tests must keep 100% line + branch coverage
+
+## Testing rules
+- Every test module has exactly one marker: `unit`, `integration` or `ui` (`--strict-markers`).
+- `unit`: one module, in-memory fixtures from `tests/conftest.py`, boundaries mocked (model client,
+  `anthropic.Anthropic`, `app.st`); no scenario files, no `tests/expected`. Integration/UI tests never count
+  toward the coverage gate.
+- New production code ships with unit tests that keep 100% line and branch coverage. No `pragma: no cover`
+  or coverage exclusions without explicit approval; meaningful assertions only.
+- `app.py` = pure row builders + render functions + `main()` (testable with a mocked `st`).
 - `uv add <pkg>` — dependencies (Python 3.14, Windows)
 
 ## Architecture rules
@@ -46,4 +57,5 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Live API runs: pending explicit authorization.
 - Reliability checkpoint (5 review findings: ledger status, settlement dependencies, verified bank
   closing balances, chronological open items, accepted-proposal guard): done.
+- Checkpoint 3.2 (unit/integration/ui markers, 100% unit line+branch coverage): done.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

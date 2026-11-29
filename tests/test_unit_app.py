@@ -1,0 +1,290 @@
+"""Unit tests for the Streamlit presentation layer with `streamlit` mocked.
+
+Pure row builders are tested with real values; render functions are tested by
+asserting which Streamlit elements receive which content. The real Streamlit
+runtime is exercised separately by the `ui` AppTest tests.
+"""
+
+import datetime as dt
+import runpy
+import sys
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from conftest import good_proposal_dict, invoice_entry
+
+import app
+from ledger_wizard import ingestion, workflow
+from ledger_wizard.accounting.ledger import LedgerAccount, LedgerRow, TrialBalance, TrialBalanceRow
+from ledger_wizard.agent.loop import AgentRun, ToolCallRecord
+from ledger_wizard.config import Settings
+from ledger_wizard.domain import EntryAssessment, EntryStatus, Finding, JournalEntry, Proposal, ResolvedEvidence, Severity
+
+pytestmark = pytest.mark.unit
+APP_PATH = Path(__file__).parents[1] / "app.py"
+
+
+def fake_streamlit() -> MagicMock:
+    fake = MagicMock(name="st")
+    fake.columns.side_effect = lambda spec: [MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))]
+    fake.tabs.side_effect = lambda labels: [MagicMock(name=f"tab{i}") for i, _ in enumerate(labels)]
+    fake.session_state = {}
+    return fake
+
+
+@pytest.fixture
+def st(monkeypatch):
+    fake = fake_streamlit()
+    monkeypatch.setattr(app, "st", fake)
+    return fake
+
+
+def texts(mock_method) -> str:
+    return " ".join(str(c.args[0]) for c in mock_method.call_args_list if c.args)
+
+
+@pytest.fixture
+def result(scenario_unit):
+    return workflow.build_result(scenario_unit, AgentRun(
+        mode="mock", model="m", termination="completed", accepted=True,
+        proposal=Proposal.model_validate(good_proposal_dict())))
+
+
+@pytest.fixture
+def scenario_unit(books):
+    return SimpleNamespace(name="unit", title="Unit title", description="Unit description",
+                           context=books.context, documents=books.documents)
+
+
+# --------------------------------------------------------------------- pure helpers
+
+
+@pytest.mark.parametrize("value, expected", [(None, "—"), (Decimal("1234.5"), "1,234.50"), (Decimal("-3"), "-3.00")])
+def test_fmt(value, expected):
+    assert app.fmt(value) == expected
+
+
+@pytest.mark.parametrize("status, expected", [
+    ("validated", ":green[**validated**]"), ("rejected", ":red[**rejected**]"), ("odd", ":gray[**odd**]")])
+def test_badge(status, expected):
+    assert app.badge(status) == expected
+
+
+def test_amount_or_blank():
+    assert app.amount_or_blank(Decimal("0")) == "" and app.amount_or_blank(Decimal("2")) == "2.00"
+
+
+def test_opening_rows(books):
+    assert app.opening_rows(books.context) == [
+        {"Account": "1000 Bank", "Balance": "5,000.00"}, {"Account": "3000 Share Capital", "Balance": "-5,000.00"}]
+
+
+def test_entry_line_rows_marks_unknown_accounts(books):
+    e = JournalEntry.model_validate(invoice_entry(lines=[
+        {"account": "6100", "side": "debit", "amount": "10"},
+        {"account": "9999", "side": "credit", "amount": "10", "counterparty": "K"}]))
+    assert app.entry_line_rows(e, books.context) == [
+        {"Account": "6100 Consulting Expense", "Debit": "10.00", "Credit": "", "Counterparty": ""},
+        {"Account": "9999 (unknown)", "Debit": "", "Credit": "10.00", "Counterparty": "K"}]
+
+
+def test_evidence_lines_mark_verified_quotes():
+    e = JournalEntry.model_validate(invoice_entry(evidence=[
+        {"doc_id": "D001", "quote": "found"}, {"doc_id": "D002", "quote": "missing"}]))
+    a = EntryAssessment(entry_id="E1", status=EntryStatus.REJECTED,
+                        evidence=[ResolvedEvidence(doc_id="D001", quote="found", start=0, end=5, contains_amount=False)])
+    assert app.evidence_lines(e, a) == ["✅ **D001**: “found”", "❌ **D002**: “missing”"]
+
+
+def test_statement_row_builders(result):
+    assert app.recon_rows(result.bank_reconciliation)[0] == {
+        "Account": "1000", "Date": "2026-02-28", "Bank statement (source document)": "4,000.00",
+        "Provisional ledger": "4,000.00", "Unreconciled difference": "0.00", "Status": "reconciled", "Note": ""}
+    pnl = app.pnl_rows(result.profit_and_loss)
+    assert pnl[0] == {"Line": "Total revenue", "EUR": "0.00"}
+    assert {"Line": "6100 Consulting Expense", "EUR": "-1,000.00"} in pnl and pnl[-1]["EUR"] == "-1,000.00"
+    bs = app.bs_rows(result.balance_sheet)
+    assert {"Line": "Current period result", "EUR": "-1,000.00"} in bs and bs[-1] == {"Line": "Total equity", "EUR": "4,000.00"}
+    tb = app.tb_rows(result.trial_balance)
+    assert {"Account": "1000 Bank", "Debit": "4,000.00", "Credit": ""} in tb
+    assert tb[-1] == {"Account": "Total", "Debit": "5,000.00", "Credit": "5,000.00"}
+
+
+def test_statement_row_builders_with_revenue():
+    pnl = SimpleNamespace(revenue=[SimpleNamespace(code="4000", name="Rev", amount=Decimal("5"))], expenses=[],
+                          total_revenue=Decimal("5"), total_expenses=Decimal("0"), net_income=Decimal("5"))
+    assert app.pnl_rows(pnl)[0] == {"Line": "4000 Rev", "EUR": "5.00"}
+
+
+def test_ledger_rows():
+    acc = LedgerAccount(code="1000", name="Bank", opening=Decimal("5"), closing=Decimal("4"), rows=[
+        LedgerRow(date=dt.date(2026, 2, 1), entry_id="E2", description="pay", debit=Decimal("0"),
+                  credit=Decimal("1"), balance=Decimal("4"))])
+    assert app.ledger_rows(acc) == [{"Date": "2026-02-01", "Entry": "E2", "Description": "pay",
+                                     "Debit": "", "Credit": "1.00", "Balance": "4.00"}]
+
+
+# ------------------------------------------------------------------- render functions
+
+
+def test_render_sidebar_returns_choice_and_formats_titles(st, scenario_unit):
+    st.radio.return_value, st.button.return_value = "unit", True
+    assert app.render_sidebar(Settings(), ["unit"], {"unit": scenario_unit}) == ("unit", True)
+    assert st.radio.call_args.kwargs["format_func"]("unit") == "Unit title"
+    assert "max_tokens 2048" in texts(st.caption) and "`claude-haiku-5-5`" in texts(st.markdown)
+
+
+@pytest.mark.parametrize("mode, element, label", [("mock", "info", "MOCK MODE"), ("live", "error", "LIVE MODE")])
+def test_render_mode_banner(st, mode, element, label):
+    app.render_mode_banner(Settings(mode=mode))
+    assert label in texts(getattr(st, element))
+
+
+def test_render_inputs_shows_documents_and_context(st, scenario_unit):
+    app.render_inputs(scenario_unit)
+    assert scenario_unit.documents[2].text in texts(st.code)
+    assert "**Test GmbH** · EUR" in texts(st.markdown)
+    assert st.dataframe.call_count == 3
+
+
+def run_record(**kw):
+    base = dict(mode="mock", model="m", termination="completed", api_calls=2, input_tokens=1500, output_tokens=20,
+                est_cost_usd=0.00016, tool_calls=[
+                    ToolCallRecord(iteration=1, name="read_documents", input={"doc_ids": ["D1"]}, output="text", is_error=False),
+                    ToolCallRecord(iteration=2, name="submit_proposal", input={}, output="REJECTED.", is_error=True)])
+    return AgentRun(**(base | kw))
+
+
+def test_render_run_mock_with_timeline(st):
+    app.render_run(run_record(model_text=["hello"]))
+    assert "Scripted mock run" in texts(st.caption)
+    assert "> hello" in texts(st.markdown)
+    titles = texts(st.expander)
+    assert "✅ #1 · iteration 1 · `read_documents`" in titles and "❌ #2 · iteration 2 · `submit_proposal`" in titles
+    assert [c.kwargs["expanded"] for c in st.json.call_args_list] == [True, False]
+    st.error.assert_not_called()
+
+
+def test_render_run_live_with_error_and_no_text(st):
+    app.render_run(run_record(mode="live", error="APIError: x", tool_calls=[]))
+    st.error.assert_called_once_with("APIError: x")
+    assert "Scripted mock run" not in texts(st.caption)
+    st.json.assert_not_called()
+
+
+def test_render_entries_without_proposal(st):
+    app.render_entries(SimpleNamespace(run=SimpleNamespace(proposal=None)), None)
+    st.warning.assert_called_once_with("No proposal was produced.")
+
+
+def test_render_entries_with_issues_and_general_findings(st, books, result):
+    result.run.proposal.issues = Proposal.model_validate(
+        {"issues": [{"kind": "contradiction", "description": "gap", "doc_ids": ["D001"], "entry_ids": []}]}).issues
+    result.report.general = [Finding(severity=Severity.WARNING, category="agent", message="unknown doc")]
+    result.report.assessments[0].findings = [Finding(severity=Severity.REVIEW, category="evidence", message="m")]
+    app.render_entries(result, books.context)
+    assert "**contradiction** — gap" in texts(st.warning) and "Entries: —" in texts(st.warning)
+    assert "warning: unknown doc" in texts(st.caption)
+    assert "- :orange[review] `evidence` m" in texts(st.markdown)
+    assert "payment `PO-88213`" in texts(st.caption)
+
+
+def test_render_entries_without_issues(st, books, result):
+    result.run.proposal.entries[0].payment_ref = None
+    app.render_entries(result, books.context)
+    assert "None." in texts(st.caption) and "payment `—`" in texts(st.caption)
+    assert ":green[**validated**]" in texts(st.markdown)
+
+
+@pytest.mark.parametrize("status, element", [
+    ("complete", "success"), ("partial", "warning"), ("incomplete", "error"), ("unavailable", "error")])
+def test_render_statements_banner_matches_ledger_status(st, result, status, element):
+    result.ledger_status = status
+    app.render_statements(result)
+    assert f"**PROVISIONAL** ledger status: {status.upper()}" in texts(getattr(st, element))
+
+
+def test_render_statements_stops_without_statements(st):
+    r = SimpleNamespace(ledger_status="unavailable", notes=["no proposal"], balance_sheet=None)
+    app.render_statements(r)
+    assert "- no proposal" in texts(st.markdown)
+    st.dataframe.assert_not_called()
+
+
+def test_render_statements_full(st, result):
+    app.render_statements(result)
+    assert "Balanced ✅" in texts(st.caption) and "Assets = Liabilities + Equity ✅" in texts(st.caption)
+    assert "Excluded" not in texts(st.markdown)
+    assert "**1000 Bank** — opening 5,000.00, closing 4,000.00" in texts(st.markdown)
+    assert st.dataframe.call_count == 4 + sum(1 for a in result.general_ledger if a.rows)
+
+
+def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
+    result.excluded = {"E2": "needs_review"}
+    result.bank_reconciliation = []
+    result.trial_balance = TrialBalance(rows=[TrialBalanceRow(code="1", name="x", debit=Decimal("1"), credit=Decimal("0"))],
+                                        total_debit=Decimal("1"), total_credit=Decimal("0"))
+    result.balance_sheet.total_assets += 1
+    result.general_ledger = [LedgerAccount(code="3000", name="Cap", opening=Decimal("-5"), rows=[], closing=Decimal("-5"))]
+    app.render_statements(result)
+    assert "E2 (:orange[**needs_review**])" in texts(st.markdown)
+    captions = texts(st.caption)
+    assert "Not available: no bank statement" in captions and "NOT balanced ❌" in captions and "Does NOT balance ❌" in captions
+    assert st.dataframe.call_count == 3  # P&L, TB, BS; no recon, no ledger rows
+
+
+# ------------------------------------------------------------------------------ main
+
+
+@pytest.fixture
+def main_env(monkeypatch, st, scenario_unit, result):
+    monkeypatch.setattr(app.Settings, "from_env", classmethod(lambda cls: Settings(mode="mock")))
+    monkeypatch.setattr(app, "list_scenarios", lambda: ["unit"])
+    monkeypatch.setattr(app, "load_scenario", lambda name: scenario_unit)
+    calls = []
+    monkeypatch.setattr(app, "run_scenario", lambda name, settings: calls.append(name) or result)
+    st.radio.return_value = "unit"
+    return SimpleNamespace(st=st, calls=calls)
+
+
+def test_main_before_run_shows_inputs_and_hints(main_env):
+    main_env.st.button.return_value = False
+    app.main()
+    main_env.st.set_page_config.assert_called_once()
+    assert main_env.calls == [] and main_env.st.session_state == {"results": {}}
+    assert "Unit title" in texts(main_env.st.header) and "MOCK MODE" in texts(main_env.st.info)
+    main_env.st.success.assert_not_called()  # no statements before a run
+
+
+def test_main_hint_on_each_result_tab(monkeypatch, main_env):
+    main_env.st.button.return_value = False
+    made = []
+    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-4:]
+    app.main()
+    for tab in made[1:]:
+        tab.info.assert_called_once_with("Press **▶ Run agent** in the sidebar.")
+
+
+def test_main_runs_and_caches_result(main_env, result):
+    main_env.st.button.return_value = True
+    app.main()
+    assert main_env.calls == ["unit"] and main_env.st.session_state["results"]["unit"] is result
+    main_env.st.spinner.assert_called_once()
+    main_env.st.button.return_value = False
+    app.main()  # cached result is shown without re-running
+    assert main_env.calls == ["unit"]
+    assert "**PROVISIONAL** ledger status: COMPLETE" in texts(main_env.st.success)
+
+
+def test_script_entry_point_calls_main(monkeypatch, scenario_unit):
+    fake = fake_streamlit()
+    fake.radio.return_value, fake.button.return_value = "unit", False
+    monkeypatch.setitem(sys.modules, "streamlit", fake)
+    monkeypatch.setattr(ingestion, "list_scenarios", lambda: ["unit"])
+    monkeypatch.setattr(ingestion, "load_scenario", lambda name: scenario_unit)
+    runpy.run_path(str(APP_PATH), run_name="__main__")
+    fake.set_page_config.assert_called_once()
+    assert "Unit title" in texts(fake.header)

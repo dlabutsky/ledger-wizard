@@ -1,3 +1,4 @@
+import pytest
 import json
 
 from conftest import load_expected
@@ -72,3 +73,5 @@ def test_schemas_are_strict_and_closed():
     for tool in TOOL_SCHEMAS:
         assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
+
+pytestmark = pytest.mark.integration

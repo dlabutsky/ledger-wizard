@@ -59,6 +59,25 @@ deliberately cheap:
 
 These limits are never raised automatically.
 
+## Testing
+
+Tests are split by pytest marker; nothing calls the Claude API.
+
+| Marker | What it covers | Data |
+|---|---|---|
+| `unit` | one module at a time, external boundaries (model client, Anthropic SDK, Streamlit) mocked | in-memory fixtures (`tests/conftest.py`) |
+| `integration` | cross-module flows, mock agent runs, scenario files, gold outcomes in `tests/expected/` | `data/scenarios/` |
+| `ui` | Streamlit AppTest end-to-end in mock mode | `data/scenarios/` |
+
+```
+uv run pytest -q                       # everything
+uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-report=html --cov-fail-under=100
+uv run pytest -m "integration or ui"   # cross-module and UI tests
+```
+
+Unit tests alone must keep **100% line and branch coverage** of `src/ledger_wizard` and `app.py`
+(HTML report in `htmlcov/`). No `pragma: no cover` exclusions.
+
 ## Demonstration scenarios (Q1 2026, EUR)
 
 | Scenario | Documents | Expected outcome |

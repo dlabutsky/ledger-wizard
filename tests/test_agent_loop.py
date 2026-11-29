@@ -1,5 +1,6 @@
 """Agent loop mechanics with scripted (mock) model responses. Tests plumbing, not reasoning."""
 
+import pytest
 import json
 
 from conftest import load_expected
@@ -119,3 +120,5 @@ def test_max_tokens_and_api_error(scenario_b):
     assert r.termination == "max_tokens"
     r, _ = run(scenario_b)  # script empty -> client raises
     assert r.termination == "api_error" and "exhausted" in r.error
+
+pytestmark = pytest.mark.integration

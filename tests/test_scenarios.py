@@ -64,3 +64,21 @@ def test_scenario_c_flags_overpayment_without_agent_help():
     a = report.assessments[1]
     assert a.status == "needs_review"
     assert any(f.category == "open_item" and "200" in f.message for f in a.findings)
+
+
+def test_unbalanced_opening_balances_rejected(tmp_path):
+    from ledger_wizard.ingestion import SCENARIOS_DIR, load_context
+
+    src = tmp_path / "context.toml"
+    text = (SCENARIOS_DIR / "b_duplicate" / "context.toml").read_text(encoding="utf-8")
+    src.write_text(text.replace('"-5000.00"', '"-4000.00"'), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_context(src)
+
+
+def test_documents_loaded(scenario_b):
+    assert [d.doc_id for d in scenario_b.documents] == ["D001", "D002", "D003"]
+    assert scenario_b.documents[1].doc_type == "payment_confirmation"
+
+
+pytestmark = pytest.mark.integration

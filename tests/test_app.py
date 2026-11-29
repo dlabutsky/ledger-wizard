@@ -22,3 +22,5 @@ def test_scenario_runs_in_ui(monkeypatch, index, banner):
     assert not at.exception
     texts = " ".join(el.value for el in [*at.success, *at.warning, *at.error])
     assert banner in texts
+
+pytestmark = pytest.mark.ui

@@ -1,5 +1,6 @@
 """Regression tests for the five issues found in the review of commit 33d18d0."""
 
+import pytest
 import json
 from decimal import Decimal
 
@@ -176,3 +177,5 @@ def test_toolbox_refuses_submission_after_acceptance():
     assert tb.execute("submit_proposal", json.loads(good.model_dump_json())).accepted
     assert tb.execute("submit_proposal", {"entries": []}).is_error
     assert tb.accepted_proposal.entries and tb.last_proposal is tb.accepted_proposal
+
+pytestmark = pytest.mark.integration

@@ -189,4 +189,7 @@ class ValidationReport(BaseModel):
 
     @property
     def has_errors(self) -> bool:
-        return any(a.status == EntryStatus.REJECTED for a in self.assessments)
+        """Any rejected entry or any proposal-level error (e.g. an invalid bank balance claim)."""
+        return any(a.status == EntryStatus.REJECTED for a in self.assessments) or any(
+            f.severity == Severity.ERROR for f in self.general
+        )

@@ -103,8 +103,8 @@ def claim(**kw):
 
 
 @pytest.mark.parametrize("bad_claim, note", [
-    ({"account": "6100"}, "not a bank account"),
-    ({"account": "9999"}, "not a bank account"),
+    ({"account": "6100"}, "not a bank account code"),
+    ({"account": "9999"}, "not a bank account code"),
     ({"doc_id": "D404"}, "unknown document"),
     ({"doc_id": "D001"}, "no unambiguous closing balance"),
     ({"quote": "Opening balance 2026-02-01: 5,000.00"}, "not the statement's closing balance line"),
@@ -144,7 +144,24 @@ def test_unavailable_statement_without_closing_uses_period_end_and_ambiguous_acc
     ctx = make_context()
     ctx.accounts.append(Account(code="1010", name="Bank 2", type=AccountType.ASSET, control="bank"))
     (rec,) = bank_reconciliation(ctx, [], [], [doc("no closing line here")])
-    assert rec.date == ctx.period_end and rec.account == "?" and rec.ledger_balance == 0
+    assert rec.date == ctx.period_end and rec.account == "?"
+    assert rec.ledger_balance is None  # ambiguous account: no ledger balance, not a misleading 0
+
+
+@pytest.mark.parametrize("account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)",
+                                     "6100"])
+def test_unverified_claim_on_invalid_account_has_no_ledger_balance(books, account):
+    """Live-run regression: a descriptive account name used to show a provisional ledger balance of 0."""
+    raw = bank_claim() | {"account": account}
+    (rec,) = bank_reconciliation(books.context, [BankBalanceClaim.model_validate(raw)], [], books.documents)
+    assert rec.status == "unverified" and rec.statement_balance == Decimal("4000.00")
+    assert rec.ledger_balance is None and rec.difference is None
+    assert rec.note == f'"{account}" is not a bank account code; ledger balance unknown'
+
+
+def test_unverified_claim_on_valid_account_keeps_real_ledger_balance(books):
+    (rec,) = bank_reconciliation(books.context, [claim(balance="1.00")], [], books.documents)
+    assert rec.status == "unverified" and rec.ledger_balance == Decimal("5000.00")
 
 
 def test_unverified_claim_covers_its_statement(books):

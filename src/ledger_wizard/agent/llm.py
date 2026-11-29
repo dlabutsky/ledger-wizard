@@ -23,10 +23,9 @@ class ScriptedClient:
     model reasoning quality.
     """
 
-    model = "scripted-mock"
-
-    def __init__(self, responses: list[dict[str, Any]]):
+    def __init__(self, responses: list[dict[str, Any]], model: str = "scripted-mock"):
         self._responses = list(responses)
+        self.model = model  # a replay reports the recorded model
         self.requests: list[dict[str, Any]] = []
 
     @classmethod
@@ -43,7 +42,7 @@ class ScriptedClient:
             "id": f"msg_mock_{len(self.requests)}",
             "type": "message",
             "role": "assistant",
-            "model": self.model,
+            "model": self.model,  # instance attribute: "scripted-mock" or the recorded model in a replay
             "content": r["content"],
             "stop_reason": r.get("stop_reason", "tool_use"),
             "stop_sequence": None,

@@ -1,7 +1,6 @@
 """Unit tests: agent tools, bounded loop (fake model client + fake toolbox), and LLM clients (SDK mocked)."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import anthropic
@@ -77,6 +76,56 @@ def test_submit_proposal_rejects_errors_without_review_section(books):
     assert not r.accepted and "Review flags" not in r.content
 
 
+@pytest.mark.parametrize("account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)",
+                                     "1000 ", "2000"])
+def test_submit_proposal_rejects_bank_claim_without_exact_bank_code(books, account):
+    """Live-run regression: descriptive account names in bank_balances must be rejected at submission."""
+    raw = good_proposal_dict()
+    raw["bank_balances"][0]["account"] = account
+    r = tools.submit_proposal(books.context, books.documents, raw)
+    assert not r.accepted and r.report.has_errors
+    assert r.content == (
+        "REJECTED. Fix these errors and resubmit the full proposal:\n"
+        f'proposal [bank_balance] bank_balances[0].account "{account}" is not the code of a bank account. '
+        'Use the exact account code only, not a name or description. Bank account codes: "1000" (Bank)'
+    )
+    assert [a.status.value for a in r.report.assessments] == ["validated", "validated"]  # entries unaffected
+
+
+def test_submit_proposal_reports_proposal_level_warnings_as_review_flags(books):
+    raw = good_proposal_dict()
+    raw["issues"] = [{"kind": "other", "description": "x", "doc_ids": ["D404"], "entry_ids": []}]
+    r = tools.submit_proposal(books.context, books.documents, raw)
+    assert r.accepted
+    assert r.content.endswith("Review flags:\nproposal [agent] issue references unknown document D404")
+
+
+def test_tool_schemas_require_codes_and_explain_issue_semantics():
+    submit = TOOL_SCHEMAS[2]["input_schema"]["properties"]
+    bank_account = submit["bank_balances"]["items"]["properties"]["account"]["description"]
+    line_account = submit["entries"]["items"]["properties"]["lines"]["items"]["properties"]["account"]["description"]
+    for desc in (bank_account, line_account):
+        assert "exact account code" in desc and "never the account name or a description" in desc
+    issues = submit["issues"]["description"]
+    assert "need human action" in issues
+    assert all(s in issues for s in ("open receivables/payables", "partial payments", "documents that need no entry"))
+    entry_ids = submit["issues"]["items"]["properties"]["entry_ids"]["description"]
+    assert "own correctness is in doubt" in entry_ids and "Empty if the disputed transaction was omitted" in entry_ids
+    assert "not in issues" in submit["summary"]["description"]
+
+
+def test_system_prompt_clarifies_codes_and_issue_semantics():
+    for rule in ("never an account name or description",
+                 "Issues are only for unresolved problems that need human action",
+                 "normal outstanding receivables or payables, correct partial payments",
+                 "Put such remarks in summary or explanation",
+                 "every listed entry is held back from the ledger",
+                 "If you omit the disputed transaction, leave entry_ids empty",
+                 "account = the bank account's code"):
+        assert rule in SYSTEM_PROMPT
+    assert "1000" not in SYSTEM_PROMPT and "Alpine" not in SYSTEM_PROMPT  # no scenario-specific answers
+
+
 def test_submit_proposal_reports_format_errors(books):
     r = tools.submit_proposal(books.context, books.documents, {"entries": [{"entry_id": "E1"}], "status": "ok"})
     assert not r.accepted and r.proposal is None
@@ -131,16 +180,20 @@ def test_tool_schemas_are_strict_closed_and_fully_required():
 
 
 def text(t):
-    return SimpleNamespace(type="text", text=t)
+    return {"type": "text", "text": t}
 
 
 def call(name, input=None, id="t"):
-    return SimpleNamespace(type="tool_use", id=id, name=name, input=input or {})
+    return {"type": "tool_use", "id": id, "name": name, "input": input or {}}
 
 
 def reply(*content, stop="tool_use", tokens=(10, 2)):
-    return SimpleNamespace(content=list(content), stop_reason=stop,
-                           usage=SimpleNamespace(input_tokens=tokens[0], output_tokens=tokens[1]))
+    """A real SDK Message, as the live client returns."""
+    return Message.model_validate({
+        "id": "msg_fake", "type": "message", "role": "assistant", "model": "fake-model", "content": list(content),
+        "stop_reason": stop, "stop_sequence": None,
+        "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1]},
+    })
 
 
 class FakeClient:
@@ -214,6 +267,25 @@ def test_loop_completes_on_accepted_submit_and_accounts_usage(books):
     assert results["role"] == "user"
     assert [(x["tool_use_id"], x["is_error"]) for x in results["content"]] == [("a", False), ("b", True)]
     assert r.proposal is tb.accepted_proposal
+
+
+def test_loop_records_raw_responses_latency_and_timing(books):
+    r, _, _ = run(books, reply(text("Reading."), call("read_documents", id="a"), tokens=(100, 10)),
+                  reply(call("submit_proposal", id="c"), tokens=(200, 20)), outcomes={"submit_proposal": ACCEPT})
+    assert [c.iteration for c in r.model_calls] == [1, 2]
+    first = r.model_calls[0].response
+    assert first["content"] == [{"type": "text", "text": "Reading."},
+                                {"type": "tool_use", "id": "a", "name": "read_documents", "input": {}}]
+    assert first["stop_reason"] == "tool_use" and first["usage"]["input_tokens"] == 100
+    assert r.model_calls[1].response["usage"]["output_tokens"] == 20
+    assert all(c.latency_ms >= 0 for c in r.model_calls) and r.duration_ms >= 0
+    assert r.started_at.endswith("+00:00")  # UTC ISO timestamp
+    json.dumps(r.model_dump(mode="json"))  # the whole run is JSON-serializable for traces
+
+
+def test_loop_records_no_model_call_for_api_error(books):
+    r, _, _ = run(books, RuntimeError("boom"))
+    assert r.model_calls == [] and r.termination == "api_error"
 
 
 def test_loop_skips_calls_after_acceptance_in_same_response(books):
@@ -298,6 +370,11 @@ def test_scripted_client_builds_sdk_messages_and_snapshots_requests():
     assert len(client.requests[0]["messages"]) == 1 and client.requests[0]["system"] == "s"
     with pytest.raises(RuntimeError, match="exhausted"):
         client.create(messages=[])
+
+
+def test_scripted_client_can_report_a_recorded_model():
+    client = ScriptedClient([{"content": []}], model="claude-haiku-5-5")
+    assert client.model == "claude-haiku-5-5" and client.create(messages=[]).model == "claude-haiku-5-5"
 
 
 def test_scripted_client_from_file(tmp_path):

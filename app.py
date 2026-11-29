@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import time
 from decimal import Decimal
+from pathlib import Path
 
 import streamlit as st
 
@@ -22,7 +23,8 @@ from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
 from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
 from ledger_wizard.retrieval.examples import ExampleQuery, examples_for, expected_rank
 from ledger_wizard.retrieval.store import COLLECTION, SearchHit, index_scenario, index_status, search_documents
-from ledger_wizard.workflow import RunResult, run_scenario
+from ledger_wizard.traces import default_trace_dir, list_traces
+from ledger_wizard.workflow import RunResult, replay_trace, run_scenario
 
 STATUS_COLOR = {"validated": "green", "needs_review": "orange", "rejected": "red"}
 SEVERITY_COLOR = {"error": "red", "review": "orange", "warning": "gray"}
@@ -127,12 +129,23 @@ def ledger_rows(acc: LedgerAccount) -> list[dict]:
 # ------------------------------------------------------------------ render functions
 
 
-def render_sidebar(settings: Settings, names: list[str], scenarios: dict[str, Scenario]) -> tuple[str, bool]:
+def render_sidebar(
+    settings: Settings, names: list[str], scenarios: dict[str, Scenario]
+) -> tuple[str, bool, Path | None]:
+    """Returns (scenario name, run clicked, trace to replay or None)."""
     with st.sidebar:
         st.title("📒 LedgerWizard")
         st.caption("AI agent that proposes evidence-grounded journal entries; deterministic Python validates and posts them.")
         name = st.radio("Scenario", names, format_func=lambda n: scenarios[n].title)
         run_clicked = st.button("▶ Run agent", type="primary", width="stretch")
+        replay_path = None
+        traces = list_traces(default_trace_dir(), name)
+        if traces:
+            chosen = st.selectbox("Recorded trace", traces, format_func=lambda p: p.name)
+            if st.button("🔁 Replay trace (no API call)", width="stretch"):
+                replay_path = chosen
+        else:
+            st.caption("No recorded traces for this scenario (live runs are recorded).")
         st.divider()
         st.markdown(f"**Mode:** `{settings.mode}`  \n**Model:** `{settings.model}`")
         st.caption(
@@ -140,7 +153,7 @@ def render_sidebar(settings: Settings, names: list[str], scenarios: dict[str, Sc
             f"submit retries ≤ {settings.max_submit_retries} · token budget {settings.token_budget:,} · "
             f"thinking {settings.thinking} · effort {settings.effort}"
         )
-    return name, run_clicked
+    return name, run_clicked, replay_path
 
 
 def render_mode_banner(settings: Settings) -> None:
@@ -193,6 +206,11 @@ def render_run(run: AgentRun) -> None:
     c3.metric("Est. cost (USD)", f"{run.est_cost_usd:.4f}")
     if run.mode == "mock":
         st.caption("Scripted mock run: token counts and cost are illustrative, not measured.")
+    elif run.mode == "replay":
+        st.caption("Replay: token counts and cost are those recorded in the original run; no API call was made.")
+    latencies = ", ".join(f"{c.latency_ms:,.0f}" for c in run.model_calls) or "—"
+    st.caption(f"Started {run.started_at or '—'} · duration {run.duration_ms:,.0f} ms · "
+               f"model call latency (ms): {latencies}")
     if run.error:
         st.error(run.error)
     if run.model_text:
@@ -208,6 +226,26 @@ def render_run(run: AgentRun) -> None:
             st.json(call.input, expanded=call.name != "submit_proposal")
             st.markdown("**Result returned to the model**")
             st.code(call.output, language=None)
+
+
+def render_trace_info(result: RunResult) -> None:
+    if result.trace_path:
+        st.caption(f"Trace recorded (outside Git): `{result.trace_path}`")
+    rep = result.replay
+    if rep is None:
+        return
+    st.info(
+        f"**REPLAY** of `{Path(rep.trace).name}` — recorded {rep.recorded_at} ({rep.recorded_mode}, "
+        f"`{rep.recorded_model}`). Recorded model responses were fed through the current tools, validation "
+        "and accounting code; no API call was made.",
+        icon="🔁",
+    )
+    for note in rep.notes:
+        st.warning(f"Changed since recording: {note}")
+    if rep.differences:
+        st.error("Replay differs from the recorded run:\n" + "\n".join(f"- {d}" for d in rep.differences))
+    else:
+        st.success("Replay is identical to the recorded run (same tool results and termination).")
 
 
 def render_entry(entry: JournalEntry, assessment: EntryAssessment, ctx: AccountingContext) -> None:
@@ -439,7 +477,7 @@ def main() -> None:
     settings = Settings.from_env()
     names = list_scenarios()
     scenarios = {n: load_scenario(n) for n in names}
-    name, run_clicked = render_sidebar(settings, names, scenarios)
+    name, run_clicked, replay_path = render_sidebar(settings, names, scenarios)
     render_mode_banner(settings)
 
     scenario = scenarios[name]
@@ -447,6 +485,8 @@ def main() -> None:
     if run_clicked:
         with st.spinner("Running agent…"):
             results[name] = run_scenario(name, settings)
+    elif replay_path is not None:
+        results[name] = replay_trace(replay_path)
     result = results.get(name)
 
     st.header(scenario.title)
@@ -463,6 +503,7 @@ def main() -> None:
             tab.info("Press **▶ Run agent** in the sidebar.")
         return
     with tab_run:
+        render_trace_info(result)
         render_run(result.run)
     with tab_entries:
         render_entries(result, scenario.context)

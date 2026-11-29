@@ -2,6 +2,7 @@
 
 import json
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -72,6 +73,74 @@ def test_run_scenario_defaults_to_env_settings_and_made_client(scenario, monkeyp
     monkeypatch.setattr(workflow, "run_agent", lambda c, t, s, mode: calls.append((c, s)) or agent_run())
     workflow.run_scenario("unit")
     assert calls == [(("made", "unit", env_settings), env_settings)]
+
+
+# ------------------------------------------------------------------ trace recording / replay
+
+
+def submit_script(raw):
+    return [{"content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
+             "usage": {"input_tokens": 900, "output_tokens": 300}}]
+
+
+@pytest.fixture
+def trace_dir(monkeypatch, tmp_path, scenario):
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
+    monkeypatch.setattr(workflow, "load_scenario", lambda name: scenario)
+    return tmp_path
+
+
+def test_live_run_is_recorded_outside_the_repo(trace_dir):
+    result = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict())))
+    (path,) = trace_dir.glob("*.json")
+    assert result.trace_path == str(path) and path.name.endswith("_unit_live.json")
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    assert trace["run"]["termination"] == "completed" and trace["run"]["model_calls"][0]["response"]["usage"][
+        "input_tokens"] == 900
+    assert trace["run"]["tool_calls"][0]["output"].startswith("ACCEPTED.")
+
+
+@pytest.mark.parametrize("settings", [Settings(mode="mock"), Settings(mode="live", record_traces=False)])
+def test_mock_runs_and_disabled_recording_write_no_trace(trace_dir, settings):
+    result = workflow.run_scenario("unit", settings, client=ScriptedClient(submit_script(good_proposal_dict())))
+    assert result.trace_path == "" and list(trace_dir.iterdir()) == []
+
+
+def test_failed_trace_write_keeps_the_result(trace_dir, monkeypatch):
+    def refuse(trace, directory):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(workflow, "save_trace", refuse)
+    result = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict())))
+    assert result.ledger_status == "complete" and result.trace_path == ""
+    assert result.notes[-1] == "Trace could not be saved: denied"
+
+
+def test_replay_reexecutes_recorded_responses_identically(trace_dir):
+    live = workflow.run_scenario("unit", Settings(mode="live", max_iterations=3),
+                                 client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"))
+    replayed = workflow.replay_trace(Path(live.trace_path))
+    assert replayed.run.mode == "replay" and replayed.run.model == "claude-haiku-5-5"
+    assert (replayed.run.input_tokens, replayed.run.output_tokens) == (900, 300)  # recorded usage
+    assert replayed.ledger_status == live.ledger_status == "complete"
+    rep = replayed.replay
+    assert (rep.trace, rep.recorded_mode, rep.recorded_model) == (live.trace_path, "live", "claude-haiku-5-5")
+    assert rep.recorded_at == live.run.started_at and rep.differences == [] and rep.notes == []
+    assert replayed.trace_path == "" and len(list(trace_dir.iterdir())) == 1  # a replay is never recorded
+
+
+def test_replay_detects_changed_validation_outcome(trace_dir):
+    """A recording accepted under older rules: today's validation rejects the same response."""
+    raw = good_proposal_dict()
+    live = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(raw)))
+    path = Path(live.trace_path)
+    trace = json.loads(path.read_text(encoding="utf-8"))
+    trace["run"]["model_calls"][0]["response"]["content"][0]["input"]["bank_balances"][0]["account"] = "Bank account"
+    path.write_text(json.dumps(trace), encoding="utf-8")
+
+    rep = workflow.replay_trace(path).replay
+    assert rep.differences[0] == "termination: recorded completed, replayed api_error"  # script exhausted after reject
+    assert "tool call #1 (submit_proposal): input, output, is_error differ" in rep.differences
 
 
 # ------------------------------------------------------------------------ build_result

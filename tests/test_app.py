@@ -16,8 +16,9 @@ APP = str(Path(__file__).parents[1] / "app.py")
 
 
 @pytest.fixture(autouse=True)
-def offline_qdrant(monkeypatch):
+def offline_qdrant(monkeypatch, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_MODE", "mock")
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))  # never the user's real traces
     monkeypatch.setattr(cli, "connect", lambda: QdrantClient(":memory:"))
     st.cache_resource.clear()
     yield
@@ -65,6 +66,26 @@ def test_ui_shows_unsuccessful_runs_as_errors_never_complete(monkeypatch, script
     assert not at.exception
     assert any(f"ledger status: {status} —" in e.value for e in at.error)
     assert not any("ledger status:" in e.value for e in [*at.success, *at.warning])
+
+
+def test_recorded_trace_can_be_replayed_in_ui(tmp_path):
+    from ledger_wizard.agent.llm import ScriptedClient
+    from ledger_wizard.config import Settings
+    from ledger_wizard.ingestion import SCENARIOS_DIR
+    from ledger_wizard.workflow import run_scenario
+
+    script = ScriptedClient.from_file(SCENARIOS_DIR / "a_normal" / "mock_run.json")
+    run_scenario("a_normal", Settings(mode="live"), client=script)  # records a trace into tmp_path
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    (box,) = [s for s in at.sidebar.selectbox if s.label == "Recorded trace"]
+    assert box.value.parent == tmp_path
+    replay_button = [b for b in at.sidebar.button if "Replay trace" in b.label][0]
+    replay_button.click().run()
+    assert not at.exception
+    assert any("**REPLAY** of" in i.value for i in at.info)
+    assert any("identical to the recorded run" in s.value for s in at.success)
+    assert any("ledger status: COMPLETE —" in s.value for s in at.success)
 
 
 def test_semantic_search_tab_renders_without_server_or_model():

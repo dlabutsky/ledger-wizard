@@ -91,7 +91,7 @@ class BankReconciliation(BaseModel):
     account: str
     date: dt.date
     statement_balance: Decimal | None  # as read from the source document
-    ledger_balance: Decimal  # provisional ledger, same date
+    ledger_balance: Decimal | None  # provisional ledger, same date; None if the account is not a known bank account
     difference: Decimal | None  # statement - ledger; None if claim unverified
     status: Literal["reconciled", "unreconciled", "unverified", "unavailable"]
     doc_id: str | None = None
@@ -168,7 +168,7 @@ def _verify_claim(
     acc = context.account(claim.account)
     doc = docs.get(claim.evidence.doc_id)
     if acc is None or acc.control != "bank":
-        return f"{claim.account} is not a bank account"
+        return f'"{claim.account}" is not a bank account code; ledger balance unknown'
     if doc is None:
         return f"unknown document {claim.evidence.doc_id}"
     closing = statement_closing_balance(doc)
@@ -200,12 +200,18 @@ def bank_reconciliation(
     such a claim yields an 'unavailable' result, never a silent pass.
     """
     docs = {d.doc_id: d for d in documents}
+    bank_accounts = [a.code for a in context.accounts if a.control == "bank"]
+
+    def ledger_balance(account: str, as_of: dt.date) -> Decimal | None:
+        """Unknown or non-bank accounts have no meaningful ledger balance (never shown as 0)."""
+        if account not in bank_accounts:
+            return None
+        return post(context.opening_balances, posted_entries, as_of=as_of).get(account, ZERO)
+
     result = []
     covered: set[str] = set()
     for claim in claims:
-        ledger_bal = post(context.opening_balances, posted_entries, as_of=claim.date).get(
-            claim.account, ZERO
-        )
+        ledger_bal = ledger_balance(claim.account, claim.date)
         problem = _verify_claim(claim, context, docs)
         covered.add(claim.evidence.doc_id)
         if problem:
@@ -222,7 +228,7 @@ def bank_reconciliation(
                 )
             )
             continue
-        diff = claim.balance - ledger_bal
+        diff = claim.balance - ledger_bal  # verified claims always name a bank account
         result.append(
             BankReconciliation(
                 account=claim.account,
@@ -235,7 +241,6 @@ def bank_reconciliation(
             )
         )
 
-    bank_accounts = [a.code for a in context.accounts if a.control == "bank"]
     for doc in documents:
         if doc.doc_id in covered or not _is_bank_statement(doc):
             continue
@@ -247,7 +252,7 @@ def bank_reconciliation(
                 account=account,
                 date=as_of,
                 statement_balance=None,
-                ledger_balance=post(context.opening_balances, posted_entries, as_of=as_of).get(account, ZERO),
+                ledger_balance=ledger_balance(account, as_of),
                 difference=None,
                 status="unavailable",
                 doc_id=doc.doc_id,

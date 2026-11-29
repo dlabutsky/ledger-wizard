@@ -91,6 +91,27 @@ uv run ledger-wizard-retrieval search a_normal "price offer for office furniture
 
 The first use downloads the 65 MB model to `%USERPROFILE%\.ledgerwizard\models\fastembed`.
 
+**Semantic search tab.** The Streamlit app has a **🔎 Semantic search** tab for the selected scenario.
+
+What it shows:
+- the model, its dimensions, the chunking settings, the collection name, the Qdrant URL and a link to the Qdrant Dashboard
+- whether Qdrant is reachable, and how many chunks are indexed for this scenario
+
+What you can do:
+- index or re-index the scenario with an explicit button
+- pick an example query, or type your own
+- set top-k and an optional document-type filter
+
+Each result shows its real **cosine similarity** (−1 to 1; not a probability), the chunk text, the document ID and type, the chunk index, the character offsets and the token count. Every result expands to show the full chunk and its metadata. The query time is shown too.
+
+Example queries show which document is expected and report the rank it actually reached. One example is a deliberately kept **known miss**: the customer-payment question ranks the remittance advice 3rd, behind both invoices. It's the baseline for comparing BM25, hybrid search and reranking later.
+
+How the tab handles startup and problems:
+- Opening the app never downloads the model or indexes anything.
+- The model is loaded once, on first use, and reused across reruns.
+- If the model isn't cached yet, downloading it needs explicit consent.
+- If Qdrant is unreachable, the index is missing, or the collection is incompatible, a message is shown instead of an error.
+
 Unit tests alone must keep **100% line and branch coverage** of `src/ledger_wizard` and `app.py`
 (HTML report in `htmlcov/`). No `pragma: no cover` exclusions.
 

@@ -316,9 +316,9 @@ def test_search_documents_scopes_and_maps_results():
     client = mock_client()
     client.query_points.return_value = SimpleNamespace(points=[SimpleNamespace(score=0.9, payload={
         "scenario_id": "s1", "doc_id": "D1", "doc_type": "memo", "chunk_index": 0, "char_start": 0,
-        "char_end": 5, "text": "alpha"})])
+        "char_end": 5, "text": "alpha", "token_count": 3})])
     hits = store.search_documents(client, FakeEmbedder(), "s1", "alpha?", top_k=3, doc_type="memo")
-    assert hits == [store.SearchHit(0.9, "s1", "D1", "memo", 0, 0, 5, "alpha")]
+    assert hits == [store.SearchHit(0.9, "s1", "D1", "memo", 0, 0, 5, "alpha", 3)]
     kwargs = client.query_points.call_args.kwargs
     assert kwargs["limit"] == 3 and [c.match.value for c in kwargs["query_filter"].must] == ["s1", "memo"]
     assert len(kwargs["query"]) == 16
@@ -385,7 +385,7 @@ def cli_env(monkeypatch):
 
     def fake_search(client, e, scenario_id, query, top_k, doc_type):
         calls.searched.append((scenario_id, query, top_k, doc_type))
-        return [store.SearchHit(0.87654, scenario_id, "D2", "memo", 1, 10, 30, "line one\n  line two")]
+        return [store.SearchHit(0.87654, scenario_id, "D2", "memo", 1, 10, 30, "line one\n  line two", 7)]
 
     monkeypatch.setattr(cli, "index_scenario", fake_index)
     monkeypatch.setattr(cli, "search_documents", fake_search)
@@ -412,3 +412,62 @@ def test_cli_search(cli_env, capsys):
 def test_cli_requires_command():
     with pytest.raises(SystemExit):
         cli.main([])
+
+
+# ------------------------------------------------------- status, model cache, examples
+
+
+def test_is_model_cached(tmp_path):
+    assert not embedding.is_model_cached(tmp_path)
+    snap = tmp_path / "models--Qdrant--bge-small-en-v1.5-onnx-Q" / "snapshots" / "abc123"
+    snap.mkdir(parents=True)
+    assert not embedding.is_model_cached(tmp_path)  # snapshot without the ONNX file
+    (snap / "model_optimized.onnx").write_bytes(b"onnx")
+    assert embedding.is_model_cached(tmp_path)
+
+
+def test_is_model_cached_uses_default_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("LEDGERWIZARD_MODEL_CACHE", str(tmp_path))
+    assert embedding.is_model_cached() is False
+
+
+def test_index_status_never_creates_or_changes_anything():
+    client = mock_client(exists=False)
+    status = store.index_status(client, FakeEmbedder(), "s1")
+    assert status == store.IndexStatus("no_collection", 0, "collection 'ledgerwizard_documents' does not exist yet")
+    client.create_collection.assert_not_called()
+
+
+def test_index_status_reports_incompatible_collection():
+    client = mock_client(size=384)
+    status = store.index_status(client, FakeEmbedder(), "s1", collection="c")
+    assert status.state == "incompatible" and "expected 16-dim cosine" in status.detail
+    client.count.assert_not_called()
+
+
+@pytest.mark.parametrize("count, state", [(0, "not_indexed"), (7, "indexed")])
+def test_index_status_counts_scenario_chunks(count, state):
+    client = mock_client()
+    client.count.return_value = SimpleNamespace(count=count)
+    assert store.index_status(client, FakeEmbedder(), "s1") == store.IndexStatus(state, count)
+    assert client.count.call_args.kwargs["count_filter"].must[0].match.value == "s1"
+
+
+def test_index_status_accepts_unloaded_bge_class():
+    """The UI asks for status before loading the model: class attributes are enough."""
+    client = mock_client(size=384, clash=[])
+    client.count.return_value = SimpleNamespace(count=2)
+    assert store.index_status(client, embedding.BgeEmbedder, "s1").state == "indexed"
+    flt = client.scroll.call_args.kwargs["scroll_filter"]
+    assert flt.must_not[0].match.value == "BAAI/bge-small-en-v1.5,dim=384,chunk=256/32,max=512,chunker=v1"
+
+
+def test_examples_cover_every_scenario_and_keep_the_known_miss():
+    from ledger_wizard.retrieval.examples import EXAMPLES, examples_for, expected_rank
+
+    assert {e.scenario_id for e in EXAMPLES} == {"a_normal", "b_duplicate", "c_inconsistent", "fb_cov_hea_m1_0060",
+                                                 "fb_cov_pro_m1_0075", "fb_cov_pro_q1_0080"}
+    miss = [e for e in examples_for("a_normal") if e.note]
+    assert len(miss) == 1 and miss[0].expected_doc_id == "D004" and "BM25" in miss[0].note
+    assert examples_for("nope") == []
+    assert expected_rank("D4", ["D2", "D4", "D4"]) == 2 and expected_rank("D9", ["D1"]) is None

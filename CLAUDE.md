@@ -71,7 +71,9 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `ledger-wizard-import-finbalance`): merged into main, tagged v0.2.0.
 - Checkpoint 5.1 (FastEmbed bge-small-en-v1.5 + native Qdrant 1.20.2 verified): approved.
 - Checkpoint 5.2 (retrieval layer `ledger_wizard/retrieval`, CLI `ledger-wizard-retrieval`, Qdrant config template
-  `deploy/qdrant/config.yaml`; branch feature/vector-search): awaiting review. Next: 5.3 Streamlit Semantic Search tab.
+  `deploy/qdrant/config.yaml`): approved.
+- Checkpoint 5.3 (Streamlit Semantic Search tab: status, explicit indexing, example queries incl. a known miss kept
+  for BM25/hybrid/rerank comparison; branch feature/vector-search): awaiting review, not merged.
   Runtime files live in `%USERPROFILE%\.ledgerwizard` (not `%LOCALAPPDATA%`, which Claude Desktop virtualizes);
   start Qdrant from that `qdrant` folder. See docs/VECTOR_SEARCH_SETUP.md.
 - Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.

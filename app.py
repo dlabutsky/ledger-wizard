@@ -5,6 +5,8 @@ Structure: pure row builders (tables as lists of dicts) + small render functions
 
 from __future__ import annotations
 
+import os
+import time
 from decimal import Decimal
 
 import streamlit as st
@@ -15,6 +17,11 @@ from ledger_wizard.agent.loop import AgentRun
 from ledger_wizard.config import Settings
 from ledger_wizard.domain import AccountingContext, EntryAssessment, JournalEntry
 from ledger_wizard.ingestion import Scenario, list_scenarios, load_scenario
+from ledger_wizard.retrieval.chunking import ChunkingConfig
+from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
+from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
+from ledger_wizard.retrieval.examples import examples_for, expected_rank
+from ledger_wizard.retrieval.store import COLLECTION, SearchHit, index_scenario, index_status, search_documents
 from ledger_wizard.workflow import RunResult, run_scenario
 
 STATUS_COLOR = {"validated": "green", "needs_review": "orange", "rejected": "red"}
@@ -100,6 +107,14 @@ def bs_rows(bs: BalanceSheet) -> list[dict]:
     rows += [{"Line": f"{x.code} {x.name}".strip(), "EUR": fmt(x.amount)} for x in bs.equity]
     rows.append({"Line": "Total equity", "EUR": fmt(bs.total_equity)})
     return rows
+
+
+def hit_rows(hits: list[SearchHit]) -> list[dict]:
+    return [{
+        "Rank": rank, "Cosine similarity": round(h.score, 4), "Document": h.doc_id, "Type": h.doc_type or "",
+        "Chunk": h.chunk_index, "Chars": f"{h.char_start}–{h.char_end}", "Tokens": h.token_count,
+        "Text": " ".join(h.text.split())[:120],
+    } for rank, h in enumerate(hits, 1)]
 
 
 def ledger_rows(acc: LedgerAccount) -> list[dict]:
@@ -271,6 +286,105 @@ def render_statements(result: RunResult) -> None:
                 st.dataframe(ledger_rows(acc), hide_index=True)
 
 
+@st.cache_resource(show_spinner="Loading embedding model…")
+def get_embedder() -> BgeEmbedder:
+    """One model instance for all reruns and sessions; loaded on first explicit use only."""
+    return BgeEmbedder()
+
+
+@st.cache_resource(show_spinner=False)
+def get_qdrant():
+    return connect()
+
+
+def qdrant_url() -> str:
+    return os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL)
+
+
+def render_semantic_search(scenario: Scenario) -> None:
+    chunking = ChunkingConfig()
+    st.caption("Dense retrieval over this scenario's documents: real BGE embeddings in a local Qdrant server. "
+               "Scores are cosine similarities (−1…1), not probabilities.")
+    st.markdown(
+        f"**Model** `{BgeEmbedder.model_name}` · **Dimensions** {BgeEmbedder.dim} · "
+        f"**Chunks** {chunking.chunk_size} tokens, overlap {chunking.overlap} · **Collection** `{COLLECTION}`  \n"
+        f"**Qdrant** `{qdrant_url()}` · [Open Qdrant Dashboard]({qdrant_url()}/dashboard)"
+    )
+
+    try:
+        client = get_qdrant()
+        client.get_collections()
+    except Exception as exc:
+        st.error(f"Qdrant is not reachable at {qdrant_url()} ({type(exc).__name__}). Start the server as described "
+                 "in docs/VECTOR_SEARCH_SETUP.md, then reload this page.")
+        return
+    status = index_status(client, BgeEmbedder, scenario.name, chunking)
+    if status.state == "incompatible":
+        st.error(f"Index configuration mismatch: {status.detail}. Nothing was changed; resolve it before indexing.")
+        return
+    if status.state == "indexed":
+        st.success(f"Connected · {status.chunks} chunks indexed for `{scenario.name}`.")
+    else:
+        st.warning(f"Connected · `{scenario.name}` is not indexed yet ({status.detail or 'no chunks'}).")
+
+    cached = is_model_cached()
+    allow_download = cached or st.checkbox(
+        f"Allow one-time model download (~65 MB) into {default_cache_dir()}", value=False)
+    if not cached:
+        st.info("The embedding model is not in the local cache. Indexing and search need it.")
+
+    if st.button(f"Index / reindex `{scenario.name}`", disabled=not allow_download):
+        try:
+            report = index_scenario(client, get_embedder(), scenario, chunking)
+        except Exception as exc:
+            st.error(f"Indexing failed: {type(exc).__name__}: {exc}")
+        else:
+            st.success(f"Indexed {report.documents} documents → {report.chunks} chunks in {report.seconds:.2f} s "
+                       f"(points {report.points_before} → {report.points_after}).")
+            status = index_status(client, BgeEmbedder, scenario.name, chunking)
+
+    examples = examples_for(scenario.name)
+    labels = ["(custom query)"] + [e.query for e in examples]
+    choice = st.selectbox("Example query", labels, key=f"example_{scenario.name}")
+    example = next((e for e in examples if e.query == choice), None)
+    query = st.text_input("Query", value=example.query if example else "", key=f"query_{scenario.name}_{choice}")
+    left, right = st.columns(2)
+    top_k = left.number_input("Top-k", min_value=1, max_value=20, value=5, step=1)
+    doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
+    doc_type = right.selectbox("Document type", ["(all)"] + doc_types)
+    if example:
+        st.caption(f"Expected source: **{example.expected_doc_id}**. {example.note}")
+
+    if not st.button("Search", type="primary", disabled=not allow_download):
+        return
+    if not query.strip():
+        st.warning("Enter a query.")
+        return
+    if status.state != "indexed":
+        st.warning("Index this scenario first.")
+        return
+    try:
+        started = time.perf_counter()
+        hits = search_documents(client, get_embedder(), scenario.name, query, int(top_k),
+                                None if doc_type == "(all)" else doc_type)
+        elapsed_ms = 1000 * (time.perf_counter() - started)
+    except Exception as exc:
+        st.error(f"Search failed: {type(exc).__name__}: {exc}")
+        return
+    st.caption(f"{len(hits)} result(s) in {elapsed_ms:.0f} ms (query embedding + Qdrant search).")
+    if example:
+        rank = expected_rank(example.expected_doc_id, [h.doc_id for h in hits])
+        verdict = f"rank {rank}" if rank else f"not in the top {int(top_k)}"
+        (st.success if rank == 1 else st.warning)(f"Expected {example.expected_doc_id}: {verdict}.")
+    st.dataframe(hit_rows(hits), hide_index=True)
+    for rank, h in enumerate(hits, 1):
+        with st.expander(f"#{rank} · {h.score:.4f} · {h.doc_id} · chunk {h.chunk_index} · chars {h.char_start}–{h.char_end}"):
+            st.code(h.text, language=None)
+            st.json({"scenario_id": h.scenario_id, "doc_id": h.doc_id, "doc_type": h.doc_type,
+                     "chunk_index": h.chunk_index, "char_start": h.char_start, "char_end": h.char_end,
+                     "token_count": h.token_count, "cosine_similarity": h.score})
+
+
 def main() -> None:
     st.set_page_config(page_title="LedgerWizard", page_icon="📒", layout="wide")
     settings = Settings.from_env()
@@ -288,11 +402,13 @@ def main() -> None:
 
     st.header(scenario.title)
     st.caption(scenario.description)
-    tab_in, tab_run, tab_entries, tab_fs = st.tabs(
-        ["📄 Inputs", "🤖 Agent run", "🧾 Entries & validation", "📊 Provisional statements"]
+    tab_in, tab_run, tab_entries, tab_fs, tab_search = st.tabs(
+        ["📄 Inputs", "🤖 Agent run", "🧾 Entries & validation", "📊 Provisional statements", "🔎 Semantic search"]
     )
     with tab_in:
         render_inputs(scenario)
+    with tab_search:
+        render_semantic_search(scenario)
     if result is None:
         for tab in (tab_run, tab_entries, tab_fs):
             tab.info("Press **▶ Run agent** in the sidebar.")

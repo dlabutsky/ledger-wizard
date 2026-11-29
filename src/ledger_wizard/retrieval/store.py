@@ -12,6 +12,7 @@ import hashlib
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Literal
 
 from qdrant_client import QdrantClient, models
 
@@ -52,6 +53,14 @@ class SearchHit:
     char_start: int
     char_end: int
     text: str
+    token_count: int
+
+
+@dataclass(frozen=True)
+class IndexStatus:
+    state: Literal["no_collection", "incompatible", "not_indexed", "indexed"]
+    chunks: int
+    detail: str = ""
 
 
 def index_config_id(embedder: Embedder, chunking: ChunkingConfig) -> str:
@@ -84,23 +93,47 @@ def ensure_collection(
 
     ``payload_index`` adds a keyword index on scenario_id (server mode; Qdrant local mode ignores indexes).
     """
-    config_id = index_config_id(embedder, chunking)
     if client.collection_exists(collection):
-        vectors = client.get_collection(collection).config.params.vectors
-        if not isinstance(vectors, models.VectorParams) or vectors.size != embedder.dim \
-                or vectors.distance != models.Distance.COSINE:
-            raise IncompatibleIndexError(f"collection {collection!r} has incompatible vectors; expected "
-                                         f"{embedder.dim}-dim cosine")
-        clash, _ = client.scroll(collection, limit=1, with_payload=["index_config"], scroll_filter=models.Filter(
-            must_not=[_match("index_config", config_id)]))
-        if clash:
-            raise IncompatibleIndexError(f"collection {collection!r} contains points built with "
-                                         f"{clash[0].payload.get('index_config')!r}, not {config_id!r}")
+        problem = _incompatibility(client, collection, embedder, chunking)
+        if problem:
+            raise IncompatibleIndexError(problem)
     else:
         client.create_collection(collection, vectors_config=models.VectorParams(
             size=embedder.dim, distance=models.Distance.COSINE))
     if payload_index:
         client.create_payload_index(collection, "scenario_id", models.PayloadSchemaType.KEYWORD)
+
+
+def _incompatibility(client: QdrantClient, collection: str, embedder: Embedder, chunking: ChunkingConfig) -> str:
+    """Why an existing collection cannot be used with this model/chunking ('' if it can)."""
+    config_id = index_config_id(embedder, chunking)
+    vectors = client.get_collection(collection).config.params.vectors
+    if not isinstance(vectors, models.VectorParams) or vectors.size != embedder.dim \
+            or vectors.distance != models.Distance.COSINE:
+        return f"collection {collection!r} has incompatible vectors; expected {embedder.dim}-dim cosine"
+    clash, _ = client.scroll(collection, limit=1, with_payload=["index_config"], scroll_filter=models.Filter(
+        must_not=[_match("index_config", config_id)]))
+    if clash:
+        return (f"collection {collection!r} contains points built with "
+                f"{clash[0].payload.get('index_config')!r}, not {config_id!r}")
+    return ""
+
+
+def index_status(
+    client: QdrantClient, embedder: Embedder, scenario_id: str,
+    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+) -> IndexStatus:
+    """Read-only status for one scenario; never creates or changes anything.
+
+    ``embedder`` only needs ``model_name`` and ``dim`` (the ``BgeEmbedder`` class works without loading the model).
+    """
+    if not client.collection_exists(collection):
+        return IndexStatus("no_collection", 0, f"collection {collection!r} does not exist yet")
+    problem = _incompatibility(client, collection, embedder, chunking)
+    if problem:
+        return IndexStatus("incompatible", 0, problem)
+    chunks = _count(client, collection, scenario_id)
+    return IndexStatus("indexed" if chunks else "not_indexed", chunks)
 
 
 def _count(client: QdrantClient, collection: str, scenario_id: str) -> int:
@@ -175,6 +208,6 @@ def search_documents(
         hits.append(SearchHit(
             score=p.score, scenario_id=scenario_id, doc_id=payload["doc_id"], doc_type=payload.get("doc_type"),
             chunk_index=payload["chunk_index"], char_start=payload["char_start"], char_end=payload["char_end"],
-            text=payload["text"],
+            text=payload["text"], token_count=payload["token_count"],
         ))
     return hits

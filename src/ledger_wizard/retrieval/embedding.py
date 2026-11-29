@@ -19,10 +19,20 @@ MAX_INPUT_TOKENS = 512  # including [CLS] and [SEP]
 QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
+MODEL_SOURCE = "Qdrant/bge-small-en-v1.5-onnx-Q"  # FastEmbed's Hugging Face source for MODEL_NAME
+
+
 def default_cache_dir() -> Path:
     """Model cache outside the repository; override with LEDGERWIZARD_MODEL_CACHE."""
     env = os.environ.get("LEDGERWIZARD_MODEL_CACHE")
     return Path(env) if env else Path.home() / ".ledgerwizard" / "models" / "fastembed"
+
+
+def is_model_cached(cache_dir: Path | None = None) -> bool:
+    """True if the ONNX model is already in the local cache (loading it then needs no download)."""
+    root = cache_dir or default_cache_dir()
+    repo = "models--" + MODEL_SOURCE.replace("/", "--")
+    return any(root.glob(f"{repo}/snapshots/*/model_optimized.onnx"))
 
 
 class Embedder(Protocol):

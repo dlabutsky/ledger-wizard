@@ -20,6 +20,7 @@ class Settings:
     token_budget: int = 60_000
     price_in_per_mtok: float = 0.10
     price_out_per_mtok: float = 0.50
+    record_traces: bool = True  # live runs only; written outside Git (see ledger_wizard.traces)
 
     @classmethod
     def from_env(cls, env_file: str | None = ".env") -> Settings:
@@ -38,6 +39,7 @@ class Settings:
             token_budget=int(env("TOKEN_BUDGET", d.token_budget)),
             price_in_per_mtok=float(env("PRICE_IN_PER_MTOK", d.price_in_per_mtok)),
             price_out_per_mtok=float(env("PRICE_OUT_PER_MTOK", d.price_out_per_mtok)),
+            record_traces=env("RECORD_TRACES", "1").strip().lower() not in ("0", "false", "no", "off"),
         )
 
     def estimate_cost(self, input_tokens: int, output_tokens: int) -> float:

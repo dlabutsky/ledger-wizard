@@ -53,7 +53,7 @@ def validate(
         findings[i] += ev_findings
 
     _check_duplicates(entries, spans, context, findings)
-    general = _apply_agent_flags(proposal, docs, findings)
+    general = _check_bank_claims(proposal, context) + _apply_agent_flags(proposal, docs, findings)
     # Last: settlements depend on the final eligibility of their recognition entries.
     _check_open_items(entries, context, findings)
 
@@ -306,6 +306,24 @@ def _check_open_items(
                 )
             )
         open_items[k] = remaining - amount
+
+
+def _check_bank_claims(proposal: Proposal, context: AccountingContext) -> list[Finding]:
+    """A bank balance claim must name a bank account by its exact chart-of-accounts code.
+
+    Names or descriptions ("Alpine Bank current account", "1000 Business account") are never
+    mapped to a code: the claim is an error, so submit_proposal can ask the agent to correct it.
+    """
+    banks = ", ".join(f'"{a.code}" ({a.name})' for a in context.accounts if a.control == "bank") or "none"
+    out = []
+    for i, claim in enumerate(proposal.bank_balances):
+        acc = context.account(claim.account)
+        if acc is None or acc.control != "bank":
+            out.append(_f(E, "bank_balance", (
+                f'bank_balances[{i}].account "{claim.account}" is not the code of a bank account. '
+                f"Use the exact account code only, not a name or description. Bank account codes: {banks}"
+            )))
+    return out
 
 
 def _apply_agent_flags(

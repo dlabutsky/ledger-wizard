@@ -18,15 +18,17 @@ from ledger_wizard.domain import (
     AccountType,
     EntryAssessment,
     EntryStatus,
+    Finding,
     JournalEntry,
     Proposal,
+    Severity,
     ValidationReport,
 )
 
 pytestmark = pytest.mark.unit
 
 ENV_KEYS = ["LEDGERWIZARD_MODE", "LEDGERWIZARD_MODEL", "THINKING", "EFFORT", "MAX_TOKENS", "MAX_ITERATIONS",
-            "MAX_SUBMIT_RETRIES", "TOKEN_BUDGET", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK"]
+            "MAX_SUBMIT_RETRIES", "TOKEN_BUDGET", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK", "RECORD_TRACES"]
 
 
 @pytest.fixture
@@ -72,6 +74,12 @@ def test_validation_report_has_errors(status, has_errors):
     assert report.has_errors is has_errors
 
 
+@pytest.mark.parametrize("severity, has_errors", [(Severity.ERROR, True), (Severity.WARNING, False)])
+def test_validation_report_has_errors_counts_proposal_level_errors(severity, has_errors):
+    report = ValidationReport(assessments=[], general=[Finding(severity=severity, category="bank_balance", message="m")])
+    assert report.has_errors is has_errors
+
+
 # ------------------------------------------------------------------------- config
 
 
@@ -80,6 +88,14 @@ def test_settings_defaults_are_cheap_and_bounded(clean_env):
     assert s == Settings()
     assert (s.mode, s.model, s.thinking, s.effort) == ("mock", "claude-haiku-5-5", "disabled", "low")
     assert (s.max_tokens, s.max_iterations, s.max_submit_retries, s.token_budget) == (2048, 10, 2, 60_000)
+    assert s.record_traces is True
+
+
+@pytest.mark.parametrize("value, expected", [("0", False), (" Off ", False), ("false", False), ("no", False),
+                                             ("1", True), ("yes", True)])
+def test_settings_record_traces_from_env(clean_env, value, expected):
+    clean_env.setenv("RECORD_TRACES", value)
+    assert Settings.from_env(env_file=None).record_traces is expected
 
 
 def test_settings_env_overrides(clean_env):

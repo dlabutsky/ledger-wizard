@@ -32,9 +32,10 @@ def _obj(props: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
+_CODE = "exact account code from get_accounting_context (the code only, never the account name or a description)"
 _EVIDENCE = _obj({"doc_id": _STR, "quote": {"type": "string", "description": "verbatim text from the document"}})
 _LINE = _obj({
-    "account": {"type": "string", "description": "account code"},
+    "account": {"type": "string", "description": _CODE},
     "side": {"type": "string", "enum": ["debit", "credit"]},
     "amount": {"type": "string", "description": "decimal string, e.g. 1000.00"},
     "counterparty": {"type": ["string", "null"], "description": "required on AP/AR lines"},
@@ -49,17 +50,31 @@ _ENTRY = _obj({
     "currency": _STR,
     "lines": {"type": "array", "items": _LINE},
     "evidence": {"type": "array", "items": _EVIDENCE},
-    "explanation": _STR,
+    "explanation": {"type": "string", "description": "brief rationale; informational remarks go here"},
     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
 })
 _ISSUE = _obj({
     "kind": {"type": "string", "enum": ["contradiction", "missing_info", "possible_duplicate", "other"]},
     "description": _STR,
     "doc_ids": {"type": "array", "items": _STR},
-    "entry_ids": {"type": "array", "items": _STR},
+    "entry_ids": {
+        "type": "array", "items": _STR,
+        "description": (
+            "only entries whose own correctness is in doubt because of this issue; each listed entry is "
+            "held back from the ledger. Empty if the disputed transaction was omitted."
+        ),
+    },
 })
+_ISSUE_ARRAY = {
+    "type": "array", "items": _ISSUE,
+    "description": (
+        "unresolved problems that need human action (conflicting documents, information missing to record "
+        "an event, possible duplicates). Not issues: normal open receivables/payables, correct partial "
+        "payments, documents that need no entry."
+    ),
+}
 _BANK = _obj({
-    "account": _STR,
+    "account": {"type": "string", "description": "exact code of the bank account (class bank); " + _CODE},
     "date": {"type": "string", "description": "YYYY-MM-DD"},
     "balance": {"type": "string", "description": "statement closing balance"},
     "evidence": _EVIDENCE,
@@ -86,9 +101,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         ),
         "input_schema": _obj({
             "entries": {"type": "array", "items": _ENTRY},
-            "issues": {"type": "array", "items": _ISSUE},
+            "issues": _ISSUE_ARRAY,
             "bank_balances": {"type": "array", "items": _BANK},
-            "summary": _STR,
+            "summary": {"type": "string", "description": "brief; informational remarks (open balances, "
+                                                         "documents needing no entry) go here, not in issues"},
         }),
         "strict": True,
     },
@@ -152,10 +168,11 @@ def submit_proposal(
         return SubmitResult(False, "REJECTED: invalid proposal format.\n" + "\n".join(errs))
     report = validate(proposal, context, documents)
     errors, reviews = [], []
-    for a in report.assessments:
-        for f in a.findings:
-            line = f"{a.entry_id} [{f.category}] {f.message}"
-            (errors if f.severity == Severity.ERROR else reviews).append(line)
+    labelled = [(a.entry_id, f) for a in report.assessments for f in a.findings]
+    labelled += [("proposal", f) for f in report.general]
+    for label, f in labelled:
+        line = f"{label} [{f.category}] {f.message}"
+        (errors if f.severity == Severity.ERROR else reviews).append(line)
     if errors:
         content = "REJECTED. Fix these errors and resubmit the full proposal:\n" + "\n".join(errors)
         if reviews:

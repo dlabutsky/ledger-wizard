@@ -9,6 +9,8 @@ budget_exhausted | max_tokens | refusal | api_error | stopped:<reason>
 
 from __future__ import annotations
 
+import datetime as dt
+import time
 from typing import Any, Protocol
 
 from pydantic import BaseModel
@@ -33,9 +35,19 @@ class ToolCallRecord(BaseModel):
     is_error: bool
 
 
+class ModelCallRecord(BaseModel):
+    """One model API call, kept verbatim for traces and replay."""
+
+    iteration: int
+    latency_ms: float
+    response: dict[str, Any]  # the SDK Message as JSON: content blocks, stop_reason, usage, model, id
+
+
 class AgentRun(BaseModel):
     mode: str
     model: str
+    started_at: str = ""  # ISO 8601, UTC
+    duration_ms: float = 0.0
     termination: str = "running"
     accepted: bool = False  # an accepted submit_proposal ended the run
     iterations: int = 0
@@ -45,13 +57,15 @@ class AgentRun(BaseModel):
     est_cost_usd: float = 0.0
     submit_rejections: int = 0
     tool_calls: list[ToolCallRecord] = []
+    model_calls: list[ModelCallRecord] = []
     model_text: list[str] = []  # visible text the model wrote (not hidden reasoning)
     proposal: Proposal | None = None  # last parsed proposal (accepted or not)
     error: str = ""
 
 
 def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: str) -> AgentRun:
-    run = AgentRun(mode=mode, model=client.model)
+    run = AgentRun(mode=mode, model=client.model, started_at=dt.datetime.now(dt.UTC).isoformat())
+    run_start = time.perf_counter()
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": task_message(toolbox.context, toolbox.documents)}
     ]
@@ -67,6 +81,7 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
             break
 
         run.iterations += 1
+        call_start = time.perf_counter()
         try:
             response = client.create(system=SYSTEM_PROMPT, messages=messages, tools=TOOL_SCHEMAS)
         except Exception as exc:  # SDK already retries transient errors
@@ -74,6 +89,10 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
             run.error = f"{type(exc).__name__}: {exc}"
             break
 
+        run.model_calls.append(ModelCallRecord(
+            iteration=run.iterations, latency_ms=_ms_since(call_start),
+            response=response.model_dump(mode="json", exclude_none=True),
+        ))
         run.api_calls += 1
         run.input_tokens += response.usage.input_tokens
         run.output_tokens += response.usage.output_tokens
@@ -132,4 +151,9 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
 
     run.proposal = toolbox.accepted_proposal or toolbox.last_proposal
     run.est_cost_usd = settings.estimate_cost(run.input_tokens, run.output_tokens)
+    run.duration_ms = _ms_since(run_start)
     return run
+
+
+def _ms_since(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)

@@ -27,8 +27,9 @@ htmlcov/
 # Local financial documents
 data/private/
 
-# Agent run traces
+# Agent run traces (default location is outside the repo; these guard repo-local overrides)
 runs/
+traces/
 
 # Local Claude Code config
 .claude/

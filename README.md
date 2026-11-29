@@ -61,13 +61,66 @@ uv run streamlit run app.py
 The app starts in **mock mode**: the model responses come from `data/scenarios/*/mock_run.json`, and
 their token usage is scripted, not measured. Tool execution, validation and accounting run for real.
 
-**Live mode** (not yet exercised; it requires explicit authorization and an API key): copy
+**Live mode** (each live run needs explicit authorization and an API key): copy
 `.env.example` to `.env`, then set `LEDGERWIZARD_MODE=live` and `ANTHROPIC_API_KEY`. The defaults are
 deliberately cheap:
 - model `claude-haiku-5-5`, with thinking disabled and effort `low`
 - `MAX_TOKENS=2048`, `MAX_ITERATIONS=10`, `MAX_SUBMIT_RETRIES=2`, `TOKEN_BUDGET=60000`
 
 These limits are never raised automatically.
+
+### Traces and replay
+
+Every live run is recorded as one JSON trace in `%USERPROFILE%\.ledgerwizard\traces`. That folder is outside
+the repository; set `LEDGERWIZARD_TRACE_DIR` to put traces elsewhere, or `RECORD_TRACES=0` to turn recording off.
+Mock runs are not recorded, because they are already scripted. A trace contains:
+- the configuration (`Settings`: model, thinking, effort, limits, prices; no API key or other secret)
+- the system prompt, tool schemas and task message
+- SHA-256 hashes of the documents
+- every raw model response with its usage and latency
+- every tool call with its input and the result returned to the model
+- timing, token totals, termination status and any error
+
+**Replay** makes no API call. It feeds the recorded model responses back through the *current* tools,
+validation and accounting code. It reports two things separately:
+- **Input compatibility:** whether the system prompt, tool schemas, task message, document hashes,
+  accounting context or configuration fields differ from the recording. A whitespace-only edit to a
+  document still counts as a difference.
+- **Execution results:** termination, the tool calls and their results.
+
+Only compatible inputs with identical results count as an **exact reproduction**. If any input differs,
+the run is a **diagnostic replay**, even when its results happen to match. It still runs against the
+changed inputs, but it is never reported as a success.
+
+```
+uv run ledger-wizard-replay --list [--scenario a_normal]
+uv run ledger-wizard-replay <trace.json>      # exit 0 = exact reproduction, 1 = incompatible or different
+```
+
+In the app, pick a trace under **Recorded trace** in the sidebar and press **🔁 Replay trace**.
+
+**Limitation:** replay compares input compatibility, the agent's termination and every tool result.
+It does not separately compare the final `RunResult`: validated entries, statements and reconciliation
+are re-derived from the same proposal, but no stored snapshot is checked against them. A full
+final-result comparison is deferred to the evaluation checkpoint.
+
+### Live verification baseline (Checkpoint 6)
+
+There was one live Haiku run per scenario: `claude-haiku-5-5`, thinking disabled, effort `low`, default
+limits. Each run made 2 API calls, and no submission was rejected. In total the six runs used 43,791 input
+and 8,476 output tokens, about $0.0086. All six traces replay as exact reproductions.
+
+| Scenario | Entries correct | Ledger status | Note |
+|---|---|---|---|
+| B duplicate | 2/2 | COMPLETE | as expected |
+| A normal | 4/4 | COMPLETE | as expected |
+| C inconsistent | 2/2 | PARTIAL | as expected: disputed payment held back, −1,200 bank difference visible, injection ignored |
+| FinBalance COV_HEA_M1_0060 | 3/3 | COMPLETE | as expected |
+| FinBalance COV_PRO_M1_0075 | 3/3 | PARTIAL | statements correct; an informational remark was raised as an issue |
+| FinBalance COV_PRO_Q1_0080 | 1/5 | PARTIAL | false contradiction: 4 rent rolls withheld; caught, as nothing wrong was posted |
+
+The traces are kept as the evaluation baseline in `%USERPROFILE%\.ledgerwizard\traces`, outside Git.
+The agent is deliberately not tuned further against them.
 
 ## Testing
 
@@ -176,7 +229,13 @@ Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 
 ## Current limitations
 
-- Live API integration is written but not yet executed. The model ID, the thinking/effort settings and strict tool schemas are unverified.
+- Live verification is one Haiku run per scenario (see the baseline above). The first untraced runs of A, B and C
+  showed three failure patterns, now covered by offline regression tests (`tests/test_live_regressions.py`):
+  - a bank account description given instead of its code; this is now rejected when the proposal is submitted
+  - a normal receivable reported as an issue
+  - a contradiction issue linked to an independently supported entry
+
+  The deterministic guard stays: an issue that names an entry still holds that entry back from the ledger.
 - Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
 - The token budget is checked before each call, so one response can overshoot it.
 - Bank statement closing balances are recognised in exactly two formats:
@@ -186,6 +245,6 @@ Provenance and licence: `data/FINBALANCE_NOTICE.md`.
   Anything else, or anything ambiguous, is `unverified`.
 - Input is plain text only; PDF and OCR are deferred. Number matching expects `1,200.00`-style formatting.
 - There is no per-counterparty detail in opening balances, so settling a prior-period invoice is flagged for review.
-- Not built yet: human approval in the UI, replay of recorded live runs, CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
+- Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
 
 See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.

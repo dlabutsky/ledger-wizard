@@ -77,7 +77,19 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   for BM25/hybrid/rerank comparison): approved.
 - Checkpoint 5.4 (review fixes: monetary evidence parsing, index freshness + compatibility enforced in
   `search_documents`, unreferenced-document diagnostics, Streamlit result state, marker policy, fail_under;
-  branch feature/vector-search): awaiting review, not merged.
+  branch feature/vector-search): merged into main, tagged v0.3.0.
   Runtime files live in `%USERPROFILE%\.ledgerwizard` (not `%LOCALAPPDATA%`, which Claude Desktop virtualizes);
   start Qdrant from that `qdrant` folder. See docs/VECTOR_SEARCH_SETUP.md.
-- Deferred: replay of recorded runs, approval buttons, PDF ingestion, CLI, upload.
+- Checkpoint 6 (live verification and replay; branch feature/live-verification-replay): approved, merged into main,
+  tagged v0.4.0. Six live traces (A, B, C, 3 FinBalance) in `%USERPROFILE%\.ledgerwizard\traces` are the evaluation
+  baseline: keep them, including the failed COV_PRO_Q1_0080 run. The agent is not to be optimized further.
+  Known limitation: replay does not compare a stored final RunResult snapshot (deferred to the evaluation checkpoint).
+  The user made one live Haiku run each of A, B and C before traces existed. Fixes from those runs:
+  bank claim account codes validated at submission (`proposal [bank_balance]` error, never mapped from names),
+  unknown ledger balance shown as None instead of 0, prompt and schema rules on issue semantics and entry_ids.
+  Offline regressions: `tests/test_live_regressions.py`. Traces: `ledger_wizard/traces.py`, written for live runs to
+  `%USERPROFILE%\.ledgerwizard\traces` (`LEDGERWIZARD_TRACE_DIR`, `RECORD_TRACES`); replay with
+  `workflow.replay_trace`, CLI `ledger-wizard-replay`, or the sidebar in the app. `ReplayReport.compatibility` (inputs)
+  is kept apart from `.differences` (execution); only `status == "exact"` counts as a reproduction.
+  Next live runs need explicit approval.
+- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

@@ -19,7 +19,9 @@ from conftest import good_proposal_dict, invoice_entry
 import app
 from ledger_wizard import ingestion, workflow
 from ledger_wizard.accounting.ledger import LedgerAccount, LedgerRow, TrialBalance, TrialBalanceRow
-from ledger_wizard.agent.loop import AgentRun, ToolCallRecord
+from ledger_wizard.accounting.statements import BankReconciliation
+from ledger_wizard.agent.loop import AgentRun, ModelCallRecord, ToolCallRecord
+from ledger_wizard.traces import ReplayReport
 from ledger_wizard.config import Settings
 from ledger_wizard.domain import EntryAssessment, EntryStatus, Finding, JournalEntry, Proposal, ResolvedEvidence, Severity
 
@@ -113,6 +115,16 @@ def test_statement_row_builders(result):
     assert tb[-1] == {"Account": "Total", "Debit": "5,000.00", "Credit": "5,000.00"}
 
 
+def test_recon_rows_show_unknown_ledger_balance_as_dash_not_zero():
+    """Live-run regression: an unverified claim on an invalid account displayed a provisional ledger of 0.00."""
+    rec = BankReconciliation(account="Alpine Bank business current account (EUR)", date=dt.date(2026, 3, 31),
+                             statement_balance=Decimal("10400.00"), ledger_balance=None, difference=None,
+                             status="unverified", doc_id="D003", note="not a bank account code")
+    (row,) = app.recon_rows([rec])
+    assert row["Provisional ledger"] == "—" and row["Unreconciled difference"] == "—"
+    assert row["Bank statement (source document)"] == "10,400.00"
+
+
 def test_statement_row_builders_with_revenue():
     pnl = SimpleNamespace(revenue=[SimpleNamespace(code="4000", name="Rev", amount=Decimal("5"))], expenses=[],
                           total_revenue=Decimal("5"), total_expenses=Decimal("0"), net_income=Decimal("5"))
@@ -130,11 +142,35 @@ def test_ledger_rows():
 # ------------------------------------------------------------------- render functions
 
 
-def test_render_sidebar_returns_choice_and_formats_titles(st, scenario_unit):
+@pytest.fixture
+def no_traces(monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: seen.append((directory, scenario)) or [])
+    return seen
+
+
+def test_render_sidebar_returns_choice_and_formats_titles(st, scenario_unit, no_traces, monkeypatch, tmp_path):
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
     st.radio.return_value, st.button.return_value = "unit", True
-    assert app.render_sidebar(Settings(), ["unit"], {"unit": scenario_unit}) == ("unit", True)
+    assert app.render_sidebar(Settings(), ["unit"], {"unit": scenario_unit}) == ("unit", True, None)
     assert st.radio.call_args.kwargs["format_func"]("unit") == "Unit title"
     assert "max_tokens 2048" in texts(st.caption) and "`claude-haiku-5-5`" in texts(st.markdown)
+    assert no_traces == [(tmp_path, "unit")] and "No recorded traces" in texts(st.caption)
+    st.selectbox.assert_not_called()
+
+
+@pytest.mark.parametrize("replay_clicked", [True, False])
+def test_render_sidebar_offers_recorded_traces(st, scenario_unit, monkeypatch, replay_clicked):
+    traces = [Path("2026-11-30T10-00-00_unit_live.json"), Path("2026-11-29T09-00-00_unit_live.json")]
+    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: traces)
+    st.radio.return_value, st.selectbox.return_value = "unit", traces[1]
+    st.button.side_effect = [False, replay_clicked]  # run, replay
+    name, run_clicked, replay_path = app.render_sidebar(Settings(), ["unit"], {"unit": scenario_unit})
+    assert (name, run_clicked, replay_path) == ("unit", False, traces[1] if replay_clicked else None)
+    label, options = st.selectbox.call_args.args
+    assert label == "Recorded trace" and options == traces
+    assert st.selectbox.call_args.kwargs["format_func"](traces[0]) == "2026-11-30T10-00-00_unit_live.json"
+    assert "no API call" in st.button.call_args.args[0]
 
 
 @pytest.mark.parametrize("mode, element, label", [("mock", "info", "MOCK MODE"), ("live", "error", "LIVE MODE")])
@@ -171,8 +207,77 @@ def test_render_run_mock_with_timeline(st):
 def test_render_run_live_with_error_and_no_text(st):
     app.render_run(run_record(mode="live", error="APIError: x", tool_calls=[]))
     st.error.assert_called_once_with("APIError: x")
-    assert "Scripted mock run" not in texts(st.caption)
+    assert "Scripted mock run" not in texts(st.caption) and "Replay:" not in texts(st.caption)
+    assert "Started — · duration 0 ms · model call latency (ms): —" in texts(st.caption)
     st.json.assert_not_called()
+
+
+def test_render_run_replay_shows_recorded_usage_note_and_timing(st):
+    calls = [ModelCallRecord(iteration=1, latency_ms=812.4, response={}),
+             ModelCallRecord(iteration=2, latency_ms=1430.0, response={})]
+    app.render_run(run_record(mode="replay", started_at="2026-11-30T10:00:00+00:00", duration_ms=2300.2,
+                              model_calls=calls))
+    captions = texts(st.caption)
+    assert "Replay: token counts and cost are those recorded in the original run" in captions
+    assert "Started 2026-11-30T10:00:00+00:00 · duration 2,300 ms · model call latency (ms): 812, 1,430" in captions
+
+
+def replay_report(**kw):
+    base = dict(trace=str(Path("traces") / "2026-11-30T10-00-00_unit_live.json"), recorded_at="2026-11-30T10:00:00+00:00",
+                recorded_mode="live", recorded_model="claude-haiku-5-5", differences=[], compatibility=[])
+    return ReplayReport(**(base | kw))
+
+
+def test_render_trace_info_nothing_for_unrecorded_run(st, result):
+    app.render_trace_info(result)
+    st.caption.assert_not_called()
+    st.info.assert_not_called()
+
+
+def test_render_trace_info_recorded_live_run(st, result):
+    result.trace_path = "C:/x/traces/t.json"
+    app.render_trace_info(result)
+    assert "Trace recorded (outside Git): `C:/x/traces/t.json`" in texts(st.caption)
+    st.info.assert_not_called()
+
+
+def test_render_trace_info_identical_replay(st, result):
+    result.replay = replay_report()
+    app.render_trace_info(result)
+    assert "**REPLAY** of `2026-11-30T10-00-00_unit_live.json`" in texts(st.info)
+    assert "(live, `claude-haiku-5-5`)" in texts(st.info) and "no API call was made" in texts(st.info)
+    assert "**Exact reproduction** — compatible inputs and identical execution results" in texts(st.success)
+    st.error.assert_not_called()
+    st.warning.assert_not_called()
+
+
+def test_render_trace_info_incompatible_inputs_with_identical_results_is_never_green(st, result):
+    result.replay = replay_report(compatibility=["documents changed, added or removed since recording: D001"])
+    app.render_trace_info(result)
+    assert "**Diagnostic replay, not a reproduction**" in texts(st.error)
+    assert "- documents changed, added or removed since recording: D001" in texts(st.error)
+    assert "does not reproduce the recorded run" in texts(st.warning)
+    st.success.assert_not_called()
+
+
+def test_render_trace_info_compatible_inputs_with_different_results(st, result):
+    result.replay = replay_report(differences=["termination: recorded completed, replayed api_error"])
+    app.render_trace_info(result)
+    assert "Execution results differ from the recorded run:\n- termination: recorded completed, replayed api_error" \
+        in texts(st.error)
+    assert "Diagnostic replay" not in texts(st.error)
+    st.success.assert_not_called()
+    st.warning.assert_not_called()
+
+
+def test_render_trace_info_incompatible_inputs_and_different_results(st, result):
+    result.replay = replay_report(compatibility=["system prompt changed since recording"],
+                                  differences=["tool calls: recorded 1, replayed 2"])
+    app.render_trace_info(result)
+    assert st.error.call_count == 2 and "system prompt changed" in texts(st.error)
+    assert "tool calls: recorded 1, replayed 2" in texts(st.error)
+    st.success.assert_not_called()
+    st.warning.assert_not_called()
 
 
 def test_render_entries_without_proposal(st):
@@ -252,10 +357,13 @@ def main_env(monkeypatch, st, scenario_unit, result):
     monkeypatch.setattr(app, "load_scenario", lambda name: scenario_unit)
     calls = []
     monkeypatch.setattr(app, "run_scenario", lambda name, settings: calls.append(name) or result)
+    replays = []
+    monkeypatch.setattr(app, "replay_trace", lambda path: replays.append(path) or result)
+    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: [])
     searched = []
     monkeypatch.setattr(app, "render_semantic_search", lambda sc: searched.append(sc.name))  # tested separately
     st.radio.return_value = "unit"
-    return SimpleNamespace(st=st, calls=calls, searched=searched)
+    return SimpleNamespace(st=st, calls=calls, replays=replays, searched=searched)
 
 
 def test_main_before_run_shows_inputs_and_hints(main_env):
@@ -285,11 +393,24 @@ def test_main_runs_and_caches_result(main_env, result):
     main_env.st.spinner.assert_called_once()
     main_env.st.button.return_value = False
     app.main()  # cached result is shown without re-running
-    assert main_env.calls == ["unit"]
+    assert main_env.calls == ["unit"] and main_env.replays == []
     assert "**PROVISIONAL** ledger status: COMPLETE" in texts(main_env.st.success)
 
 
-def test_script_entry_point_calls_main(monkeypatch, scenario_unit):
+def test_main_replays_selected_trace_without_running_agent(monkeypatch, main_env, result):
+    trace = Path("t_unit_live.json")
+    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: [trace])
+    main_env.st.selectbox.return_value = trace
+    main_env.st.button.side_effect = [False, True]  # run not clicked, replay clicked
+    result.replay = replay_report()
+    app.main()
+    assert main_env.replays == [trace] and main_env.calls == []
+    assert main_env.st.session_state["results"]["unit"] is result
+    assert "**REPLAY**" in texts(main_env.st.info)
+
+
+def test_script_entry_point_calls_main(monkeypatch, scenario_unit, tmp_path):
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
     fake = fake_streamlit()
     fake.radio.return_value, fake.button.return_value = "unit", False
     monkeypatch.setitem(sys.modules, "streamlit", fake)

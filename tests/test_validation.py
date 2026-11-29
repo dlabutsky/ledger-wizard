@@ -197,6 +197,36 @@ def test_agent_flags_only_downgrade(books):
     assert a["E1"].status == "needs_review"
 
 
+def test_doc_level_issue_does_not_downgrade_entries(books):
+    """An issue without entry_ids is reported at proposal level and leaves supported entries validated."""
+    issue = {"kind": "contradiction", "description": "payment differs", "doc_ids": ["D001", "D002"], "entry_ids": []}
+    _, a = check(books, invoice(), issues=[issue])
+    assert a["E1"].status == "validated" and a["E1"].findings == []
+
+
+def bank_claim_proposal(account):
+    claim = {"account": account, "date": "2026-02-28", "balance": "4000.00",
+             "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"}}
+    return Proposal.model_validate({"entries": [invoice()], "bank_balances": [claim]})
+
+
+@pytest.mark.parametrize("account", ["Alpine Bank business current account (EUR)", "1000 Bank", "bank", "9999", "2000"])
+def test_bank_claim_account_must_be_exact_bank_code(books, account):
+    report = validate(bank_claim_proposal(account), books.context, books.documents)
+    (finding,) = report.general
+    assert (finding.severity, finding.category, finding.entry_id) == ("error", "bank_balance", None)
+    assert f'"{account}" is not the code of a bank account' in finding.message
+    assert finding.message.endswith('Bank account codes: "1000" (Bank)')
+    assert report.has_errors and report.assessments[0].status == "validated"  # entries are judged separately
+
+
+def test_bank_claim_with_exact_code_passes_and_no_bank_accounts_is_named(books):
+    assert validate(bank_claim_proposal("1000"), books.context, books.documents).general == []
+    ctx = books.context.model_copy(update={"accounts": [a for a in books.context.accounts if a.control != "bank"]})
+    (finding,) = validate(bank_claim_proposal("1000"), ctx, books.documents).general
+    assert finding.message.endswith("Bank account codes: none")
+
+
 def test_model_cannot_supply_status():
     with pytest.raises(ValidationError):
         Proposal.model_validate({"entries": [invoice(status="approved")]})

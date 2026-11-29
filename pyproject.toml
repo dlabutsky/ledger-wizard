@@ -17,6 +17,7 @@ dependencies = [
 ledger-wizard = "ledger_wizard:main"
 ledger-wizard-import-finbalance = "ledger_wizard.finbalance:main"
 ledger-wizard-retrieval = "ledger_wizard.retrieval.cli:main"
+ledger-wizard-replay = "ledger_wizard.replay:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

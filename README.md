@@ -4,6 +4,8 @@
 
 **Status:** work in progress (v0.4.0). Next: human approval in the UI, PDF ingestion, evaluation checkpoint.
 
+![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
+
 An AI agent that builds an auditable, **provisional** accounting ledger from financial documents.
 
 A Claude-powered agent reads a small bundle of synthetic documents (invoices, payment confirmations,

@@ -1,4 +1,4 @@
-"""Unit tests: domain models, config, evidence helpers, prompts, ingestion, package entry point."""
+"""Unit tests: domain models, config, evidence helpers, prompts, ingestion."""
 
 import datetime as dt
 import os
@@ -8,7 +8,6 @@ import pytest
 from conftest import invoice_entry, make_context, make_documents
 from pydantic import ValidationError
 
-import ledger_wizard
 from ledger_wizard import ingestion
 from ledger_wizard.accounting.evidence import amounts_in, locate_quote, normalize
 from ledger_wizard.agent.prompts import NUDGE, SYSTEM_PROMPT, task_message
@@ -262,11 +261,3 @@ def test_list_scenarios_only_folders_with_context(tmp_path, monkeypatch):
     (tmp_path / "empty").mkdir()
     monkeypatch.setattr(ingestion, "SCENARIOS_DIR", tmp_path)
     assert ingestion.list_scenarios() == ["a", "b"]
-
-
-# --------------------------------------------------------------------- entry point
-
-
-def test_package_entry_point_prints_greeting(capsys):
-    ledger_wizard.main()
-    assert "ledger-wizard" in capsys.readouterr().out

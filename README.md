@@ -1,5 +1,7 @@
 # LedgerWizard
 
+[![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
+
 **Status:** work in progress (v0.4.0). Next: human approval in the UI, PDF ingestion, evaluation checkpoint.
 
 An AI agent that builds an auditable, **provisional** accounting ledger from financial documents.
@@ -129,6 +131,7 @@ The agent is deliberately not tuned further against them.
 ## Testing
 
 Tests are split by pytest marker; nothing calls the Claude API.
+CI (GitHub Actions, `.github/workflows/tests.yml`) runs all offline tests and the unit coverage gate on every push and PR.
 
 | Marker | What it covers | Data |
 |---|---|---|

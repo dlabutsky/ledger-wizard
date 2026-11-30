@@ -8,7 +8,8 @@ A trace is one JSON file per run with what is needed to audit it and re-execute 
 * every raw model response with usage and latency, every tool call with its input and result,
 * timing, token totals, termination status and error.
 
-Traces are written to ``%USERPROFILE%\\.ledgerwizard\\traces`` (override: ``LEDGERWIZARD_TRACE_DIR``),
+Traces are written to ``~/.ledgerwizard/traces`` (Linux/macOS) / ``%USERPROFILE%\\.ledgerwizard\\traces``
+(Windows), i.e. ``Path.home() / ".ledgerwizard" / "traces"`` (override: ``LEDGERWIZARD_TRACE_DIR``),
 outside the repository. Replay (``workflow.replay_trace``) feeds the recorded model responses back
 through the *current* tools, validation and accounting code, makes no API call, and reports input
 compatibility (prompt, tools, task message, documents, accounting context, configuration fields)

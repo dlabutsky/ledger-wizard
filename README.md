@@ -1,5 +1,7 @@
 # LedgerWizard
 
+**Status:** work in progress (v0.4.0). Next: human approval in the UI, PDF ingestion, evaluation checkpoint.
+
 An AI agent that builds an auditable, **provisional** accounting ledger from financial documents.
 
 A Claude-powered agent reads a small bundle of synthetic documents (invoices, payment confirmations,
@@ -71,7 +73,8 @@ These limits are never raised automatically.
 
 ### Traces and replay
 
-Every live run is recorded as one JSON trace in `%USERPROFILE%\.ledgerwizard\traces`. That folder is outside
+Every live run is recorded as one JSON trace in `~/.ledgerwizard/traces` (Linux/macOS) /
+`%USERPROFILE%\.ledgerwizard\traces` (Windows). That folder is outside
 the repository; set `LEDGERWIZARD_TRACE_DIR` to put traces elsewhere, or `RECORD_TRACES=0` to turn recording off.
 Mock runs are not recorded, because they are already scripted. A trace contains:
 - the configuration (`Settings`: model, thinking, effort, limits, prices; no API key or other secret)
@@ -119,7 +122,8 @@ and 8,476 output tokens, about $0.0086. All six traces replay as exact reproduct
 | FinBalance COV_PRO_M1_0075 | 3/3 | PARTIAL | statements correct; an informational remark was raised as an issue |
 | FinBalance COV_PRO_Q1_0080 | 1/5 | PARTIAL | false contradiction: 4 rent rolls withheld; caught, as nothing wrong was posted |
 
-The traces are kept as the evaluation baseline in `%USERPROFILE%\.ledgerwizard\traces`, outside Git.
+The traces are kept as the evaluation baseline in `~/.ledgerwizard/traces` (Linux/macOS) /
+`%USERPROFILE%\.ledgerwizard\traces` (Windows), outside Git.
 The agent is deliberately not tuned further against them.
 
 ## Testing
@@ -137,7 +141,8 @@ Tests are split by pytest marker; nothing calls the Claude API.
 uv run pytest -q                       # everything offline (smoke tests are skipped)
 uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-report=html --cov-fail-under=100
 uv run pytest -m "integration or ui"   # cross-module and UI tests (Qdrant local mode, no server)
-$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v   # needs a running Qdrant + cached model
+$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v   # PowerShell; needs a running Qdrant + cached model
+LEDGERWIZARD_SMOKE=1 uv run pytest -m smoke -v           # bash/zsh equivalent
 ```
 
 ## Semantic search (optional, local)
@@ -158,7 +163,8 @@ uv run ledger-wizard-retrieval index
 uv run ledger-wizard-retrieval search a_normal "price offer for office furniture"
 ```
 
-The first use downloads the 65 MB model to `%USERPROFILE%\.ledgerwizard\models\fastembed`.
+The first use downloads the 65 MB model to `~/.ledgerwizard/models/fastembed` (Linux/macOS) /
+`%USERPROFILE%\.ledgerwizard\models\fastembed` (Windows).
 
 **Semantic search tab.** The Streamlit app has a **🔎 Semantic search** tab for the selected scenario.
 
@@ -248,3 +254,8 @@ Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 - Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
 
 See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.
+
+## License
+
+The code is released under the [MIT License](LICENSE). The imported FinBalance data in `data/scenarios/fb_*`
+remains under CC BY 4.0; see `data/FINBALANCE_NOTICE.md` for provenance and attribution.

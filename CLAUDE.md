@@ -92,4 +92,6 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `workflow.replay_trace`, CLI `ledger-wizard-replay`, or the sidebar in the app. `ReplayReport.compatibility` (inputs)
   is kept apart from `.differences` (execution); only `status == "exact"` counts as a reproduction.
   Next live runs need explicit approval.
+- Repository polish (branch chore/portfolio-polish): removed the uv-init `ledger-wizard` stub, version 0.4.0, MIT
+  license (FinBalance data stays CC BY 4.0), README status line and Linux/macOS paths; no logic changes.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

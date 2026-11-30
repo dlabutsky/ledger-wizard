@@ -1,5 +1,7 @@
 # Vector search: environment and retrieval layer
 
+> This guide is written for Windows. On Linux/macOS the same files live in `~/.ledgerwizard`.
+
 Checkpoints 5.1 (environment) and 5.2 (retrieval layer). Windows 11, Python 3.14, uv, CPU only.
 No Docker, WSL, PyTorch or CUDA.
 

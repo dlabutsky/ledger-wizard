@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # uv installs the Python version pinned in .python-version (3.14).
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Smoke tests (real model + Qdrant server) are skipped without LEDGERWIZARD_SMOKE=1.
+      - name: All offline tests
+        run: uv run pytest -q
+
+      - name: Unit coverage gate
+        run: uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-fail-under=100 -q

@@ -94,4 +94,6 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Next live runs need explicit approval.
 - Repository polish (branch chore/portfolio-polish): removed the uv-init `ledger-wizard` stub, version 0.4.0, MIT
   license (FinBalance data stays CC BY 4.0), README status line and Linux/macOS paths; no logic changes.
+- CI (branch ci/github-actions): `.github/workflows/tests.yml` runs `uv sync --locked`, all offline tests and the
+  100% unit coverage gate on ubuntu-latest for pushes to main and PRs; README tests badge. Smoke tests stay opt-in.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

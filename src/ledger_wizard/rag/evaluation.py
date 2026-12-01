@@ -11,7 +11,10 @@
   client, no API): it is an **exact reproduction** only if the rebuilt request equals the recorded one and the
   outcome, answer and citation verdicts are unchanged. A differing request means the inputs changed (prompt,
   documents, configuration, retrieval or context construction): a **diagnostic replay**, even if the final
-  answer happens to match.
+  answer happens to match. "Exact" means request-and-result reproduction, not reproduction of the whole
+  environment: changes that do not alter the request or the result (documents outside the supplied sources,
+  inference settings, SDK or provider-side model versions) are recorded in the report but not compared.
+  Comprehensive provenance checks are deferred to the Evals and Observability checkpoint.
 * ``revalidate`` re-checks the saved citations against the saved sources and the current documents, without
   retrieval or models (diagnostic only).
 

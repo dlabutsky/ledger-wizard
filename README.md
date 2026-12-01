@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.5.0; standard RAG on branch `feature/rag`, verified offline and with one live Haiku baseline). Next: agentic RAG (see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation). Next: Checkpoint 9, agentic RAG (see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -417,6 +417,12 @@ uv run ledger-wizard-rag-eval revalidate ~/.ledgerwizard/rag_eval/<report>.json
   configuration, retrieval or context construction changed), the replay is only **diagnostic**, even when the final
   answer is the same. `revalidate` re-checks saved citations against the saved sources and current documents, with
   no models.
+- **Limitation:** an exact replay establishes reproduction of the *request and result*, not of the whole
+  experimental environment. It compares the model request (prompt, tool schema, question, supplied sources) and the
+  outcome, answer and citation verdicts. Changes outside that, such as documents that were not in the supplied
+  context, inference settings (model, `max_tokens`, thinking, effort, timeouts), SDK or provider-side model versions,
+  may leave the verdict unchanged. The report records the settings and hashes, but replay does not compare them.
+  Comprehensive provenance verification is deferred to the Evals and Observability checkpoint.
 
 **Live baseline (Checkpoint 8.1, before the review fixes; report kept outside Git).** One run of each question with
 `claude-haiku-5-5` (thinking disabled, effort low), hybrid + rerank, 20 candidates, top-5, budget 3,000.
@@ -446,10 +452,12 @@ What this baseline does and does not show:
 The accounting scope is frozen; the next checkpoints are about retrieval-augmented generation, not new accounting
 features:
 
-1. **RAG (standard):** on `feature/rag`; verified offline and with one live Haiku run of the 15 prepared
+1. **RAG (standard), done in v0.6.0:** verified offline and with one live Haiku run of the 15 prepared
    questions (see the baseline above).
-2. **Agentic RAG:** the model decides when and what to retrieve (retrieval as a tool), with the evaluation set
-   extended to answer quality.
+2. **Agentic RAG (Checkpoint 9, next):** the model decides when and what to retrieve (retrieval as a tool), with
+   the evaluation set extended to answer quality.
+3. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
+   inference settings, model and SDK versions), beyond today's request-and-result comparison.
 
 Deferred, not planned next: human approval in the UI, PDF ingestion, document upload, a scenario CLI.
 

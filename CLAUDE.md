@@ -122,7 +122,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   method, rerank, candidate depth, top-k, RRF k, doc-type filter, six-configuration comparison.
   Review fixes (aae2467): hybrid falls back to dense when a query has no lexical terms
   (`lexical.NoSearchableTermsError`, `RetrievalResult.notes`), method-specific empty-results text, latency wording.
-- Checkpoint 8 (standard RAG; branch feature/rag): reviewed; 8.2 review fixes awaiting final approval, not merged.
+- Checkpoint 8 (standard RAG; branch feature/rag): approved, merged into main, tagged v0.6.0. Complete.
   `rag/pipeline.ask()` = retrieve (default hybrid + rerank, 20 candidates, top-5) → `rag/context.build_context`
   (complete chunks at their own offsets; drop a chunk only if it lies inside one included chunk; partial overlaps
   kept whole and counted twice; rough source-text budget = chars/3, whole chunks skipped) → one strict
@@ -136,5 +136,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   runner with exact/diagnostic replay and revalidation (F4; the 8.1 report replays 15/15 exact), `ModelClient` in
   `agent/llm.py` (F6), citation contract docs (F7/F8), abstention display (F9), RAG timeout/retries (F10),
   latency docs (F11).
-- Roadmap: agentic RAG next (needs approval). The accounting scope is frozen.
-- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.
+  Replay limitation: "exact" = identical request and result, not full environment reproduction (documents outside
+  the supplied sources, inference settings, SDK/model versions are recorded, not compared).
+- Roadmap: Checkpoint 9 — Agentic RAG is next. The accounting scope is frozen.
+- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
+  comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

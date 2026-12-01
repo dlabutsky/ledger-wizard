@@ -125,3 +125,24 @@ def test_all_six_configurations_on_the_server(env, reranker):
     miss = "How much did the customer pay towards the consulting bill, and what is still outstanding?"
     hybrid = retrieve(client, e, a, miss, "hybrid", top_k=3, candidates=10, reranker=reranker, collection=col)
     assert "D004" in [h.hit.doc_id for h in hybrid.hits]  # the known dense miss stays within the top 3
+
+
+# ------------------------------------------------- Checkpoint 8: RAG (real retrieval, mock generation)
+
+
+def test_rag_with_real_retrieval_and_mock_generation(env, reranker, monkeypatch):
+    import anthropic
+
+    from ledger_wizard.rag.pipeline import ask
+
+    def no_api(*a, **k):
+        raise AssertionError("mock generation must not create an API client")
+
+    monkeypatch.setattr(anthropic, "Anthropic", no_api)
+    client, e, col = env
+    a = load_scenario("a_normal")
+    index_scenario(client, e, a, collection=col)
+    r = ask(client, e, a, "What is the total due on invoice NW-118?", reranker=reranker, collection=col)
+    assert r.outcome == "answered" and r.verified and r.generation.mode == "mock"
+    assert r.citations and all(c.verified and c.doc_id in {"D001", "D003"} for c in r.citations)
+    assert r.context.estimated_tokens <= r.context.budget and r.retrieval.reranked

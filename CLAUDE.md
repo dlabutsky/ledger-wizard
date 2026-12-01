@@ -32,6 +32,9 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `require_current_index`. Never combine raw cosine and BM25 scores; fuse ranks (RRF). Index only `Scenario.documents` (payload whitelist);
   never gold answers, FinBalance roles/metadata or mock responses. Never delete Qdrant collections in app code;
   the `learning_demo` collection belongs to the user.
+- `rag/` sits beside `workflow`: it may use `retrieval`, `agent.llm` clients, `config` and `ingestion`, never
+  `accounting`, `workflow` or the ledger. It sends the model only the question and the selected sources (JSON,
+  marked untrusted); live generation only on an explicit user action, never on a Streamlit rerun.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -52,6 +55,9 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `tests/expected/*.json` = gold outcomes, read by tests only. Never load them from app/agent code.
 - `evaluation/retrieval_queries.json` = retrieval relevance judgments, read only by `retrieval/evaluation.py`
   (and tests); never by retrieval, search, app or agent code. Do not tune retrieval on it.
+- `evaluation/rag_questions.json` = RAG question set with acceptable statuses, reference answers and expected
+  sources; read only by tests (no scoring framework yet). Never send it, or anything from it except a question,
+  to the model.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
 
 ## Cost rules (runtime and development)
@@ -107,5 +113,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   model cache, never downloaded without consent). Evaluation: `ledger-wizard-retrieval eval` (in-memory Qdrant by
   default), dataset `evaluation/retrieval_queries.json` (49 queries, 6 with no relevant document). Streamlit tab:
   method, rerank, candidate depth, top-k, RRF k, doc-type filter, six-configuration comparison.
-- Roadmap: RAG, then agentic RAG. The accounting scope is frozen; no new accounting features are planned.
+  Review fixes (aae2467): hybrid falls back to dense when a query has no lexical terms
+  (`lexical.NoSearchableTermsError`, `RetrievalResult.notes`), method-specific empty-results text, latency wording.
+- Checkpoint 8 (standard RAG; branch feature/rag): awaiting review, not merged; live RAG not run yet.
+  `rag/pipeline.ask()` = retrieve (default hybrid + rerank, 20 candidates, top-5) → `rag/context.build_context`
+  (overlap trimming, duplicate drop, estimated-token budget = chars/3, whole sources omitted, never truncated) →
+  one strict `submit_answer` tool call (`rag/generation.py`; mock = deterministic extractive stand-in via
+  ScriptedClient, live = `LiveClient`) → `rag/citations.check_citations` (structural only). Outcomes: answered,
+  insufficient_evidence, conflicting_evidence, retrieval_failed, generation_failed; `decided_by` model / pipeline /
+  error. Streamlit tab "💬 Ask documents (RAG)".
+- Roadmap: live RAG verification (needs approval), then agentic RAG. The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

@@ -32,6 +32,8 @@ from ledger_wizard.retrieval.search import (
     retrieve,
 )
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
+from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
+from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import RunResult, replay_trace, run_scenario
 
@@ -612,6 +614,162 @@ def render_semantic_search(scenario: Scenario) -> None:
                    "the call and is not included; the first query after loading can still be slower (ONNX warm-up).")
 
 
+# ------------------------------------------------------------------ RAG tab
+
+RAG_KEY = "rag_result"
+GENERATION_LABELS: dict[str, Generation] = {
+    "Mock (offline, extractive stand-in; no API call)": "mock",
+    "Live (Claude; one API call, costs apply)": "live",
+}
+OUTCOME_LABEL = {"answered": "ANSWERED", "insufficient_evidence": "INSUFFICIENT EVIDENCE",
+                 "conflicting_evidence": "CONFLICTING EVIDENCE"}
+
+
+def rag_context_rows(result: RagResult) -> list[dict]:
+    """The retrieved chunks and what happened to each in context construction."""
+    sources = {s.chunk_id: s for s in result.context.sources}
+    skipped = {s.chunk_id: s for s in result.context.skipped}
+    rows = []
+    for h in result.retrieval.hits:
+        s, k = sources.get(h.hit.chunk_id), skipped.get(h.hit.chunk_id)
+        rows.append({
+            "Rank": h.rank, "Source": s.label if s else "", "Document": h.hit.doc_id, "Type": h.hit.doc_type or "",
+            "Chars sent": f"{s.char_start}–{s.char_end}" if s else "",
+            "In context": ("yes, overlap removed" if s.trimmed else "yes") if s else f"no ({k.reason})",
+            "Est. tokens": s.estimated_tokens if s else (k.estimated_tokens or None),
+            "Score": round(h.score, 4), "Dense rank": h.dense_rank, "BM25 rank": h.bm25_rank,
+            "Rerank logit": _num(h.rerank_score, 3),
+        })
+    return rows
+
+
+def _render_rag_result(result: RagResult) -> None:
+    st.markdown(f"**Question:** {result.question}")
+    gen = result.generation
+    st.caption(f"Retrieval: {result.mode}{' + rerank' if result.reranked else ''} · generation: "
+               f"{f'{gen.mode} `{gen.model}`' if gen else 'not run'} · decided by: {result.decided_by}")
+    if result.outcome in ("retrieval_failed", "generation_failed"):
+        st.error(f"**{result.outcome.replace('_', ' ').upper()}** — {result.error}")
+    else:
+        label = OUTCOME_LABEL[result.outcome]
+        if result.decided_by == "pipeline":
+            st.warning(f"**{label}** (decided before generation; no model call) — {result.answer.answer}")
+        elif result.citation_problems:
+            st.error(f"**{label}, but the citations failed verification — do not rely on this answer.** "
+                     + " ".join(result.citation_problems))
+            st.markdown(f"> {result.answer.answer}")
+        else:
+            (st.success if result.outcome == "answered" else st.warning)(
+                f"**{label}** · citations structurally verified")
+            st.markdown(f"> {result.answer.answer}")
+    if gen and gen.mode == "mock":
+        st.info("Mock generation: a deterministic extractive stand-in that quotes the best-matching source line. "
+                "It is not a language model; token counts and cost are 0.")
+
+    if result.citations:
+        st.markdown("**Citations**")
+        for c in result.citations:
+            where = f"{c.doc_id} · chars {c.char_start}–{c.char_end}" if c.char_start is not None else (c.doc_id or "?")
+            with st.expander(f"{'✅' if c.verified else '❌'} {where} · “{c.quote[:80]}”"):
+                if c.problem:
+                    st.error(c.problem)
+                source = result.context.source(c.chunk_id)
+                if source:
+                    st.code(source.text, language=None)
+                st.json({"chunk_id": c.chunk_id, "quote": c.quote, "verified": c.verified})
+    if result.answer is not None and result.decided_by == "model":
+        st.caption("Citation verification is structural: the chunk was provided and the quote occurs at the stated "
+                   "offsets of the current document. It does not prove that every claim in the answer follows from "
+                   "the quotes.")
+
+    if result.retrieval is not None:
+        st.markdown("**Retrieved context**")
+        st.dataframe(rag_context_rows(result), hide_index=True)
+        ctx = result.context
+        st.caption(f"Context: {len(ctx.sources)} source(s), about {ctx.estimated_tokens} estimated tokens of a "
+                   f"{ctx.budget}-token budget (estimate = characters / 3; sources that do not fit are left out "
+                   "whole, never truncated).")
+    t = result.timings_ms
+    if gen is None:
+        tokens = "no model call"
+    elif gen.mode == "mock":
+        tokens = "mock generation: no API call, 0 tokens, $0"
+    else:
+        tokens = (f"{gen.input_tokens:,} in / {gen.output_tokens:,} out tokens (from the API response) · "
+                  f"est. cost ${gen.est_cost_usd:.6f}")
+    st.caption(f"Latency: retrieval {t.get('retrieval', 0):.0f} ms · generation {t.get('generation', 0):.0f} ms · "
+               f"total {t.get('total', 0):.0f} ms · {tokens} · request estimate ≈ {result.prompt_estimated_tokens} "
+               "tokens.")
+
+
+def render_rag(scenario: Scenario, settings: Settings) -> None:
+    chunking = ChunkingConfig()
+    st.caption("Question answering over this scenario's indexed documents: retrieve → build a budgeted context → one "
+               "generation call with a structured, cited answer → deterministic citation checks. It never creates, "
+               "changes or approves accounting entries.")
+    try:
+        client = get_qdrant()
+        client.get_collections()
+    except Exception as exc:
+        st.error(f"Qdrant is not reachable at {qdrant_url()} ({type(exc).__name__}). See docs/VECTOR_SEARCH_SETUP.md.")
+        return
+    status = _index_status(client, scenario, chunking)
+    if status is None:
+        return
+    if status.state != "indexed":
+        st.warning(f"`{scenario.name}` is not indexed or the index is out of date. Index it in the 🔎 Semantic search "
+                   "tab first.")
+        return
+
+    question = st.text_input("Question", key=f"rag_question_{scenario.name}")
+    mode = MODE_LABELS[st.radio("Retrieval method", list(MODE_LABELS), index=2, horizontal=True,
+                                key=f"rag_mode_{scenario.name}")]
+    rerank = st.checkbox("Rerank with the cross-encoder", value=True, key=f"rag_rerank_{scenario.name}")
+    c1, c2, c3 = st.columns(3)
+    top_k = int(c1.number_input("Final top-k", min_value=1, max_value=20, value=DEFAULT_TOP_K, step=1,
+                                key=f"rag_top_k_{scenario.name}"))
+    candidates = int(c2.number_input("Candidate depth", min_value=1, max_value=MAX_TOP_K, value=DEFAULT_CANDIDATES,
+                                     step=1, key=f"rag_candidates_{scenario.name}"))
+    budget = int(c3.number_input("Context budget (estimated tokens)", min_value=100, max_value=20000,
+                                 value=DEFAULT_CONTEXT_BUDGET, step=100, key=f"rag_budget_{scenario.name}"))
+    generation = GENERATION_LABELS[st.radio("Answer generation", list(GENERATION_LABELS),
+                                            key=f"rag_generation_{scenario.name}")]
+    live_allowed = generation == "mock" or st.checkbox(
+        f"I allow one live API call to `{settings.model}` (thinking {settings.thinking}, effort {settings.effort}, "
+        f"max_tokens {settings.max_tokens})", value=False, key=f"rag_live_{scenario.name}")
+    models_ready = (mode == "bm25" or is_model_cached()) and (not rerank or is_reranker_cached())
+    if not models_ready:
+        st.info("A required model is not in the local cache. Allow its one-time download in the 🔎 Semantic search tab.")
+    params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
+              "candidates": candidates, "budget": budget, "generation": generation}
+
+    if st.button("Ask", type="primary", disabled=not (live_allowed and models_ready)):
+        if not params["question"]:
+            st.warning("Enter a question.")
+        elif candidates < top_k:
+            st.warning("Candidate depth must be at least the final top-k.")
+        else:
+            try:
+                embedder = BgeEmbedder if mode == "bm25" else get_embedder()
+                reranker = get_reranker() if rerank else None
+            except Exception as exc:
+                st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
+            else:
+                st.session_state[RAG_KEY] = {**params, "result": ask(
+                    client, embedder, scenario, params["question"], mode=mode, reranker=reranker, top_k=top_k,
+                    candidates=candidates, context_budget=budget, generation=generation, settings=settings,
+                    chunking=chunking)}
+
+    stored = st.session_state.get(RAG_KEY)
+    if not stored or stored["scenario"] != scenario.name:
+        return
+    if any(stored[k] != v for k, v in params.items()):
+        st.caption("The question or settings changed since the last answer; press Ask to run again "
+                   "(nothing is sent automatically).")
+        return
+    _render_rag_result(stored["result"])
+
+
 def main() -> None:
     st.set_page_config(page_title="LedgerWizard", page_icon="📒", layout="wide")
     settings = Settings.from_env()
@@ -631,13 +789,16 @@ def main() -> None:
 
     st.header(scenario.title)
     st.caption(scenario.description)
-    tab_in, tab_run, tab_entries, tab_fs, tab_search = st.tabs(
-        ["📄 Inputs", "🤖 Agent run", "🧾 Entries & validation", "📊 Provisional statements", "🔎 Semantic search"]
+    tab_in, tab_run, tab_entries, tab_fs, tab_search, tab_rag = st.tabs(
+        ["📄 Inputs", "🤖 Agent run", "🧾 Entries & validation", "📊 Provisional statements", "🔎 Semantic search",
+         "💬 Ask documents (RAG)"]
     )
     with tab_in:
         render_inputs(scenario)
     with tab_search:
         render_semantic_search(scenario)
+    with tab_rag:
+        render_rag(scenario, settings)
     if result is None:
         for tab in (tab_run, tab_entries, tab_fs):
             tab.info("Press **▶ Run agent** in the sidebar.")

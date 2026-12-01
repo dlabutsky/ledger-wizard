@@ -360,10 +360,11 @@ def main_env(monkeypatch, st, scenario_unit, result):
     replays = []
     monkeypatch.setattr(app, "replay_trace", lambda path: replays.append(path) or result)
     monkeypatch.setattr(app, "list_traces", lambda directory, scenario: [])
-    searched = []
+    searched, asked = [], []
     monkeypatch.setattr(app, "render_semantic_search", lambda sc: searched.append(sc.name))  # tested separately
+    monkeypatch.setattr(app, "render_rag", lambda sc, settings: asked.append(sc.name))  # tested separately
     st.radio.return_value = "unit"
-    return SimpleNamespace(st=st, calls=calls, replays=replays, searched=searched)
+    return SimpleNamespace(st=st, calls=calls, replays=replays, searched=searched, asked=asked)
 
 
 def test_main_before_run_shows_inputs_and_hints(main_env):
@@ -378,12 +379,13 @@ def test_main_before_run_shows_inputs_and_hints(main_env):
 def test_main_hint_on_each_result_tab(monkeypatch, main_env):
     main_env.st.button.return_value = False
     made = []
-    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-5:]
+    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-6:]
     app.main()
     for tab in made[1:4]:  # agent run, entries, statements
         tab.info.assert_called_once_with("Press **▶ Run agent** in the sidebar.")
     made[4].info.assert_not_called()  # semantic search works without an agent run
-    assert main_env.searched == ["unit"]
+    made[5].info.assert_not_called()  # and so does RAG
+    assert main_env.searched == ["unit"] and main_env.asked == ["unit"]
 
 
 def test_main_runs_and_caches_result(main_env, result):

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.5.0). Next: RAG over the indexed documents, then agentic RAG (see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.5.0; standard RAG on branch `feature/rag`, verified offline). Next: live RAG verification, then agentic RAG (see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -38,6 +38,7 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `workflow.py` | Runs the agent, revalidates the final proposal from scratch, and builds the statements. |
 | `finbalance.py` | Minimal adapter from FinBalance benchmark records to scenarios. Keeps runtime inputs and gold answers apart. |
 | `retrieval/` | Retrieval, independent of accounting and the agent: token-aware chunking, BGE-small embeddings (FastEmbed, CPU), a Qdrant collection with idempotent per-scenario indexing (`store.py`), BM25 over the same chunks (`lexical.py`), RRF hybrid search and optional cross-encoder reranking (`search.py`, `rerank.py`), and an evaluation runner (`evaluation.py`). Every mode is scoped to one scenario and refuses stale or incompatible indexes. See `docs/VECTOR_SEARCH_SETUP.md`. |
+| `rag/` | Standalone question answering over one scenario's documents: retrieval through `search.retrieve`, a deduplicated and budgeted context (`context.py`), one structured generation call (`generation.py`), deterministic citation checks (`citations.py`), and the pipeline (`pipeline.py`). Independent of the accounting agent; it never touches the ledger. |
 | `app.py` | Streamlit presentation layer only. |
 
 **Validation**:
@@ -317,14 +318,56 @@ uv run ledger-wizard-import-finbalance path/to/records.jsonl COV_HEA_M1_0060 COV
 
 Provenance and licence: `data/FINBALANCE_NOTICE.md`.
 
+## Question answering over the documents (RAG)
+
+The **💬 Ask documents (RAG)** tab answers a question from the selected scenario's indexed documents:
+
+```
+question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─► context (dedup, budget) ─► one generation call
+         ─► structured answer (status, answer, citations) ─► deterministic citation checks ─► result
+```
+
+- **Context:** each source carries its document ID, chunk ID, document type, original character offsets and text.
+  Overlapping chunks of one document are not sent twice: a lower-ranked chunk keeps only the part not already
+  included, with its offsets adjusted. Sources are added in rank order while an **estimated** size stays within a
+  configurable budget (default 3,000). A source that does not fit is left out whole and listed, never truncated.
+  The estimate is `characters / 3`: Claude's tokenizer is not available offline, and financial text with numbers
+  and IDs needs more tokens than prose (about 4 characters per token). The exact input and output tokens come from
+  the API response.
+- **Untrusted sources:** the instructions are in the system prompt; the question and the sources are in the user
+  message, and the sources are a JSON array labelled as untrusted data, so document text cannot pose as
+  instructions.
+- **Structured answer:** a strict `submit_answer` tool with `status` (`answered`, `insufficient_evidence`,
+  `conflicting_evidence`), `answer` and `citations` (`chunk_id`, verbatim `quote`). It reuses the agent's
+  Anthropic client and settings: the cheapest Haiku, thinking disabled, effort low, `max_tokens` from `.env`. The
+  model may abstain; there is no relevance-score threshold. If nothing is retrieved or no source fits the budget,
+  the pipeline abstains itself and makes no model call.
+- **Citation checks (structural):** the cited chunk was among the sources sent, the quote occurs in it (ignoring
+  whitespace and case), and its offsets in the current document still hold. An `answered` or
+  `conflicting_evidence` response must cite at least one source. Invalid citations are shown as failed, never as
+  verified. A matching quote does **not** prove that every claim in the answer follows from it; no second model
+  judges that yet.
+- **Failures are separated:** `retrieval_failed` (e.g. a stale index) never reaches the model;
+  `generation_failed` covers API errors, truncated responses and malformed answers.
+- **Generation modes:** *Mock* is offline and deterministic: it quotes the source line sharing the most search
+  terms with the question. It is not a language model and exists to exercise the pipeline. *Live* makes exactly one
+  Claude call, only after a button press with an explicit consent checkbox; reruns never call the API. The tab
+  shows retrieval and generation latency, tokens and the estimated cost.
+- The pipeline never creates, changes or approves accounting entries.
+
+`evaluation/rag_questions.json` prepares 15 questions for the later evaluation checkpoint: identifiers and amounts,
+natural-language and multi-document questions, questions with no answer, conflicting evidence and a document prompt
+injection. It holds acceptable statuses, reference answers and expected source documents. These are kept apart from
+runtime code and never reach the model. There is no scoring framework yet.
+
 ## Roadmap
 
 The accounting scope is frozen; the next checkpoints are about retrieval-augmented generation, not new accounting
 features:
 
-1. **RAG:** answer questions about a scenario's documents from retrieved chunks (hybrid + rerank), with citations to
-   document IDs and character offsets, and an explicit "not found" answer.
-2. **Agentic RAG:** the model decides when and what to retrieve (retrieval as a tool), with the same evaluation set
+1. **RAG (standard):** built on `feature/rag` and verified offline (mock generation). Next: live verification with
+   Haiku on the prepared questions, after approval.
+2. **Agentic RAG:** the model decides when and what to retrieve (retrieval as a tool), with the evaluation set
    extended to answer quality.
 
 Deferred, not planned next: human approval in the UI, PDF ingestion, document upload, a scenario CLI.
@@ -350,6 +393,9 @@ Deferred, not planned next: human approval in the UI, PDF ingestion, document up
 - Retrieval: BM25 statistics are rebuilt from the scenario's indexed chunks on every query (fine for a few chunks,
   not for large corpora); the tokenizer is English-only with no stemming beyond plurals; the reranker refuses
   query + passage pairs above 512 tokens instead of truncating; evaluation is document-level on a small set.
+- RAG: live generation has not been run yet; the token budget uses a character-based estimate; citation checks are
+  structural, not semantic; one retrieval pass per question (no query rewriting or iterative retrieval); the
+  question set is prepared but not yet scored.
 - Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
 
 See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.

@@ -566,3 +566,12 @@ def test_cli_live_runs_never_retry(cli_env, monkeypatch):
     monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: Settings(rag_max_retries=3)))
     cli.main(["run", "--live", "--authorize-live-api-calls"])
     assert cli_env.live_clients == [(60.0, 0)]  # RAG_MAX_RETRIES from .env does not apply to evaluation
+
+
+@pytest.mark.parametrize("decided_by, problems, citations, state", [
+    ("pipeline", [], [], "not_applicable"), ("model", ["bad quote"], [{}], "failed"),
+    ("model", [], [{}], "verified"), ("model", [], [], "no_citations")])
+def test_citation_state_is_derived_for_reports_saved_before_the_field_existed(decided_by, problems, citations, state):
+    old = {"decided_by": decided_by, "citation_problems": problems, "citations": citations}
+    assert evaluation.citation_state(old) == state
+    assert evaluation.citation_state(old | {"citation_state": "verified"}) == "verified"

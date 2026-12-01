@@ -176,6 +176,16 @@ def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, sc
                model_client=model_client)
 
 
+def citation_state(res: dict[str, Any]) -> str:
+    """``RagResult.citation_state`` of a saved result; derived the same way for reports written before the field
+    was saved (Checkpoint 8.1)."""
+    if "citation_state" in res:
+        return res["citation_state"]
+    if res["decided_by"] != "model":
+        return "not_applicable"
+    return "failed" if res["citation_problems"] else ("verified" if res["citations"] else "no_citations")
+
+
 def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Structural grading after generation. Answer correctness and citation relevance stay with a human."""
     per_question = {}
@@ -195,7 +205,7 @@ def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) 
             # None = not applicable (no required source): excluded from coverage denominators
             "required_sources_retrieved": needed <= retrieved if needed else None,
             "required_sources_in_context": needed <= in_context if needed else None,
-            "citation_state": res["citation_state"], "outcome": res["outcome"], "termination": res.get("termination"),
+            "citation_state": citation_state(res), "outcome": res["outcome"], "termination": res.get("termination"),
             "unique_documents": len(in_context), "unique_chunks": len({s["chunk_id"] for s in sources}),
             "context_estimated_tokens": sum(s["estimated_tokens"] for s in sources),
             "retrieval_calls": (1 if searches is None

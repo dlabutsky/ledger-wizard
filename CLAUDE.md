@@ -28,7 +28,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Streamlit (`app.py`) is presentation only: no accounting math, no agent orchestration.
 - Agent tools are pure functions over (context, documents, input); keep them framework-free.
 - `retrieval/` depends only on `ingestion`/`domain`, never on accounting, agent or workflow. Search is always
-  scoped by `scenario_id` inside `store.search_documents`. Index only `Scenario.documents` (payload whitelist);
+  scoped by `scenario_id` inside `store.search_documents` / `store.load_chunks`; every retrieval mode goes through
+  `require_current_index`. Never combine raw cosine and BM25 scores; fuse ranks (RRF). Index only `Scenario.documents` (payload whitelist);
   never gold answers, FinBalance roles/metadata or mock responses. Never delete Qdrant collections in app code;
   the `learning_demo` collection belongs to the user.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
@@ -49,6 +50,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `data/scenarios/<name>/` = agent-visible inputs (+ `mock_run.json` for mock mode).
   FinBalance imports: `data/scenarios/fb_*/finbalance_input.json` (runtime fields only); gold in `tests/expected/finbalance/`.
 - `tests/expected/*.json` = gold outcomes, read by tests only. Never load them from app/agent code.
+- `evaluation/retrieval_queries.json` = retrieval relevance judgments, read only by `retrieval/evaluation.py`
+  (and tests); never by retrieval, search, app or agent code. Do not tune retrieval on it.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
 
 ## Cost rules (runtime and development)
@@ -96,4 +99,13 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   license (FinBalance data stays CC BY 4.0), README status line and Linux/macOS paths; no logic changes.
 - CI (branch ci/github-actions): `.github/workflows/tests.yml` runs `uv sync --locked`, all offline tests and the
   100% unit coverage gate on ubuntu-latest for pushes to main and PRs; README tests badge. Smoke tests stay opt-in.
+- Checkpoint 7 (advanced retrieval; branch feature/advanced-retrieval): awaiting review, not merged.
+  BM25 (`retrieval/lexical.py`, rank-bm25 + Lucene IDF, accounting tokenizer) over the chunks Qdrant stores
+  (`store.load_chunks`, same freshness/compatibility checks via `require_current_index`); `retrieval/search.py`
+  `retrieve()` = dense | bm25 | hybrid (RRF, k configurable, dedup by chunk id, component ranks/scores kept) with
+  optional cross-encoder reranking (`retrieval/rerank.py`, Xenova/ms-marco-MiniLM-L-6-v2, ONNX, CPU, cached in the
+  model cache, never downloaded without consent). Evaluation: `ledger-wizard-retrieval eval` (in-memory Qdrant by
+  default), dataset `evaluation/retrieval_queries.json` (49 queries, 6 with no relevant document). Streamlit tab:
+  method, rerank, candidate depth, top-k, RRF k, doc-type filter, six-configuration comparison.
+- Roadmap: RAG, then agentic RAG. The accounting scope is frozen; no new accounting features are planned.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

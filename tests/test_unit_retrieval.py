@@ -4,6 +4,7 @@ No model download, no server, no network: FastEmbed's model class and the Qdrant
 replaced at their boundaries; the BGE wrapper is exercised with a tiny real `tokenizers` model.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -389,6 +390,70 @@ def test_search_documents_requires_scenario():
     client.query_points.assert_not_called()
 
 
+def test_search_hit_chunk_id_is_the_point_id():
+    h = store.SearchHit(0.5, "s1", "D1", "memo", 2, 0, 5, "alpha", 3)
+    assert h.chunk_id == store.chunk_id("s1", "D1", 2)
+
+
+def chunk_client(payloads, page_size=None):
+    """Qdrant double whose scenario scroll returns full chunk payloads (used for freshness and loading)."""
+    client = mock_client()
+    points = [SimpleNamespace(payload=p) for p in payloads]
+
+    def scroll(collection, **kw):
+        if kw["scroll_filter"].must_not:
+            return [], None
+        start = kw.get("offset") or 0
+        end = len(points) if page_size is None else start + page_size
+        return points[start:end], (end if end < len(points) else None)
+
+    client.scroll.side_effect = scroll
+    return client
+
+
+GAMMA = "gamma"
+
+
+def gamma_payload(**kw):
+    return hit_payload(doc_id="D2", text="gamma", doc_sha256=store.doc_sha256(GAMMA)) | kw
+
+
+def test_load_chunks_returns_checked_chunks_in_document_order_across_pages():
+    client = chunk_client([gamma_payload(), hit_payload(chunk_index=1, text="beta"), hit_payload()], page_size=2)
+    chunks = store.load_chunks(client, FakeEmbedder(), scenario(doc("D1", ALPHA), doc("D2", GAMMA)))
+    assert [(c.doc_id, c.chunk_index, c.text, c.score) for c in chunks] == [
+        ("D1", 0, "alpha", 0.0), ("D1", 1, "beta", 0.0), ("D2", 0, "gamma", 0.0)]
+    flt = client.scroll.call_args.kwargs["scroll_filter"]
+    assert [c.match.value for c in flt.must] == ["s1"]  # always scoped to the scenario
+
+
+@pytest.mark.parametrize("payloads, error, message", [
+    ([hit_payload(doc_sha256="old")], store.StaleIndexError, "out of date"),
+    ([], LookupError, "is not indexed"),
+])
+def test_load_chunks_enforces_the_same_index_checks_as_dense_search(payloads, error, message):
+    with pytest.raises(error, match=message):
+        store.load_chunks(chunk_client(payloads), FakeEmbedder(), scenario(doc("D1", ALPHA)))
+
+
+def test_load_chunks_rejects_a_foreign_point():
+    client = mock_client(indexed=FRESH)
+    calls = []
+
+    def scroll(collection, **kw):
+        if kw["scroll_filter"].must_not:
+            return [], None
+        calls.append(kw["with_payload"])
+        if kw["with_payload"] is True:  # the chunk loader's scroll
+            return [SimpleNamespace(payload=hit_payload(scenario_id="other"))], None
+        return [SimpleNamespace(payload={"doc_id": "D1", "doc_sha256": store.doc_sha256(ALPHA)})], None
+
+    client.scroll.side_effect = scroll
+    with pytest.raises(RuntimeError, match="scenario isolation violated"):
+        store.load_chunks(client, FakeEmbedder(), scenario(doc("D1", ALPHA)))
+    assert calls == [["doc_id", "doc_sha256"], True]
+
+
 # ----------------------------------------------------------------------------- CLI
 
 
@@ -402,47 +467,114 @@ def test_connect_uses_env_url(monkeypatch):
     assert seen["url"] == "http://127.0.0.1:7000"
 
 
-def test_load_embedder_builds_bge(monkeypatch):
+def test_connect_memory_is_in_process(monkeypatch):
+    monkeypatch.setattr(cli, "QdrantClient", lambda location: f"client:{location}")
+    assert cli.connect_memory() == "client::memory:"
+
+
+def test_load_models(monkeypatch):
     monkeypatch.setattr(cli, "BgeEmbedder", lambda: "bge")
-    assert cli.load_embedder() == "bge"
+    monkeypatch.setattr(cli, "CrossEncoderReranker", lambda: "cross-encoder")
+    assert cli.load_embedder() == "bge" and cli.load_reranker() == "cross-encoder"
+
+
+def ranked(**kw):
+    from ledger_wizard.retrieval.search import RankedHit
+    base = dict(hit=store.SearchHit(0.87654, "a", "D2", "memo", 1, 10, 30, "line one\n  line two", 7), rank=1,
+                score=0.87654)
+    return RankedHit(**(base | kw))
 
 
 @pytest.fixture
 def cli_env(monkeypatch):
-    calls = SimpleNamespace(indexed=[], searched=[])
-    monkeypatch.setattr(cli, "connect", lambda: "client")
+    from ledger_wizard.retrieval.search import RetrievalResult
+    calls = SimpleNamespace(indexed=[], retrieved=[], evaluated=[], result=None)
+    monkeypatch.setattr(cli, "connect", lambda: "server")
+    monkeypatch.setattr(cli, "connect_memory", lambda: "memory")
     monkeypatch.setattr(cli, "load_embedder", lambda: FakeEmbedder())
+    monkeypatch.setattr(cli, "load_reranker", lambda: "RERANKER")
     monkeypatch.setattr(cli, "list_scenarios", lambda: ["a", "b"])
     monkeypatch.setattr(cli, "load_scenario", lambda name: SimpleNamespace(name=name))
 
-    def fake_index(client, e, sc):
-        calls.indexed.append(sc.name)
+    def fake_index(client, e, sc, **kw):
+        calls.indexed.append((client, sc.name, kw))
         return store.IndexReport(sc.name, 2, 3, ["D9"] if sc.name == "b" else [], 0, 3, 0.5)
 
-    def fake_search(client, e, sc, query, top_k, doc_type):
-        calls.searched.append((sc.name, query, top_k, doc_type))
-        return [store.SearchHit(0.87654, sc.name, "D2", "memo", 1, 10, 30, "line one\n  line two", 7)]
+    def fake_retrieve(client, e, sc, query, mode, top_k, candidates, doc_type, reranker, rrf_k):
+        calls.retrieved.append((client, sc.name, query, mode, top_k, candidates, doc_type, reranker, rrf_k))
+        return calls.result or RetrievalResult(mode, False, [ranked(dense_rank=1, dense_score=0.87654)], 4,
+                                               {"dense": 3.0, "retrieval": 3.2, "total": 3.2})
 
     monkeypatch.setattr(cli, "index_scenario", fake_index)
-    monkeypatch.setattr(cli, "search_documents", fake_search)
+    monkeypatch.setattr(cli, "retrieve", fake_retrieve)
     return calls
 
 
 def test_cli_index_all_and_selected(cli_env, capsys):
     assert cli.main(["index"]) == 0
     out = capsys.readouterr().out
-    assert cli_env.indexed == ["a", "b"]
+    assert [(c, n) for c, n, _ in cli_env.indexed] == [("server", "a"), ("server", "b")]
     assert "fake-bge (16 dims), collection ledgerwizard_documents" in out
     assert "a: 2 docs, 3 chunks, points 0 -> 3, 0.50s\n" in out and "skipped empty: ['D9']" in out
     cli.main(["index", "b"])
-    assert cli_env.indexed[-1] == "b"
+    assert cli_env.indexed[-1][1] == "b"
 
 
-def test_cli_search(cli_env, capsys):
+def test_cli_search_defaults_to_dense(cli_env, capsys):
     assert cli.main(["search", "a", "bank payment", "--top-k", "2", "--doc-type", "memo"]) == 0
-    assert cli_env.searched == [("a", "bank payment", 2, "memo")]
+    assert cli_env.retrieved == [("server", "a", "bank payment", "dense", 2, 20, "memo", None, 60)]
     out = capsys.readouterr().out
-    assert "1 hit(s) in" in out and "1. 0.8765 D2 [memo] chunk 1 chars 10-30: line one line two" in out
+    assert "dense: 1 hit(s) from 4 candidate(s) | retrieval 3 ms, rerank 0 ms, total 3 ms" in out
+    assert "1. D2 [memo] chunk 1 chars 10-30 | dense #1 0.8765 | line one line two" in out
+
+
+def test_cli_search_hybrid_with_rerank_prints_every_component(cli_env, capsys):
+    from ledger_wizard.retrieval.search import RetrievalResult
+    cli_env.result = RetrievalResult("hybrid", True, [ranked(score=1.5, dense_rank=2, dense_score=0.61, bm25_rank=1,
+                                                             bm25_score=2.345, rrf_score=0.0325, rerank_score=1.5)],
+                                     6, {"dense": 3.0, "bm25": 1.0, "retrieval": 4.4, "rerank": 50.2, "total": 54.6})
+    assert cli.main(["search", "a", "q", "--mode", "hybrid", "--rerank", "--candidates", "6", "--rrf-k", "10"]) == 0
+    assert cli_env.retrieved[0][3:] == ("hybrid", 5, 6, None, "RERANKER", 10)
+    out = capsys.readouterr().out
+    assert "hybrid + rerank: 1 hit(s) from 6 candidate(s) | retrieval 4 ms, rerank 50 ms, total 55 ms" in out
+    assert "| dense #2 0.6100 | bm25 #1 2.345 | rrf 0.0325 | rerank 1.500 |" in out
+
+
+def test_cli_eval_in_memory_by_default_and_writes_json(cli_env, capsys, monkeypatch, tmp_path):
+    from ledger_wizard.retrieval.evaluation import ConfigReport, EvalQuery
+    queries = [EvalQuery("q1", "b", "name", "x", ("D1",)), EvalQuery("q2", "a", "name", "y", ())]
+    monkeypatch.setattr(cli, "load_queries", lambda path: cli_env.evaluated.append(path) or queries)
+
+    def fake_evaluate(client, e, reranker, qs, scenarios, top_k, candidates, rrf_k, repeats):
+        cli_env.evaluated.append((client, reranker, sorted(scenarios), top_k, candidates, rrf_k, repeats))
+        return [ConfigReport("dense")]
+
+    monkeypatch.setattr(cli, "evaluate", fake_evaluate)
+    monkeypatch.setattr(cli, "format_report", lambda reports, top_k, candidates: f"REPORT {reports[0].name}")
+    out_file = tmp_path / "eval.json"
+    assert cli.main(["eval", "--json", str(out_file), "--repeats", "1"]) == 0
+    assert cli_env.evaluated == [cli.DATASET, ("memory", "RERANKER", ["a", "b"], 5, 20, 60, 1)]
+    assert [(c, n, kw) for c, n, kw in cli_env.indexed] == [("memory", "a", {"payload_index": False}),
+                                                            ("memory", "b", {"payload_index": False})]
+    out = capsys.readouterr().out
+    assert "Qdrant: in-memory | 2 queries over 2 scenarios" in out and "Cold start: embedding model load" in out
+    assert "REPORT dense" in out and f"Wrote {out_file}" in out
+    payload = json.loads(out_file.read_text(encoding="utf-8"))
+    assert payload["settings"] == {"top_k": 5, "candidates": 20, "rrf_k": 60, "repeats": 1, "qdrant": "memory"}
+    assert payload["configs"][0]["name"] == "dense" and set(payload["cold_start_s"]) == {
+        "embedding_model", "reranker", "indexing"}
+
+
+def test_cli_eval_on_the_server_without_json(cli_env, capsys, monkeypatch):
+    from ledger_wizard.retrieval.evaluation import ConfigReport, EvalQuery
+    monkeypatch.setattr(cli, "load_queries", lambda path: [EvalQuery("q1", "a", "name", "x", ("D1",))])
+    monkeypatch.setattr(cli, "evaluate", lambda *a: [ConfigReport("dense")])
+    monkeypatch.setattr(cli, "format_report", lambda *a: "REPORT")
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:7000")
+    assert cli.main(["eval", "--server"]) == 0
+    assert cli_env.indexed == [("server", "a", {"payload_index": True})]
+    out = capsys.readouterr().out
+    assert "Qdrant: server http://127.0.0.1:7000" in out and "Wrote" not in out
 
 
 def test_cli_requires_command():

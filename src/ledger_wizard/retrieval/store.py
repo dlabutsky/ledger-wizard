@@ -59,6 +59,11 @@ class SearchHit:
     text: str
     token_count: int
 
+    @property
+    def chunk_id(self) -> str:
+        """The chunk's identity (= its Qdrant point id); shared by dense and BM25 results."""
+        return chunk_id(self.scenario_id, self.doc_id, self.chunk_index)
+
 
 @dataclass(frozen=True)
 class IndexStatus:
@@ -232,6 +237,37 @@ def index_scenario(
     )
 
 
+def require_current_index(
+    client: QdrantClient, embedder: Embedder, scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+) -> dict[str, str]:
+    """Raise unless the scenario's index is compatible and fresh; returns the current doc_id -> hash map.
+
+    Shared by every retrieval mode (dense search and the BM25 chunk loader).
+    """
+    status = index_status(client, embedder, scenario, chunking, collection)
+    if status.state == "incompatible":
+        raise IncompatibleIndexError(status.detail)
+    if status.state in ("no_collection", "not_indexed"):
+        raise LookupError(f"scenario {scenario.name!r} is not indexed ({status.detail or 'no chunks'}); index it first")
+    if status.state == "stale":
+        raise StaleIndexError(f"index for {scenario.name!r} is out of date ({status.detail}); reindex it")
+    return _current_hashes(scenario)
+
+
+def _hit(payload: dict, score: float, scenario_id: str, current: dict[str, str]) -> SearchHit:
+    """A checked result: from this scenario and from the current version of its document."""
+    if payload.get("scenario_id") != scenario_id:
+        raise RuntimeError(f"scenario isolation violated: got a point from {payload.get('scenario_id')!r}")
+    if payload.get("doc_sha256") != current.get(payload.get("doc_id")):
+        raise StaleIndexError(f"{payload.get('doc_id')} changed since indexing; reindex {scenario_id!r}")
+    return SearchHit(
+        score=score, scenario_id=scenario_id, doc_id=payload["doc_id"], doc_type=payload.get("doc_type"),
+        chunk_index=payload["chunk_index"], char_start=payload["char_start"], char_end=payload["char_end"],
+        text=payload["text"], token_count=payload["token_count"],
+    )
+
+
 def search_documents(
     client: QdrantClient, embedder: Embedder, scenario: Scenario, query: str,
     top_k: int = 5, doc_type: str | None = None,
@@ -244,30 +280,27 @@ def search_documents(
     * freshness (index built from the scenario's current documents; each hit's hash re-checked),
     so returned text and offsets always refer to the current document version.
     """
-    scenario_id = scenario.name
-    scope = scenario_filter(scenario_id, doc_type)
+    scope = scenario_filter(scenario.name, doc_type)
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}")
-    status = index_status(client, embedder, scenario, chunking, collection)
-    if status.state == "incompatible":
-        raise IncompatibleIndexError(status.detail)
-    if status.state in ("no_collection", "not_indexed"):
-        raise LookupError(f"scenario {scenario_id!r} is not indexed ({status.detail or 'no chunks'}); index it first")
-    if status.state == "stale":
-        raise StaleIndexError(f"index for {scenario_id!r} is out of date ({status.detail}); reindex it")
-    current = _current_hashes(scenario)
+    current = require_current_index(client, embedder, scenario, chunking, collection)
     vector = embedder.embed_query(query)
     result = client.query_points(collection, query=vector, query_filter=scope, limit=top_k, with_payload=True)
-    hits = []
-    for p in result.points:
-        payload = p.payload or {}
-        if payload.get("scenario_id") != scenario_id:
-            raise RuntimeError(f"scenario isolation violated: got a point from {payload.get('scenario_id')!r}")
-        if payload.get("doc_sha256") != current.get(payload.get("doc_id")):
-            raise StaleIndexError(f"{payload.get('doc_id')} changed since indexing; reindex {scenario_id!r}")
-        hits.append(SearchHit(
-            score=p.score, scenario_id=scenario_id, doc_id=payload["doc_id"], doc_type=payload.get("doc_type"),
-            chunk_index=payload["chunk_index"], char_start=payload["char_start"], char_end=payload["char_end"],
-            text=payload["text"], token_count=payload["token_count"],
-        ))
-    return hits
+    return [_hit(p.payload or {}, p.score, scenario.name, current) for p in result.points]
+
+
+def load_chunks(
+    client: QdrantClient, embedder: Embedder, scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+) -> list[SearchHit]:
+    """All indexed chunks of one scenario (``score`` 0.0), with the same scope, compatibility and
+    freshness checks as ``search_documents``. BM25 ranks these, so lexical and dense results share
+    chunk identities, text and offsets. ``embedder`` only needs ``model_name`` and ``dim``."""
+    current = require_current_index(client, embedder, scenario, chunking, collection)
+    chunks, offset = [], None
+    while True:
+        points, offset = client.scroll(collection, scroll_filter=scenario_filter(scenario.name), limit=256,
+                                       offset=offset, with_payload=True, with_vectors=False)
+        chunks += [_hit(p.payload or {}, 0.0, scenario.name, current) for p in points]
+        if offset is None:
+            return sorted(chunks, key=lambda c: (c.doc_id, c.chunk_index))

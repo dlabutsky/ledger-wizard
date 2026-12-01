@@ -2,8 +2,8 @@
 
 > This guide is written for Windows. On Linux/macOS the same files live in `~/.ledgerwizard`.
 
-Checkpoints 5.1 (environment) and 5.2 (retrieval layer). Windows 11, Python 3.14, uv, CPU only.
-No Docker, WSL, PyTorch or CUDA.
+Checkpoints 5.1 (environment), 5.2 (retrieval layer) and 7 (BM25, hybrid search, reranking). Windows 11,
+Python 3.14, uv, CPU only. No Docker, WSL, PyTorch or CUDA.
 
 ## Installed versions (verified 2026-11-29)
 
@@ -13,6 +13,8 @@ No Docker, WSL, PyTorch or CUDA.
 | onnxruntime | 1.32.0 | PyPI `cp314-win_amd64` wheel; uses `CPUExecutionProvider` |
 | qdrant-client | 1.20.0 | PyPI |
 | tokenizers | 0.23.3 | PyPI (FastEmbed dependency) |
+| rank-bm25 (Checkpoint 7) | 0.2.2 | PyPI (pure Python wheel, Apache-2.0, depends only on numpy) |
+| Reranking model (Checkpoint 7) | `cross-encoder/ms-marco-MiniLM-L6-v2`, Apache-2.0, English | FastEmbed's source `Xenova/ms-marco-MiniLM-L-6-v2`, file `onnx/model.onnx` (91 MB, fp32 ONNX); max 512 tokens per query + passage |
 | Embedding model | `BAAI/bge-small-en-v1.5`, 384 dims, MIT | FastEmbed's official source for this model: Hugging Face `Qdrant/bge-small-en-v1.5-onnx-Q`, snapshot `aa8f8b06…`, file `model_optimized.onnx` (quantized, about 65 MB) |
 | Qdrant server | 1.20.2 (build `23065a0b`) | GitHub release `qdrant-x86_64-pc-windows-msvc.zip`, sha256 `7a5290b9…2718b32` (matches GitHub's published digest) |
 | Qdrant Web UI | v0.2.21 | GitHub `qdrant-web-ui` release `dist-qdrant.zip`, sha256 `04394a5e…88a63` (matches GitHub's published digest) |
@@ -113,7 +115,27 @@ Expected startup warnings that are harmless:
 - Each result carries its real cosine score, the chunk text, the document ID, the source character offsets and the token count.
 - The CLI and the Streamlit tab both go through this function, so they cannot skip the checks.
 
-This is standalone semantic retrieval, not RAG: nothing generates an answer from the retrieved chunks.
+This is standalone retrieval, not RAG: nothing generates an answer from the retrieved chunks.
+
+**BM25, hybrid search and reranking (Checkpoint 7):**
+- `store.load_chunks` returns every indexed chunk of one scenario. It runs the same scope, compatibility and
+  freshness checks as `search_documents` (both call `require_current_index`) and re-checks each chunk's hash.
+- `lexical.bm25_search` ranks those chunks with `rank-bm25` (Okapi scoring, Lucene IDF, k1 = 1.2, b = 0.75)
+  and the accounting tokenizer described in the README. The document-type filter is applied after scoring, so it
+  never changes a score. Chunks sharing no term with the query are not returned.
+- `search.retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k)` is the
+  single entry point for `dense`, `bm25` and `hybrid`. Hybrid fuses the two rankings with Reciprocal Rank Fusion
+  and deduplicates by chunk id (`SearchHit.chunk_id` = the Qdrant point id). An optional reranker rescores the
+  candidate set before the final top-k is cut. Each `RankedHit` keeps its dense rank and cosine, BM25 rank and
+  score, RRF score and rerank logit; `RetrievalResult.timings_ms` has `dense`, `bm25`, `retrieval`, `rerank`
+  and `total`.
+- BM25 mode embeds nothing: it only needs the embedding model's name and dimension for the index checks, so it
+  works before the model is downloaded.
+- `rerank.CrossEncoderReranker` wraps FastEmbed's `TextCrossEncoder` for `Xenova/ms-marco-MiniLM-L-6-v2`
+  (ONNX export of `cross-encoder/ms-marco-MiniLM-L6-v2`; Apache-2.0; English; 512-token pairs; ~91 MB; verified
+  on Hugging Face 2026-12-01). Like the embedder, it measures each query + passage pair with an untruncated copy
+  of the tokenizer and refuses pairs above 512 tokens instead of silently truncating. It is cached in the same
+  folder as the embedding model (`models--Xenova--ms-marco-MiniLM-L-6-v2`, 88 MB on disk).
 
 Configuration: `QDRANT_URL` (default `http://127.0.0.1:6333`) and `LEDGERWIZARD_MODEL_CACHE`.
 
@@ -123,6 +145,16 @@ uv run ledger-wizard-retrieval index
 ```powershell
 uv run ledger-wizard-retrieval search fb_cov_pro_q1_0080 "reminder about record keeping before archiving"
 ```
+```powershell
+uv run ledger-wizard-retrieval search a_normal "SI-0042 partial payment" --mode hybrid --rerank
+```
+```powershell
+uv run ledger-wizard-retrieval eval
+```
+
+`eval` indexes the scenarios into an in-memory Qdrant by default, so it is reproducible and never touches the
+server's collections; `--server` uses the running server and `--json PATH` saves the raw results. The results
+are in the README.
 
 ## Verification results (5.2, real model and real server)
 
@@ -153,11 +185,15 @@ Results: 7 of 8 queries ranked the expected document first, and 8 of 8 within th
 - a 600-word query that is measured above 512 tokens and rejected
 - multi-chunk splitting with the real tokenizer at 64/16
 - index, search, isolation and idempotency checks, plus re-indexing a changed document, all in a temporary collection that is removed afterwards
+- (Checkpoint 7) the real cross-encoder ranking a relevant passage above an irrelevant one, and all six retrieval
+  configurations on the server. With the identifier query `NW-118`, BM25 and hybrid rank both documents that
+  quote it first; plain dense retrieval ranks the unrelated quote D005 second. The reranker test is skipped if
+  the reranker is not cached.
 
 ## Tests
 
 | Kind | Command | Uses |
 |---|---|---|
 | Unit | `uv run pytest -m unit --cov=...` | fake deterministic embeddings, mocked Qdrant client, a tiny in-memory `tokenizers` model |
-| Integration | `uv run pytest -m integration` | Qdrant local mode (`:memory:`) with the real scenario files |
-| Smoke (opt-in) | `$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v` | real model and real server; skipped otherwise |
+| Integration | `uv run pytest -m integration` | Qdrant local mode (`:memory:`) with the real scenario files; all retrieval modes, filters, isolation, stale and incompatible indexes, the evaluation dataset |
+| Smoke (opt-in) | `$env:LEDGERWIZARD_SMOKE="1"; uv run pytest -m smoke -v` | real models (embedding and reranker) and real server; skipped otherwise |

@@ -1,16 +1,22 @@
 """Context construction: retrieved chunks -> deduplicated, budgeted, clearly delimited sources.
 
-* Every source keeps its document ID, chunk identity, document type and original character offsets.
-* Overlapping chunks of the same document (the chunker overlaps neighbours by 32 tokens) are not sent
-  twice: a lower-ranked chunk keeps only the part not already included, with its offsets adjusted to
-  that part. A chunk fully covered by higher-ranked ones is dropped as a duplicate.
-* Budget: sources are added in rank order while the *estimated* context size stays within the budget.
-  A source that does not fit is left out entirely and listed as omitted, never truncated, so no
-  partial financial line reaches the model.
-* Token estimate: ``ceil(characters / 3)``. Claude's tokenizer is not available offline; English
-  prose averages about 4 characters per token, while numbers, IDs and punctuation in financial text
-  need more tokens, so 3 is deliberately conservative. It is an estimate, not a token count. The exact
-  input and output token counts come from the API response after the call.
+* Every source is a complete retrieved chunk with its own chunk identity, document ID, document type and
+  original character offsets. Chunk text is never shortened.
+* Chunks are token windows (256 tokens, 32 shared with the neighbour), so a chunk can start or end in the
+  middle of a line. Text that spans a chunk boundary is complete only in the chunk that contains all of it;
+  keeping whole chunks keeps every quote that a retrieved chunk supports verifiable.
+* Duplicates: a chunk whose span lies entirely inside one already-included chunk of the same document adds
+  nothing and is dropped. A chunk that only *partially* overlaps others is kept whole, so the shared text is
+  sent twice and counts twice against the budget (``overlaps`` names the sources it shares text with). A chunk
+  covered only by the *union* of several others is kept too: a quote across their boundary may exist only in it.
+* Budget: sources are added in rank order while the estimated size of their text stays within the budget. A
+  chunk that does not fit is skipped entirely and listed as omitted; later, smaller chunks may still fit.
+* Estimate: ``ceil(characters / 3)`` of the source text. This is a rough planning figure, not a token count
+  and not a hard model limit; Claude's tokenizer is not available offline. The estimated size of the whole
+  request (system prompt, tool schema, question and sources) is computed the same way, and the exact input
+  and output tokens come from the API response afterwards. In the Checkpoint 8.1 live run the actual input
+  tokens were 1.44–1.56 times the estimated request size; that ratio includes the tool schema's rendering and
+  provider overhead, so it is not a measure of the source-text estimate alone.
 """
 
 from __future__ import annotations
@@ -22,12 +28,12 @@ from dataclasses import dataclass, field
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.retrieval.search import RankedHit
 
-DEFAULT_CONTEXT_BUDGET = 3000  # estimated tokens for all sources together
+DEFAULT_CONTEXT_BUDGET = 3000  # estimated tokens of source text (not a hard model-token limit)
 CHARS_PER_TOKEN_ESTIMATE = 3
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative token *estimate* (not a count): ceil(len(text) / 3)."""
+    """Rough token *estimate* (not a count): ceil(len(text) / 3)."""
     return math.ceil(len(text) / CHARS_PER_TOKEN_ESTIMATE)
 
 
@@ -37,11 +43,11 @@ class ContextSource:
     chunk_id: str
     doc_id: str
     doc_type: str | None
-    char_start: int  # offsets of ``text`` in the original document
+    char_start: int  # offsets of ``text`` (the complete chunk) in the original document
     char_end: int
     text: str
     rank: int  # retrieval rank of the chunk
-    trimmed: bool = False  # True if an overlap with a higher-ranked chunk was removed
+    overlaps: tuple[str, ...] = ()  # labels of earlier sources that share some of this text
     estimated_tokens: int = 0
 
 
@@ -50,7 +56,7 @@ class SkippedChunk:
     chunk_id: str
     doc_id: str
     rank: int
-    reason: str  # "duplicate" (covered by higher-ranked chunks) or "budget"
+    reason: str  # "duplicate" (inside an already-included chunk) or "budget"
     estimated_tokens: int = 0
 
 
@@ -65,51 +71,30 @@ class ContextPack:
         return next((s for s in self.sources if s.chunk_id == chunk_id), None)
 
 
-def _uncovered(start: int, end: int, covered: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Parts of [start, end) not inside any covered interval."""
-    parts = [(start, end)]
-    for c_start, c_end in covered:
-        nxt = []
-        for p_start, p_end in parts:
-            if c_end <= p_start or c_start >= p_end:
-                nxt.append((p_start, p_end))
-                continue
-            if p_start < c_start:
-                nxt.append((p_start, c_start))
-            if c_end < p_end:
-                nxt.append((c_end, p_end))
-        parts = nxt
-    return parts
-
-
 def build_context(hits: list[RankedHit], scenario: Scenario, budget: int = DEFAULT_CONTEXT_BUDGET) -> ContextPack:
     """Turn ranked retrieval hits into the sources the model will see (see module docstring)."""
     if budget < 1:
         raise ValueError("the context budget must be at least 1 estimated token")
     docs = {d.doc_id: d for d in scenario.documents}
     pack = ContextPack(budget=budget)
-    covered: dict[str, list[tuple[int, int]]] = {}
     for h in sorted(hits, key=lambda x: x.rank):
         c = h.hit
-        parts = _uncovered(c.char_start, c.char_end, covered.get(c.doc_id, []))
-        if not parts:
+        same_doc = [s for s in pack.sources if s.doc_id == c.doc_id]
+        if any(s.char_start <= c.char_start and c.char_end <= s.char_end for s in same_doc):
             pack.skipped.append(SkippedChunk(c.chunk_id, c.doc_id, h.rank, "duplicate"))
             continue
-        # The chunker's windows overlap only at their ends, so one part remains; anything else keeps the full
-        # chunk (duplicated text is preferable to a gap in the evidence).
-        start, end = parts[0] if len(parts) == 1 else (c.char_start, c.char_end)
-        text = docs[c.doc_id].text[start:end]
+        text = docs[c.doc_id].text[c.char_start:c.char_end]  # the current document, at the chunk's own offsets
         tokens = estimate_tokens(text)
         if pack.estimated_tokens + tokens > budget:
             pack.skipped.append(SkippedChunk(c.chunk_id, c.doc_id, h.rank, "budget", tokens))
             continue
+        overlaps = tuple(s.label for s in same_doc if s.char_start < c.char_end and c.char_start < s.char_end)
         pack.sources.append(ContextSource(
             label=f"S{len(pack.sources) + 1}", chunk_id=c.chunk_id, doc_id=c.doc_id, doc_type=c.doc_type,
-            char_start=start, char_end=end, text=text, rank=h.rank, trimmed=(start, end) != (c.char_start, c.char_end),
+            char_start=c.char_start, char_end=c.char_end, text=text, rank=h.rank, overlaps=overlaps,
             estimated_tokens=tokens,
         ))
         pack.estimated_tokens += tokens
-        covered.setdefault(c.doc_id, []).append((c.char_start, c.char_end))
     return pack
 
 

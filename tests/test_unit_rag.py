@@ -31,6 +31,7 @@ pytestmark = pytest.mark.unit
 
 INVOICE = "NORTHWIND IT SERVICES\nInvoice No: NW-118\nTotal due: EUR 800.00\nPayment terms: 30 days net.\n"
 STATEMENT = "BANK STATEMENT\n2026-03-20 TRX-55012 Transfer to Northwind NW-118 -800.00\nClosing balance: 10,400.00\n"
+PROMPT_SHA256_PREFIX = "e6ad59f5eb0906ce"  # SYSTEM_PROMPT used in the Checkpoint 8.1 live evaluation
 LONG = "".join(f"row {i:02d}: EUR {i:02d},000.00 balance\n" for i in range(10))  # 10 x 30 = 300 chars
 
 
@@ -52,40 +53,60 @@ def ranked(doc_id, start, end, rank, chunk=0, score=1.0):
 
 
 @pytest.mark.parametrize("text, expected", [("", 0), ("a", 1), ("abc", 1), ("abcd", 2), ("x" * 300, 100)])
-def test_estimate_tokens_is_a_conservative_character_estimate(text, expected):
+def test_estimate_tokens_is_a_rough_character_estimate(text, expected):
     assert estimate_tokens(text) == expected
 
 
 def test_sources_keep_identity_type_offsets_and_text_in_rank_order():
     pack = build_context([ranked("D003", 0, len(STATEMENT), 2), ranked("D001", 0, len(INVOICE), 1)], SCENARIO)
-    assert [(s.label, s.doc_id, s.rank, s.char_start, s.char_end, s.trimmed) for s in pack.sources] == [
-        ("S1", "D001", 1, 0, len(INVOICE), False), ("S2", "D003", 2, 0, len(STATEMENT), False)]
+    assert [(s.label, s.doc_id, s.rank, s.char_start, s.char_end, s.overlaps) for s in pack.sources] == [
+        ("S1", "D001", 1, 0, len(INVOICE), ()), ("S2", "D003", 2, 0, len(STATEMENT), ())]
     first = pack.sources[0]
     assert first.chunk_id == SearchHit(0, "s1", "D001", "x", 0, 0, 1, "", 1).chunk_id and first.text == INVOICE
     assert pack.estimated_tokens == estimate_tokens(INVOICE) + estimate_tokens(STATEMENT) and pack.skipped == []
     assert pack.source(first.chunk_id) is first and pack.source("nope") is None
 
 
-def test_overlapping_chunks_of_one_document_are_not_sent_twice():
+def test_partially_overlapping_chunks_are_kept_whole_and_their_shared_text_counts_twice():
     """Rank 1 = chars 100-200, rank 2 = 0-130 (overlaps 100-130), rank 3 = 180-300 (overlaps 180-200)."""
     pack = build_context([ranked("D009", 100, 200, 1, chunk=1), ranked("D009", 0, 130, 2, chunk=0),
                           ranked("D009", 180, 300, 3, chunk=2)], SCENARIO)
-    spans = [(s.char_start, s.char_end, s.trimmed) for s in pack.sources]
-    assert spans == [(100, 200, False), (0, 100, True), (200, 300, True)]
-    assert "".join(s.text for s in sorted(pack.sources, key=lambda s: s.char_start)) == LONG  # no gap, no repeat
-    assert all(s.text == LONG[s.char_start:s.char_end] for s in pack.sources)  # offsets match the original
+    assert [(s.char_start, s.char_end, s.overlaps) for s in pack.sources] == [
+        (100, 200, ()), (0, 130, ("S1",)), (180, 300, ("S1",))]
+    assert all(s.text == LONG[s.char_start:s.char_end] for s in pack.sources)  # complete chunks, original offsets
+    assert [s.chunk_id for s in pack.sources] == [ranked("D009", 0, 1, 1, chunk=i).hit.chunk_id for i in (1, 0, 2)]
+    assert pack.estimated_tokens == estimate_tokens(LONG[100:200]) + estimate_tokens(LONG[:130]) + estimate_tokens(
+        LONG[180:300])  # 34 + 44 + 40: the 50 shared characters are counted twice
 
 
-def test_a_chunk_covered_by_higher_ranked_chunks_is_a_duplicate():
+def test_quote_across_an_overlap_boundary_stays_verifiable():
+    """Regression (F1): trimming the lower-ranked chunk to 0-100 made a quote at 80-120 unverifiable, although
+    the retrieved chunk 0-130 contains it completely."""
+    pack = build_context([ranked("D009", 100, 200, 1, chunk=1), ranked("D009", 0, 130, 2, chunk=0)], SCENARIO)
+    quote = LONG[85:115]  # crosses the start (100) of the rank-1 chunk
+    assert quote not in pack.sources[0].text
+    answer = {"status": "answered", "answer": "x", "citations": [{"chunk_id": pack.sources[1].chunk_id,
+                                                                  "quote": quote}]}
+    (c,), problems = check_citations(RagAnswer.model_validate(answer), pack, SCENARIO)
+    assert problems == [] and c.verified and (c.char_start, c.char_end) == (85, 115)
+
+
+def test_a_chunk_inside_one_included_chunk_is_a_duplicate():
+    pack = build_context([ranked("D009", 50, 200, 1), ranked("D009", 100, 120, 2, chunk=1),
+                          ranked("D009", 50, 200, 3)], SCENARIO)  # rank 3 = the same chunk again
+    assert [s.rank for s in pack.sources] == [1]
+    assert [(k.rank, k.reason) for k in pack.skipped] == [(2, "duplicate"), (3, "duplicate")]
+
+
+def test_a_chunk_covered_only_by_several_others_is_kept_for_its_boundary_text():
     pack = build_context([ranked("D009", 0, 150, 1), ranked("D009", 140, 300, 2, chunk=1),
                           ranked("D009", 100, 200, 3, chunk=2)], SCENARIO)
-    assert [s.rank for s in pack.sources] == [1, 2]
-    assert [(k.rank, k.reason) for k in pack.skipped] == [(3, "duplicate")]
-
-
-def test_a_chunk_split_in_two_by_coverage_is_kept_whole_rather_than_leaving_a_gap():
-    pack = build_context([ranked("D009", 100, 120, 1), ranked("D009", 50, 200, 2, chunk=1)], SCENARIO)
-    assert [(s.char_start, s.char_end, s.trimmed) for s in pack.sources] == [(100, 120, False), (50, 200, False)]
+    assert [(s.rank, s.overlaps) for s in pack.sources] == [(1, ()), (2, ("S1",)), (3, ("S1", "S2"))]
+    quote = LONG[130:170]  # only chunk 100-200 contains all of it
+    answer = {"status": "answered", "answer": "x", "citations": [{"chunk_id": pack.sources[2].chunk_id,
+                                                                  "quote": quote}]}
+    (c,), _ = check_citations(RagAnswer.model_validate(answer), pack, SCENARIO)
+    assert c.verified
 
 
 def test_budget_leaves_out_whole_sources_and_keeps_later_ones_that_fit():
@@ -181,18 +202,39 @@ def test_parse_rejects_malformed_responses(response, error):
     assert answer is None and error in problem
 
 
+def as_sources(pack):
+    return [{"chunk_id": s.chunk_id, "text": s.text} for s in pack.sources]
+
+
 def test_extractive_mock_quotes_the_best_matching_line():
     pack = pack_of(("D003", 0, len(STATEMENT), 1), ("D001", 0, len(INVOICE), 2))
-    scripted = extractive_answer("What is the total due?", pack)
+    scripted = extractive_answer("What is the total due?", as_sources(pack))
     answer, _ = parse_answer(ScriptedClient([scripted]).create(messages=[]))
     assert answer.status == "answered" and answer.citations[0].quote == "Total due: EUR 800.00"
     assert answer.citations[0].chunk_id == pack.sources[1].chunk_id and "not a language model" in answer.answer
 
 
 def test_extractive_mock_abstains_without_any_shared_term():
-    answer, _ = parse_answer(ScriptedClient([extractive_answer("payroll salaries?", pack_of(
-        ("D001", 0, len(INVOICE), 1)))]).create(messages=[]))
+    answer, _ = parse_answer(ScriptedClient([extractive_answer("payroll salaries?", as_sources(pack_of(
+        ("D001", 0, len(INVOICE), 1))))]).create(messages=[]))
     assert (answer.status, answer.citations) == ("insufficient_evidence", [])
+
+
+def test_user_message_round_trips_and_the_mock_client_reads_only_the_request():
+    pack = pack_of(("D001", 0, len(INVOICE), 1))
+    msg = user_message("What is the total due?", pack)
+    question, sources = generation.parse_user_message(msg)
+    assert question == "What is the total due?" and sources == json.loads(render_sources(pack))
+    response = generation.ExtractiveMockClient().create(system="s", messages=[{"role": "user", "content": msg}],
+                                                        tools=[ANSWER_TOOL])
+    answer, _ = parse_answer(response)
+    assert response.model == "extractive-mock" and answer.citations[0].quote == "Total due: EUR 800.00"
+
+
+def test_generation_prompt_is_pinned_to_the_live_baseline():
+    """The 8.1 live evaluation was recorded with this exact prompt; replays compare requests byte for byte."""
+    import hashlib
+    assert hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:16] == PROMPT_SHA256_PREFIX
 
 
 # ------------------------------------------------------------------------- citations
@@ -316,19 +358,29 @@ def test_live_generation_sends_only_the_question_and_selected_sources(retrieval)
     assert r.generation.stop_reason == "tool_use"
 
 
-def test_live_generation_uses_the_live_client_by_default(retrieval, monkeypatch):
+@pytest.mark.parametrize("settings, timeout, retries", [
+    (Settings(model="claude-haiku-5-5"), 60.0, 0), (Settings(rag_timeout_s=5.0, rag_max_retries=1), 5.0, 1)])
+def test_live_generation_uses_the_live_client_with_rag_timeout_and_no_retries(retrieval, monkeypatch, settings,
+                                                                             timeout, retries):
     built = []
 
     class FakeLive(RecordingClient):
-        def __init__(self, settings):
-            built.append(settings)
+        def __init__(self, settings, timeout_s=None, max_retries=None):
+            built.append((settings, timeout_s, max_retries))
             super().__init__(message(tool({"status": "insufficient_evidence", "answer": "not stated",
                                            "citations": []})))
 
     monkeypatch.setattr(pipeline, "LiveClient", FakeLive)
-    s = Settings(model="claude-haiku-5-5")
-    r = ask(generation="live", settings=s)
-    assert built == [s] and r.outcome == "insufficient_evidence" and r.verified
+    r = ask(generation="live", settings=settings)
+    assert built == [(settings, timeout, retries)] and r.outcome == "insufficient_evidence" and r.verified
+    assert r.citation_state == "no_citations"
+
+
+def test_settings_are_loaded_from_the_environment_when_not_given(retrieval, monkeypatch):
+    loaded = []
+    monkeypatch.setattr(pipeline.Settings, "from_env", classmethod(lambda cls: loaded.append(1) or Settings()))
+    ask()
+    assert loaded == [1]
 
 
 def test_answer_with_invalid_citation_is_not_verified(retrieval):
@@ -350,7 +402,7 @@ def test_generation_failures_are_separate_from_retrieval(retrieval, client, erro
 
 
 def test_live_client_construction_failure_is_a_generation_failure(retrieval, monkeypatch):
-    def broken(settings):
+    def broken(settings, **options):
         raise RuntimeError("no API key")
 
     monkeypatch.setattr(pipeline, "LiveClient", broken)
@@ -396,4 +448,14 @@ def test_result_verified_property():
 
 def test_context_source_defaults():
     s = ContextSource("S1", "c", "D1", None, 0, 1, "x", 1)
-    assert (s.trimmed, s.estimated_tokens) == (False, 0) and ContextPack().budget == context.DEFAULT_CONTEXT_BUDGET
+    assert (s.overlaps, s.estimated_tokens) == ((), 0) and ContextPack().budget == context.DEFAULT_CONTEXT_BUDGET
+
+
+@pytest.mark.parametrize("decided_by, problems, citations, state", [
+    ("model", [], [object()], "verified"), ("model", [], [], "no_citations"), ("model", ["x"], [], "failed"),
+    ("pipeline", [], [], "not_applicable"), ("error", [], [], "not_applicable")])
+def test_citation_state_separates_verified_answers_from_citation_free_abstentions(decided_by, problems, citations,
+                                                                                  state):
+    r = pipeline.RagResult(question="q", scenario="s", mode="dense", reranked=False, outcome="answered",
+                           decided_by=decided_by, citations=citations, citation_problems=problems)
+    assert r.citation_state == state

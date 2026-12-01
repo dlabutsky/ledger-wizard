@@ -21,8 +21,7 @@ from typing import Literal
 
 from qdrant_client import QdrantClient
 
-from ledger_wizard.agent.llm import LiveClient, ScriptedClient
-from ledger_wizard.agent.loop import ModelClient
+from ledger_wizard.agent.llm import LiveClient, ModelClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.rag.citations import CitationCheck, check_citations
@@ -31,7 +30,7 @@ from ledger_wizard.rag.generation import (
     ANSWER_TOOL,
     SYSTEM_PROMPT,
     RagAnswer,
-    extractive_answer,
+    ExtractiveMockClient,
     parse_answer,
     user_message,
 )
@@ -45,7 +44,7 @@ Generation = Literal["mock", "live"]
 Outcome = Literal["answered", "insufficient_evidence", "conflicting_evidence", "retrieval_failed", "generation_failed"]
 DEFAULT_MODE: Mode = "hybrid"  # with reranking, when a reranker is passed
 DEFAULT_TOP_K = 5
-MOCK_MODEL = "extractive-mock"
+MOCK_MODEL = ExtractiveMockClient.model
 
 
 @dataclass
@@ -82,6 +81,16 @@ class RagResult:
         """Structurally verified: a model answer whose citations all passed the deterministic checks."""
         return self.decided_by == "model" and not self.citation_problems
 
+    @property
+    def citation_state(self) -> Literal["verified", "no_citations", "failed", "not_applicable"]:
+        """``verified``: at least one citation, all passed; ``no_citations``: a citation-free abstention (nothing
+        to verify); ``failed``: a citation failed or a required one is missing; ``not_applicable``: no model answer."""
+        if self.decided_by != "model":
+            return "not_applicable"
+        if self.citation_problems:
+            return "failed"
+        return "verified" if self.citations else "no_citations"
+
 
 def _ms(start: float) -> float:
     return round(1000 * (time.perf_counter() - start), 2)
@@ -96,9 +105,14 @@ def ask(
     collection: str = COLLECTION,
 ) -> RagResult:
     """Answer one question from one scenario's documents. ``generation="mock"`` never calls an API;
-    ``"live"`` makes exactly one model call (``model_client`` overrides the client, e.g. in tests)."""
+    ``"live"`` makes exactly one model call (``model_client`` overrides the client, e.g. in tests or replay).
+
+    Settings default to ``Settings.from_env()``. Live calls use ``rag_timeout_s`` and ``rag_max_retries``
+    (default 60 s, no automatic SDK retries). ``LEDGERWIZARD_MODE`` is not consulted: it selects mock or live
+    for the accounting agent only; RAG live generation needs the caller's explicit choice (UI consent, CLI flag).
+    """
     started = time.perf_counter()
-    settings = settings or Settings()
+    settings = settings or Settings.from_env()
     result = RagResult(question=question, scenario=scenario.name, mode=mode, reranked=reranker is not None,
                        outcome="retrieval_failed", decided_by="error")
     try:
@@ -124,8 +138,10 @@ def ask(
     t = time.perf_counter()
     try:
         if model_client is None:
-            model_client = (ScriptedClient([extractive_answer(question, pack)], model=MOCK_MODEL)
-                            if generation == "mock" else LiveClient(settings))
+            model_client = (ExtractiveMockClient()
+                            if generation == "mock"
+                            else LiveClient(settings, timeout_s=settings.rag_timeout_s,
+                                            max_retries=settings.rag_max_retries))
         info = result.generation = GenerationInfo(mode=generation, model=model_client.model)
         response = model_client.create(system=SYSTEM_PROMPT, messages=[{"role": "user", "content": message}],
                                        tools=[ANSWER_TOOL])

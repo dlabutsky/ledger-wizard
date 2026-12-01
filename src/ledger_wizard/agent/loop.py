@@ -11,20 +11,15 @@ from __future__ import annotations
 
 import datetime as dt
 import time
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import BaseModel
 
+from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.agent.prompts import NUDGE, SYSTEM_PROMPT, task_message
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, Toolbox
 from ledger_wizard.config import Settings
 from ledger_wizard.domain import Proposal
-
-
-class ModelClient(Protocol):
-    model: str
-
-    def create(self, *, system: str, messages: list, tools: list) -> Any: ...
 
 
 class ToolCallRecord(BaseModel):

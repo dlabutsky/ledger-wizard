@@ -11,7 +11,7 @@ import pytest
 from conftest import FakeEmbedder
 from qdrant_client import QdrantClient
 
-from ledger_wizard.agent.llm import ScriptedClient
+from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.ingestion import list_scenarios, load_scenario
 from ledger_wizard.rag import pipeline
 from ledger_wizard.rag.pipeline import ask
@@ -41,7 +41,7 @@ def indexed(monkeypatch):
     client.close()
 
 
-class RecordingScriptedClient(ScriptedClient):
+class RecordingScriptedClient(ExtractiveMockClient):
     sent = []
 
     def create(self, **request):
@@ -82,7 +82,7 @@ def test_calculated_reference_total_matches_the_original_documents():
 def test_every_dataset_question_runs_offline_and_no_expectation_reaches_the_model(indexed, monkeypatch):
     client, embedder, scenarios = indexed
     RecordingScriptedClient.sent = []
-    monkeypatch.setattr(pipeline, "ScriptedClient", RecordingScriptedClient)
+    monkeypatch.setattr(pipeline, "ExtractiveMockClient", RecordingScriptedClient)
     for q in questions():
         scenario = scenarios[q["scenario"]]
         r = ask(client, embedder, scenario, q["question"], mode="hybrid", top_k=5, candidates=10)
@@ -116,16 +116,29 @@ def test_stale_index_is_a_retrieval_failure_without_generation(indexed):
     assert r.outcome == "retrieval_failed" and "StaleIndexError" in r.error and r.generation is None
 
 
-def test_overlapping_chunks_from_the_real_chunker_are_sent_once(indexed):
+def test_overlapping_chunks_from_the_real_chunker_are_sent_whole(indexed):
+    """F1: with small overlapping chunks every source is a complete retrieved chunk at its own offsets, so any
+    quote inside a retrieved chunk can be verified, including one that crosses another chunk's boundary."""
+    from ledger_wizard.rag.citations import check_citations
+    from ledger_wizard.rag.generation import RagAnswer
     client, embedder, scenarios = indexed
     small = ChunkingConfig(chunk_size=24, overlap=8, max_tokens=512)
     s = scenarios["a_normal"]
     index_scenario(client, embedder, s, small, collection="small_chunks", payload_index=False)
     r = ask(client, embedder, s, "Contoso SI-0042 remittance partial payment EUR 1,200.00", mode="hybrid", top_k=10,
             candidates=20, chunking=small, collection="small_chunks")
-    spans = {}
+    hits = {h.hit.chunk_id: h.hit for h in r.retrieval.hits}
+    texts = {d.doc_id: d.text for d in s.documents}
     for src in r.context.sources:
-        for start, end in spans.get(src.doc_id, []):
-            assert src.char_end <= start or src.char_start >= end, "overlapping text sent twice"
-        spans.setdefault(src.doc_id, []).append((src.char_start, src.char_end))
-    assert any(src.trimmed for src in r.context.sources) or r.context.skipped  # overlaps were actually handled
+        hit = hits[src.chunk_id]
+        assert (src.char_start, src.char_end, src.text) == (hit.char_start, hit.char_end, hit.text)
+        assert src.text == texts[src.doc_id][src.char_start:src.char_end]
+    shared = [src for src in r.context.sources if src.overlaps]
+    assert shared  # the real chunker's overlaps do occur here, and the text is sent whole
+    src = shared[0]
+    other = r.context.sources[int(src.overlaps[0][1:]) - 1]
+    boundary = other.char_end if other.char_start < src.char_start else other.char_start
+    quote = texts[src.doc_id][max(src.char_start, boundary - 15):min(src.char_end, boundary + 15)].strip()
+    answer = RagAnswer(status="answered", answer="x", citations=[{"chunk_id": src.chunk_id, "quote": quote}])
+    (check,), problems = check_citations(answer, r.context, s)
+    assert check.verified and problems == []

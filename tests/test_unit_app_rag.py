@@ -244,7 +244,7 @@ def show(ui, result):
 
 def test_verified_mock_answer_shows_answer_citations_context_and_costs(ui):
     show(ui, make_result())
-    assert "**ANSWERED** · citations structurally verified" in texts(ui.st.success)
+    assert "**ANSWERED** · all submitted citations structurally verified" in texts(ui.st.success)
     assert "> EUR 1,000.00" in texts(ui.st.markdown) and "**Question:** What is due?" in texts(ui.st.markdown)
     assert "not a language model; token counts and cost are 0" in texts(ui.st.info)
     assert "✅ D001 · chars 120–143 · “Total due: EUR 1,000.00”" in texts(ui.st.expander)
@@ -252,10 +252,12 @@ def test_verified_mock_answer_shows_answer_citations_context_and_costs(ui):
     captions = texts(ui.st.caption)
     assert "Retrieval: hybrid + rerank · generation: mock `extractive-mock` · decided by: model" in captions
     assert "does not prove that every claim in the answer follows" in captions
-    assert "Context: 2 source(s), about" in captions and "estimate = characters / 3" in captions
-    assert "Latency: retrieval 12 ms · generation 210 ms · total 225 ms · mock generation: no API call" in captions
+    assert "Source text: 2 complete chunk(s), about" in captions and "rough estimate = characters / 3" in captions
+    assert "not a token count or hard limit" in captions and "chunks are never shortened" in captions
+    assert "includes the index compatibility and freshness checks" in captions
+    assert "Latency: retrieval 12 ms (includes the index" in captions and "mock generation: no API call" in captions
     assert "from the API response" not in captions
-    assert "request estimate ≈ 1234 tokens" in captions
+    assert "estimated request size ≈ 1234 (actual usage has been about 1.4–1.6× this estimate)" in captions
 
 
 def test_live_answer_shows_api_token_counts_and_cost(ui):
@@ -277,8 +279,16 @@ def test_answer_with_failed_citations_is_flagged_not_verified(ui):
                                             ("conflicting_evidence", "CONFLICTING EVIDENCE")])
 def test_abstentions_are_warnings(ui, outcome, label):
     show(ui, make_result(outcome=outcome))
-    assert f"**{label}** · citations structurally verified" in texts(ui.st.warning)
+    assert f"**{label}** · all submitted citations structurally verified" in texts(ui.st.warning)
     ui.st.success.assert_not_called()
+
+
+def test_abstention_without_citations_never_claims_verified_citations(ui):
+    """Regression (F9): a citation-free abstention showed 'citations structurally verified'."""
+    show(ui, make_result(outcome="insufficient_evidence", checks=[], answer_text="Not stated in the sources."))
+    assert ui.result.citation_state == "no_citations"
+    assert "**INSUFFICIENT EVIDENCE** · no citations (abstention)" in texts(ui.st.warning)
+    assert "structurally verified" not in texts(ui.st.warning) + texts(ui.st.success)
 
 
 def test_pipeline_abstention_explains_that_no_model_was_called(ui):
@@ -305,13 +315,13 @@ def test_citation_of_an_unprovided_chunk_has_no_offsets(ui):
     ui.st.code.assert_not_called()
 
 
-def test_context_rows_show_inclusion_trimming_and_skips():
+def test_context_rows_show_inclusion_overlaps_and_skips():
     hits = [ranked(2, 1, 0, 120, dense_rank=1), ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
             ranked(2, 3, 0, 110, chunk=2), ranked(0, 4, dense_rank=4, rerank_score=1.23456)]
     result = make_result(hits=hits, budget=80)
     rows = app.rag_context_rows(result)
     assert [(r["Rank"], r["Source"], r["In context"], r["Chars sent"]) for r in rows] == [
-        (1, "S1", "yes", "0–120"), (2, "S2", "yes, overlap removed", "120–200"), (3, "", "no (duplicate)", ""),
-        (4, "", "no (budget)", "")]
+        (1, "S1", "yes", "0–120"), (2, "S2", "yes (shares text with S1)", "100–200"), (3, "", "no (duplicate)", ""),
+        (4, "", "no (budget)", "")]  # the overlapping chunk is sent whole, at its own offsets
     assert rows[2]["Est. tokens"] is None and rows[3]["Est. tokens"] > 0 and rows[3]["Rerank logit"] == 1.235
     assert (rows[1]["Dense rank"], rows[1]["BM25 rank"]) == (None, 1)

@@ -635,7 +635,8 @@ def rag_context_rows(result: RagResult) -> list[dict]:
         rows.append({
             "Rank": h.rank, "Source": s.label if s else "", "Document": h.hit.doc_id, "Type": h.hit.doc_type or "",
             "Chars sent": f"{s.char_start}–{s.char_end}" if s else "",
-            "In context": ("yes, overlap removed" if s.trimmed else "yes") if s else f"no ({k.reason})",
+            "In context": (f"yes (shares text with {', '.join(s.overlaps)})" if s.overlaps else "yes") if s
+            else f"no ({k.reason})",
             "Est. tokens": s.estimated_tokens if s else (k.estimated_tokens or None),
             "Score": round(h.score, 4), "Dense rank": h.dense_rank, "BM25 rank": h.bm25_rank,
             "Rerank logit": _num(h.rerank_score, 3),
@@ -659,8 +660,9 @@ def _render_rag_result(result: RagResult) -> None:
                      + " ".join(result.citation_problems))
             st.markdown(f"> {result.answer.answer}")
         else:
-            (st.success if result.outcome == "answered" else st.warning)(
-                f"**{label}** · citations structurally verified")
+            state = ("all submitted citations structurally verified" if result.citation_state == "verified"
+                     else "no citations (abstention)")
+            (st.success if result.outcome == "answered" else st.warning)(f"**{label}** · {state}")
             st.markdown(f"> {result.answer.answer}")
     if gen and gen.mode == "mock":
         st.info("Mock generation: a deterministic extractive stand-in that quotes the best-matching source line. "
@@ -686,9 +688,9 @@ def _render_rag_result(result: RagResult) -> None:
         st.markdown("**Retrieved context**")
         st.dataframe(rag_context_rows(result), hide_index=True)
         ctx = result.context
-        st.caption(f"Context: {len(ctx.sources)} source(s), about {ctx.estimated_tokens} estimated tokens of a "
-                   f"{ctx.budget}-token budget (estimate = characters / 3; sources that do not fit are left out "
-                   "whole, never truncated).")
+        st.caption(f"Source text: {len(ctx.sources)} complete chunk(s), about {ctx.estimated_tokens} estimated "
+                   f"tokens of a {ctx.budget} estimated-token budget (rough estimate = characters / 3, not a token "
+                   "count or hard limit). A chunk that does not fit is left out whole; chunks are never shortened.")
     t = result.timings_ms
     if gen is None:
         tokens = "no model call"
@@ -697,9 +699,10 @@ def _render_rag_result(result: RagResult) -> None:
     else:
         tokens = (f"{gen.input_tokens:,} in / {gen.output_tokens:,} out tokens (from the API response) · "
                   f"est. cost ${gen.est_cost_usd:.6f}")
-    st.caption(f"Latency: retrieval {t.get('retrieval', 0):.0f} ms · generation {t.get('generation', 0):.0f} ms · "
-               f"total {t.get('total', 0):.0f} ms · {tokens} · request estimate ≈ {result.prompt_estimated_tokens} "
-               "tokens.")
+    st.caption(f"Latency: retrieval {t.get('retrieval', 0):.0f} ms (includes the index compatibility and freshness "
+               f"checks) · generation {t.get('generation', 0):.0f} ms · total {t.get('total', 0):.0f} ms · {tokens} · "
+               f"estimated request size ≈ {result.prompt_estimated_tokens} (actual usage has been about 1.4–1.6× "
+               "this estimate).")
 
 
 def render_rag(scenario: Scenario, settings: Settings) -> None:

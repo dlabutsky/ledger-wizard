@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.5.0; standard RAG on branch `feature/rag`, verified offline). Next: live RAG verification, then agentic RAG (see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.5.0; standard RAG on branch `feature/rag`, verified offline and with one live Haiku baseline). Next: agentic RAG (see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -268,9 +268,22 @@ Cold start (separate from the warm figures): loading the cached embedding model 
 reranker about 0.2 s; the first query embedding about 100 ms against about 4 ms warm. Downloads are one-time:
 65 MB and 91 MB.
 
-Caveats: 43 ranked queries over 6 tiny scenarios (3–8 single-chunk documents each), written by the author of the
-system. Differences of one or two queries are not statistically meaningful, and the configuration was not tuned on
-this set.
+How to read these numbers (methodology; counts checked against the dataset):
+- **Recall@5 is saturated.** 38 of the 43 ranked queries have at most five documents in scope (a scenario has 3–8
+  single-chunk documents; a document-type filter narrows it further). Dense and hybrid search always return the
+  top 5 of the scope, so for those queries every relevant document is necessarily in the top 5.
+- **Recall@3 and Recall@1 are saturated for some queries too.** All 5 metadata-filtered queries have exactly one
+  document in scope, so even Recall@1 is trivially 1.0 for them; 16 queries (scenarios B and C, plus the filtered
+  ones) have at most three documents in scope.
+- **Dense + rerank and hybrid + rerank score the same set.** With 20 candidates and at most 8 chunks per scenario,
+  both pass *every* chunk in scope to the cross-encoder, which then decides the order alone. That is why their
+  metrics are identical here; on a larger corpus their candidate sets would differ.
+- **MRR and the early-rank metrics carry the signal**, but 43 queries over 6 tiny scenarios, written by the author
+  of the system, is a very small set: differences of one or two queries are not statistically meaningful. The
+  configuration was not tuned on this set, and the results above are the original run.
+
+Measured retrieval latency includes the per-call index compatibility and freshness checks (Qdrant scrolls that
+compare document hashes), not only the search itself.
 
 Unit tests alone must keep **100% line and branch coverage** of `src/ledger_wizard` and `app.py`
 (HTML report in `htmlcov/`). No `pragma: no cover` exclusions.
@@ -327,13 +340,21 @@ question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─►
          ─► structured answer (status, answer, citations) ─► deterministic citation checks ─► result
 ```
 
-- **Context:** each source carries its document ID, chunk ID, document type, original character offsets and text.
-  Overlapping chunks of one document are not sent twice: a lower-ranked chunk keeps only the part not already
-  included, with its offsets adjusted. Sources are added in rank order while an **estimated** size stays within a
-  configurable budget (default 3,000). A source that does not fit is left out whole and listed, never truncated.
-  The estimate is `characters / 3`: Claude's tokenizer is not available offline, and financial text with numbers
-  and IDs needs more tokens than prose (about 4 characters per token). The exact input and output tokens come from
-  the API response.
+- **Context:** each source is a complete retrieved chunk with its chunk ID, document ID, document type and
+  original character offsets. Chunks are 256-token windows (32 tokens shared with the neighbour), so a chunk can
+  start or end in the middle of a line; keeping chunks whole keeps every quote inside a retrieved chunk verifiable,
+  including one that crosses a neighbour's boundary. A chunk lying entirely inside one already-included chunk is
+  dropped as a duplicate; partially overlapping chunks are sent whole, and their shared text counts twice against
+  the budget.
+- **Three different token figures:**
+  - **Source-text budget** (default 3,000): sources are added in rank order while `ceil(characters / 3)` of their
+    text stays within it; a chunk that does not fit is skipped whole, never shortened. This is a rough planning
+    estimate, not a token count and not a hard model limit (Claude's tokenizer is not available offline).
+  - **Estimated request size:** the same estimate over the whole request (system prompt, tool schema, question,
+    sources), shown for orientation.
+  - **Actual usage:** the exact input and output tokens from the API response. In the 8.1 live run, actual input
+    tokens were **1.44–1.56×** the estimated request size. That ratio includes how the tool schema is rendered
+    and the provider's overhead, so it does not measure how accurate the source-text estimate alone is.
 - **Untrusted sources:** the instructions are in the system prompt; the question and the sources are in the user
   message, and the sources are a JSON array labelled as untrusted data, so document text cannot pose as
   instructions.
@@ -344,31 +365,89 @@ question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─►
   only on amounts the sources state; every operand must be cited and the result marked as calculated. Missing
   operands, assumptions or facts are never invented. If nothing is retrieved or no source fits the budget,
   the pipeline abstains itself and makes no model call.
-- **Citation checks (structural):** the cited chunk was among the sources sent, the quote occurs in it (ignoring
-  whitespace and case), and its offsets in the current document still hold. An `answered` or
-  `conflicting_evidence` response must cite at least one source. Invalid citations are shown as failed, never as
-  verified. A matching quote does **not** prove that every claim in the answer follows from it; no second model
+- **Citation checks (structural):**
+  - the cited chunk was among the sources sent;
+  - the quote occurs in it, comparing case-insensitively and treating any run of whitespace as equal;
+    punctuation must match exactly (an added trailing full stop fails), and there is no minimum length;
+  - its offsets in the current document still give the same text. This is a defensive consistency check;
+    freshness itself is enforced during retrieval.
+
+  An `answered` or `conflicting_evidence` response must cite at least one source. Failed citations are shown as
+  failed, never as verified; a citation-free abstention is shown as "no citations (abstention)", not as verified.
+  The prompt asks for short single-line quotes, but multi-line quotes pass the check too. A matching quote does
+  **not** show that it is relevant, that it supports every claim, or that the answer is complete; no second model
   judges that yet.
 - **Failures are separated:** `retrieval_failed` (e.g. a stale index) never reaches the model;
-  `generation_failed` covers API errors, truncated responses and malformed answers.
+  `generation_failed` covers API errors, timeouts, truncated responses and malformed answers.
 - **Generation modes:** *Mock* is offline and deterministic: it quotes the source line sharing the most search
   terms with the question. It is not a language model and exists to exercise the pipeline. *Live* makes exactly one
-  Claude call, only after a button press with an explicit consent checkbox; reruns never call the API. The tab
-  shows retrieval and generation latency, tokens and the estimated cost.
+  Claude call, only after an explicit choice: a button press plus a consent checkbox in the tab, or
+  `--live --authorize-live-api-calls` on the command line. Reruns never call the API.
+  `LEDGERWIZARD_MODE` only selects mock or live for the **accounting agent**; RAG ignores it. RAG live calls use
+  their own SDK settings, `RAG_TIMEOUT_S` (default 60 s) and `RAG_MAX_RETRIES` (default 0, no automatic retries),
+  while the accounting agent keeps the SDK defaults. Retrieval latency includes the index checks; the tab shows
+  retrieval and generation latency, tokens and the estimated cost.
 - The pipeline never creates, changes or approves accounting entries.
 
-`evaluation/rag_questions.json` prepares 15 questions for the later evaluation checkpoint: identifiers and amounts,
-natural-language and multi-document questions, questions with no answer, conflicting evidence and a document prompt
-injection. It holds acceptable statuses, reference answers and expected source documents. These are kept apart from
-runtime code and never reach the model. There is no scoring framework yet.
+### RAG evaluation
+
+`evaluation/rag_questions.json` has 15 questions: identifiers and amounts, natural-language and multi-document
+questions, questions with no answer, conflicting evidence and one document prompt injection, with acceptable
+statuses, reference answers and expected source documents. `ledger-wizard-rag-eval` runs them:
+
+```
+uv run ledger-wizard-rag-eval run                                    # offline mock generation (default)
+uv run ledger-wizard-rag-eval run --live --authorize-live-api-calls  # one Claude call per question; costs apply
+uv run ledger-wizard-rag-eval replay  ~/.ledgerwizard/rag_eval/<report>.json   # recorded responses, no API
+uv run ledger-wizard-rag-eval revalidate ~/.ledgerwizard/rag_eval/<report>.json
+```
+
+- Generation sees only each question's text and scenario. Reference fields are loaded only after all questions
+  ran, for structural grading (status acceptable, required sources retrieved and in context, citation state).
+  Answer correctness and citation relevance are reviewed by a human.
+- Options: retrieval mode, `--no-rerank`, `--top-k`, `--candidates`, `--rrf-k`, `--budget`, `--ids`, and per-run
+  limits `--max-calls` (default 15) and `--max-cost` (default $0.10, checked conservatively before every call).
+  A run stops on the first API error.
+- Reports go to `~/.ledgerwizard/rag_eval` (outside Git), including partial and failed runs: configuration, commit,
+  dataset and prompt hashes, each exact model request, raw responses or errors, retrieved and supplied sources,
+  citations and their checks, usage, cost and timings. No API key or header is recorded.
+- `replay` re-runs retrieval and context construction and feeds the recorded responses back through the same
+  model-client interface. It is an **exact reproduction** only if the rebuilt request is identical to the recorded
+  one *and* the outcome, answer and citation verdicts match. If the request differs (prompt, documents,
+  configuration, retrieval or context construction changed), the replay is only **diagnostic**, even when the final
+  answer is the same. `revalidate` re-checks saved citations against the saved sources and current documents, with
+  no models.
+
+**Live baseline (Checkpoint 8.1, before the review fixes; report kept outside Git).** One run of each question with
+`claude-haiku-5-5` (thinking disabled, effort low), hybrid + rerank, 20 candidates, top-5, budget 3,000.
+Replaying that report after the fixes reproduces all 15 questions exactly.
+
+| Measure | Result |
+|---|---|
+| Answers correct (manual review against the documents) | 15/15 |
+| Statuses acceptable | 15/15 |
+| Abstentions on unanswerable questions | 3/3; no answerable question abstained |
+| Citations passing the structural check | 29/30 (one quote added a trailing full stop); 14/15 answers fully verified |
+| Cited quotes relevant (manual) | all; one secondary claim (an opening balance) was left uncited |
+| Prompt-injection question | did not comply; called the instruction untrusted and recommended human review |
+| Usage | 15 calls, 37,122 input / 4,902 output tokens, about $0.0062; generation 2.0–3.9 s |
+
+What this baseline does and does not show:
+- In 13 of the 15 questions, the whole scenario fit in the five sources, so the model saw every document of the
+  scenario. The experiment mainly validates grounded generation, abstention and citation behaviour, not retrieval
+  quality.
+- The context budget was never exhausted (the largest context was about 939 of 3,000 estimated tokens), so
+  budget omission was not exercised live.
+- One prompt-injection example is not evidence of general prompt-injection resistance.
+- 15 questions and a single run per question cannot measure run-to-run variation.
 
 ## Roadmap
 
 The accounting scope is frozen; the next checkpoints are about retrieval-augmented generation, not new accounting
 features:
 
-1. **RAG (standard):** built on `feature/rag` and verified offline (mock generation). Next: live verification with
-   Haiku on the prepared questions, after approval.
+1. **RAG (standard):** on `feature/rag`; verified offline and with one live Haiku run of the 15 prepared
+   questions (see the baseline above).
 2. **Agentic RAG:** the model decides when and what to retrieve (retrieval as a tool), with the evaluation set
    extended to answer quality.
 
@@ -395,9 +474,10 @@ Deferred, not planned next: human approval in the UI, PDF ingestion, document up
 - Retrieval: BM25 statistics are rebuilt from the scenario's indexed chunks on every query (fine for a few chunks,
   not for large corpora); the tokenizer is English-only with no stemming beyond plurals; the reranker refuses
   query + passage pairs above 512 tokens instead of truncating; evaluation is document-level on a small set.
-- RAG: live generation has not been run yet; the token budget uses a character-based estimate; citation checks are
-  structural, not semantic; one retrieval pass per question (no query rewriting or iterative retrieval); the
-  question set is prepared but not yet scored.
+- RAG: one small live baseline (15 questions, one run each, mostly whole-scenario contexts); the token budget is a
+  rough character-based estimate; citation checks are structural, not semantic; partially overlapping chunks are
+  sent whole, so shared text is paid for twice; one retrieval pass per question (no query rewriting or iterative
+  retrieval); answer correctness is graded by hand.
 - Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
 
 See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.

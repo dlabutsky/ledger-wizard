@@ -2,14 +2,21 @@
 
 A citation is *verified* when:
 * its chunk_id is one of the sources actually given to the model;
-* its quote occurs in that source's text (whitespace- and case-insensitive);
-* the quote's offsets in the original document are valid and the document text there is unchanged.
+* its quote occurs in that source's text. Matching normalizes only whitespace (any run of spaces,
+  tabs or newlines matches any other run) and letter case; punctuation must match exactly, so a quote
+  with an added trailing full stop fails. There is no minimum quote length;
+* the quote's offsets in the original document are valid and the document text there equals the source
+  text. This is a defensive consistency check, not a freshness mechanism: index freshness is enforced
+  during retrieval (``require_current_index``).
 
-An ``answered`` or ``conflicting_evidence`` response must contain at least one citation.
+An ``answered`` or ``conflicting_evidence`` response must contain at least one citation. A citation-free
+``insufficient_evidence`` answer is valid but has nothing to verify (``RagResult.citation_state``
+``"no_citations"``), which is reported separately from verified citations.
 
-Matching a quote proves that the quoted text is real and came from what the model saw. It does NOT
-prove that every claim in the answer follows from the quote; that would need semantic checking (e.g.
-a human or a separate judge), which is out of scope here.
+The prompt asks for short single-line quotes, but a multi-line quote passes this structural check too.
+Matching a quote proves that the quoted text is real and came from what the model saw. It does NOT prove
+that the quote is relevant, that it supports every claim in the answer, or that the answer is complete;
+that needs semantic review (a human, or later a separate judge).
 """
 
 from __future__ import annotations

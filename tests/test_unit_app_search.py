@@ -236,7 +236,8 @@ def test_dense_search_shows_ranks_scores_latency_and_metadata(ui, scenario):
     assert details["cosine_similarity"] == 0.6 and details["bm25_rank"] is None
     assert details["chunk_id"] == hit("D004").chunk_id
     caption = texts(ui.st.caption)
-    assert "2 result(s) from 2 candidate(s) · retrieval 4 ms (dense 4 ms) · no reranking · total 4 ms." in caption
+    assert "2 result(s) from 2 candidate(s) · retrieval 4 ms (dense 4 ms) · no reranking · total 4 ms" in caption
+    assert "model loading is not included" in caption
     assert "Score = cosine similarity" in caption
 
 
@@ -269,11 +270,29 @@ def test_hybrid_search_with_reranking_shows_every_component(ui, scenario):
     assert "cross-encoder logit" in caption and "not a probability" in caption
 
 
-def test_empty_result_is_explained(ui, scenario):
-    ui.result = RetrievalResult("bm25", False, [], 0, {"bm25": 1.0, "retrieval": 1.0, "total": 1.0})
+@pytest.mark.parametrize("mode, doc_type, message", [
+    ("bm25", "(all)", "BM25 found no chunk in this scenario that shares a search term with the query."),
+    ("bm25", "bank_statement", "BM25 found no chunk among `bank_statement` documents that shares a search term"),
+    ("dense", "bank_statement", "there is no indexed chunk among `bank_statement` documents."),
+    ("hybrid", "(all)", "there is no indexed chunk in this scenario."),
+])
+def test_empty_result_is_explained_for_the_method_and_filter(ui, scenario, mode, doc_type, message):
+    """Regression: the empty-results text always blamed BM25, even for dense search with a filter."""
+    ui.st.radio.return_value = {"bm25": "BM25", "dense": "Dense", "hybrid": "Hybrid"}[mode]
+    ui.col.selectbox.return_value = doc_type
+    ui.result = RetrievalResult(mode, False, [], 0, {"retrieval": 1.0, "total": 1.0})
     press(ui, scenario)
-    assert "No results: no query term occurs" in texts(ui.st.info)
+    assert message in texts(ui.st.info)
     ui.st.dataframe.assert_not_called()
+
+
+def test_retrieval_notes_are_shown(ui, scenario):
+    ui.st.radio.return_value = "Hybrid"
+    ui.result = RetrievalResult("hybrid", False, dense_result("D003").hits, 1, {"retrieval": 1.0, "total": 1.0},
+                                notes=["BM25 skipped: the query has no searchable terms"])
+    press(ui, scenario)
+    assert "BM25 skipped: the query has no searchable terms" in texts(ui.st.info)
+    ui.st.dataframe.assert_called_once()
 
 
 def test_results_persist_across_reruns_with_same_parameters(ui, scenario):
@@ -406,7 +425,9 @@ def test_compare_runs_all_six_configurations_for_the_same_query(ui, scenario):
     (rows,), _ = ui.st.dataframe.call_args
     assert len(rows) == 6 and rows[0]["Rank of D004"] == 2
     assert "**Same query, all six configurations**" in texts(ui.st.markdown)
-    assert "first run includes model loading" in texts(ui.st.caption)
+    caption = texts(ui.st.caption)  # regression: latency is measured inside the search call only
+    assert "Loading a model happens before the call and is not included" in caption
+    assert "first run includes model loading" not in caption
 
 
 def test_comparison_is_kept_for_the_same_query_but_not_for_another(ui, scenario):

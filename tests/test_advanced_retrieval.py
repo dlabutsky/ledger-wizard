@@ -98,6 +98,18 @@ def test_every_mode_refuses_an_incompatible_index(indexed, mode):
         retrieve(client, FakeEmbedder(dim=16), scenarios["a_normal"], "NW-118", mode, top_k=3, candidates=5)
 
 
+def test_stop_word_query_keeps_dense_results_in_hybrid_but_fails_in_bm25(indexed):
+    from ledger_wizard.retrieval.lexical import NoSearchableTermsError
+    client, embedder, scenarios = indexed
+    s = scenarios["a_normal"]
+    hybrid = retrieve(client, embedder, s, "is it the?", "hybrid", top_k=3, candidates=5)
+    dense = retrieve(client, embedder, s, "is it the?", "dense", top_k=3, candidates=5)
+    assert [h.hit.chunk_id for h in hybrid.hits] == [h.hit.chunk_id for h in dense.hits] and len(hybrid.hits) == 3
+    assert hybrid.notes and dense.notes == []
+    with pytest.raises(NoSearchableTermsError):
+        retrieve(client, embedder, s, "is it the?", "bm25", top_k=3, candidates=5)
+
+
 def test_bm25_returns_nothing_for_unrelated_words_while_dense_always_answers(indexed):
     client, embedder, scenarios = indexed
     s = scenarios["c_inconsistent"]

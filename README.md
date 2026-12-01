@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.4.0 + advanced retrieval). Next: RAG over the indexed documents, then agentic RAG (see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.5.0). Next: RAG over the indexed documents, then agentic RAG (see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 

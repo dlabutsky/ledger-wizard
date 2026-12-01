@@ -144,6 +144,49 @@ def test_hybrid_candidate_set_is_truncated_to_the_candidate_depth(backends):
     assert r.candidates == 5 and len(r.hits) == 2
 
 
+def test_hybrid_keeps_dense_results_when_the_query_has_no_lexical_terms(backends, monkeypatch):
+    """Regression: a stop-word-only query made hybrid fail although dense retrieval had results."""
+    from ledger_wizard.retrieval.lexical import NoSearchableTermsError
+
+    def no_terms(chunks, query, limit, doc_type):
+        raise NoSearchableTermsError("query has no searchable terms")
+
+    monkeypatch.setattr(search, "bm25_search", no_terms)
+    backends.dense = [hit("D1", 0.9), hit("D2", 0.8)]
+    r = run("hybrid")
+    assert [h.hit.doc_id for h in r.hits] == ["D1", "D2"]
+    assert all(h.dense_rank and h.bm25_rank is None for h in r.hits)
+    assert r.notes and r.notes[0].startswith("BM25 skipped: the query has no searchable terms")
+    assert "bm25" in r.timings_ms  # the chunk load and freshness check still ran
+
+
+def test_bm25_mode_still_reports_a_query_without_terms(backends, monkeypatch):
+    from ledger_wizard.retrieval.lexical import NoSearchableTermsError
+
+    def no_terms(chunks, query, limit, doc_type):
+        raise NoSearchableTermsError("query has no searchable terms")
+
+    monkeypatch.setattr(search, "bm25_search", no_terms)
+    with pytest.raises(NoSearchableTermsError):
+        run("bm25")
+
+
+def test_hybrid_does_not_hide_genuine_bm25_failures(backends, monkeypatch):
+    def broken(chunks, query, limit, doc_type):
+        raise ValueError("corrupt chunk payload")
+
+    monkeypatch.setattr(search, "bm25_search", broken)
+    backends.dense = [hit("D1", 0.9)]
+    with pytest.raises(ValueError, match="corrupt chunk payload"):
+        run("hybrid")
+
+
+def test_successful_retrieval_has_no_notes(backends):
+    backends.dense = [hit("D1", 0.9)]
+    backends.bm25 = [hit("D1", 1.0)]
+    assert run("hybrid").notes == []
+
+
 def test_reranking_reorders_the_candidate_set_before_top_k(backends):
     backends.dense = [hit("D1", 0.9, text="p1"), hit("D2", 0.8, text="p2"), hit("D3", 0.7, text="p3")]
     reranker = FakeReranker({"p1": -2.0, "p2": 3.0, "p3": 3.0})

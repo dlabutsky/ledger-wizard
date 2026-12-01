@@ -532,12 +532,14 @@ def test_cli_search_hybrid_with_rerank_prints_every_component(cli_env, capsys):
     from ledger_wizard.retrieval.search import RetrievalResult
     cli_env.result = RetrievalResult("hybrid", True, [ranked(score=1.5, dense_rank=2, dense_score=0.61, bm25_rank=1,
                                                              bm25_score=2.345, rrf_score=0.0325, rerank_score=1.5)],
-                                     6, {"dense": 3.0, "bm25": 1.0, "retrieval": 4.4, "rerank": 50.2, "total": 54.6})
+                                     6, {"dense": 3.0, "bm25": 1.0, "retrieval": 4.4, "rerank": 50.2, "total": 54.6},
+                                     notes=["BM25 skipped: no terms"])
     assert cli.main(["search", "a", "q", "--mode", "hybrid", "--rerank", "--candidates", "6", "--rrf-k", "10"]) == 0
     assert cli_env.retrieved[0][3:] == ("hybrid", 5, 6, None, "RERANKER", 10)
     out = capsys.readouterr().out
     assert "hybrid + rerank: 1 hit(s) from 6 candidate(s) | retrieval 4 ms, rerank 50 ms, total 55 ms" in out
     assert "| dense #2 0.6100 | bm25 #1 2.345 | rrf 0.0325 | rerank 1.500 |" in out
+    assert "note: BM25 skipped: no terms\n" in out
 
 
 def test_cli_eval_in_memory_by_default_and_writes_json(cli_env, capsys, monkeypatch, tmp_path):

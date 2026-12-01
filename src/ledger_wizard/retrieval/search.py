@@ -26,7 +26,7 @@ from qdrant_client import QdrantClient
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.lexical import bm25_search
+from ledger_wizard.retrieval.lexical import NoSearchableTermsError, bm25_search
 from ledger_wizard.retrieval.rerank import Reranker
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, SearchHit, load_chunks, search_documents
 
@@ -55,7 +55,9 @@ class RetrievalResult:
     reranked: bool
     hits: list[RankedHit]
     candidates: int  # size of the candidate set that was fused / reranked
-    timings_ms: dict[str, float] = field(default_factory=dict)  # dense, bm25, retrieval, rerank, total
+    # dense, bm25, retrieval, rerank, total: time inside retrieve(); loading a model before the call is not included
+    timings_ms: dict[str, float] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)  # e.g. a retriever that had nothing to match
 
 
 def rrf_scores(rankings: list[list[str]], k: int = DEFAULT_RRF_K) -> dict[str, float]:
@@ -93,6 +95,7 @@ def retrieve(
         raise ValueError("query is empty")
     started = time.perf_counter()
     timings: dict[str, float] = {}
+    notes: list[str] = []
     dense: list[SearchHit] = []
     lexical: list[SearchHit] = []
     if mode != "bm25":
@@ -102,7 +105,13 @@ def retrieve(
     if mode != "dense":
         t = time.perf_counter()
         chunks = load_chunks(client, embedder, scenario, chunking, collection)
-        lexical = bm25_search(chunks, query, candidates, doc_type)
+        try:
+            lexical = bm25_search(chunks, query, candidates, doc_type)
+        except NoSearchableTermsError:
+            if mode == "bm25":
+                raise  # BM25 alone cannot answer such a query; say so instead of returning nothing
+            notes.append("BM25 skipped: the query has no searchable terms (only stop words or punctuation); "
+                         "the hybrid result uses the dense ranking alone.")
         timings["bm25"] = _ms(t)
 
     by_id = {h.chunk_id: h for h in lexical} | {h.chunk_id: h for h in dense}
@@ -142,4 +151,4 @@ def retrieve(
         for rank, c in enumerate(order[:top_k], 1)
     ]
     return RetrievalResult(mode=mode, reranked=reranker is not None, hits=hits, candidates=len(order),
-                           timings_ms=timings)
+                           timings_ms=timings, notes=notes)

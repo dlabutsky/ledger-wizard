@@ -63,6 +63,8 @@ def _search(args: argparse.Namespace) -> int:
     print(f"{args.mode}{' + rerank' if args.rerank else ''}: {len(result.hits)} hit(s) from {result.candidates} "
           f"candidate(s) | retrieval {t['retrieval']:.0f} ms, rerank {t.get('rerank', 0):.0f} ms, "
           f"total {t['total']:.0f} ms")
+    for note in result.notes:
+        print(f"note: {note}")
     for h in result.hits:
         parts = [f"dense #{h.dense_rank} {h.dense_score:.4f}" if h.dense_rank else "",
                  f"bm25 #{h.bm25_rank} {h.bm25_score:.3f}" if h.bm25_rank else "",

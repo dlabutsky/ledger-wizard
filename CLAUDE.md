@@ -99,7 +99,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   license (FinBalance data stays CC BY 4.0), README status line and Linux/macOS paths; no logic changes.
 - CI (branch ci/github-actions): `.github/workflows/tests.yml` runs `uv sync --locked`, all offline tests and the
   100% unit coverage gate on ubuntu-latest for pushes to main and PRs; README tests badge. Smoke tests stay opt-in.
-- Checkpoint 7 (advanced retrieval; branch feature/advanced-retrieval): awaiting review, not merged.
+- Checkpoint 7 (advanced retrieval; branch feature/advanced-retrieval): approved, merged into main, tagged v0.5.0.
   BM25 (`retrieval/lexical.py`, rank-bm25 + Lucene IDF, accounting tokenizer) over the chunks Qdrant stores
   (`store.load_chunks`, same freshness/compatibility checks via `require_current_index`); `retrieval/search.py`
   `retrieve()` = dense | bm25 | hybrid (RRF, k configurable, dedup by chunk id, component ranks/scores kept) with

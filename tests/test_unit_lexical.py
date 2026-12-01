@@ -78,9 +78,10 @@ def test_empty_or_termless_corpus_returns_nothing(chunks):
 
 
 @pytest.mark.parametrize("query", ["", "the of and", "!!!"])
-def test_query_without_terms_is_rejected(query):
-    with pytest.raises(ValueError, match="no searchable terms"):
+def test_query_without_terms_raises_a_specific_error(query):
+    with pytest.raises(lexical.NoSearchableTermsError, match="no searchable terms") as err:
         bm25_search(CHUNKS, query, 10)
+    assert isinstance(err.value, ValueError)  # still a ValueError for callers that only know that
 
 
 def test_lucene_idf_stays_positive_for_common_terms():

@@ -132,6 +132,15 @@ def score_label(mode: Mode, reranked: bool) -> str:
             "hybrid": "RRF score = Σ 1 / (k + rank) over dense and BM25"}[mode]
 
 
+def empty_results_message(mode: Mode, doc_type: str | None) -> str:
+    """Why a search returned nothing, for the selected method and filter."""
+    where = f"among `{doc_type}` documents" if doc_type else "in this scenario"
+    if mode == "bm25":
+        return f"No results: BM25 found no chunk {where} that shares a search term with the query."
+    # dense (and therefore hybrid) search always ranks every chunk that passes the filter
+    return f"No results: there is no indexed chunk {where}."
+
+
 def _num(x: float | None, digits: int) -> float | None:
     """Rounded number, or None (an empty cell) so the column stays numeric for Streamlit's Arrow tables."""
     return None if x is None else round(x, digits)
@@ -460,8 +469,10 @@ def _render_result(result: RetrievalResult, example: ExampleQuery | None, scenar
     parts = [f"{name} {t[key]:.0f} ms" for key, name in (("dense", "dense"), ("bm25", "BM25")) if key in t]
     rerank = f"reranking {t['rerank']:.0f} ms" if "rerank" in t else "no reranking"
     st.caption(f"{len(result.hits)} result(s) from {result.candidates} candidate(s) · retrieval {t['retrieval']:.0f} ms "
-               f"({', '.join(parts)}) · {rerank} · total {t['total']:.0f} ms. "
-               f"Score = {score_label(result.mode, result.reranked)}.")
+               f"({', '.join(parts)}) · {rerank} · total {t['total']:.0f} ms (time inside the search call; model "
+               f"loading is not included). Score = {score_label(result.mode, result.reranked)}.")
+    for note in result.notes:
+        st.info(note)
     applicable, rank = rank_check(example, scenario, query, doc_type, [h.hit.doc_id for h in result.hits])
     if applicable:
         verdict = f"rank {rank}" if rank else f"not in the top {top_k}"
@@ -469,7 +480,7 @@ def _render_result(result: RetrievalResult, example: ExampleQuery | None, scenar
     elif example:
         st.caption("Expected-document check not applicable (query edited or filtered out by the document type).")
     if not result.hits:
-        st.info("No results: no query term occurs in this scenario's chunks (BM25 returns only lexical matches).")
+        st.info(empty_results_message(result.mode, doc_type))
         return
     st.dataframe(ranked_rows(result), hide_index=True)
     for h in result.hits:
@@ -597,7 +608,8 @@ def render_semantic_search(scenario: Scenario) -> None:
         st.markdown("**Same query, all six configurations**")
         st.dataframe(comparison_rows(compared["results"], example.expected_doc_id if applicable else None),
                      hide_index=True)
-        st.caption("Warm latencies after the first use of each model; the first run includes model loading.")
+        st.caption("Latencies cover retrieval and reranking inside each search call. Loading a model happens before "
+                   "the call and is not included; the first query after loading can still be slower (ONNX warm-up).")
 
 
 def main() -> None:

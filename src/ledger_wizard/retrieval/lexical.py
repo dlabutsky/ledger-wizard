@@ -38,6 +38,13 @@ _TOKEN = re.compile(r"[a-z0-9]+(?:[-/.][a-z0-9]+)*")
 _SEPARATOR = re.compile(r"[-/.]")
 
 
+class NoSearchableTermsError(ValueError):
+    """The query tokenizes to nothing (only stop words or punctuation): BM25 has nothing to match.
+
+    A normal outcome for some queries, not a failure of BM25; hybrid search falls back to dense results.
+    """
+
+
 def _word(token: str) -> str:
     if len(token) > 3 and token.isalpha() and token.endswith("s") and not token.endswith(("ss", "us", "is")):
         return token[:-1]
@@ -86,7 +93,7 @@ def bm25_search(
     """
     terms = tokenize(query)
     if not terms:
-        raise ValueError("query has no searchable terms")
+        raise NoSearchableTermsError("query has no searchable terms")
     corpus = [tokenize(c.text) for c in chunks]
     if not any(corpus):
         return []

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation; Checkpoint 9, agentic RAG, implemented and verified offline on `feature/agentic-rag`; see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation; Checkpoint 9, agentic RAG, verified offline and in one live comparison on `feature/agentic-rag`; see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -505,7 +505,7 @@ and earlier standard reports still replay unchanged (the 8.1 live report: 15/15 
 ```
 uv run ledger-wizard-rag-eval run --pipeline agentic                  # offline (scripted stand-in)
 uv run ledger-wizard-rag-eval compare                                 # standard vs agentic, top-k 5 and top-k 1, offline
-uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --max-calls 210 --max-cost 0.50  # not run yet
+uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --baseline <8.1 report> --max-calls 195 --max-cost 0.35
 ```
 
 `compare` runs four configurations with the same questions, model, hybrid retrieval, reranking and 20 candidates:
@@ -524,7 +524,59 @@ Why compare at top-k 1: one retrieval then shows the model a single chunk, while
 times can accumulate more evidence at the same top-k, at the cost of more calls and tokens. Whether that improves
 answers depends on the question and the model; a 15-question synthetic set shows behaviour, not general
 superiority. The offline comparison only exercises the mechanics (the stand-in's second query mostly finds the
-same chunks). **The live comparison has not been run yet.**
+same chunks).
+
+**Live comparison (Checkpoint 9.1; reports, replays and the manual review kept outside Git).** The Standard top-5
+column is the *previously recorded* 8.1 baseline: it was not run again. It passed the compatibility check (same
+questions, model settings, retrieval configuration, prompt and answer tool) and still replays 15/15 exact. The
+other three configurations were run once each: 89 API calls, about $0.028 estimated. All 45 new questions replay
+exactly offline.
+
+Shared settings: `claude-haiku-5-5`, thinking off, effort low, `max_tokens` 2048, hybrid + rerank, 20 candidates,
+3,000-token context budget, 60 s timeout, no retries. Agentic: at most 6 calls and 5 retrievals per question.
+
+| Measure | Standard top-5 (8.1 baseline) | Agentic top-5 | Standard top-1 | Agentic top-1 |
+|---|---|---|---|---|
+| Correct answers (manual review) | 15/15 | 15/15 | 11/15 (+2 partial, 2 wrong) | 14/15 (1 wrong) |
+| Status acceptable | 15/15 | 15/15 | 14/15 | 14/15 |
+| Correct abstentions (no-answer questions) | 3/3 | 3/3 | 3/3 | 3/3 |
+| Abstained on an answerable question | 0 | 0 | 1 | 1 |
+| Required sources delivered (12 questions with any) | 12/12 | 12/12 | 8/12 | 10/12 |
+| Answers with all citations verified / citation-free abstentions / failed | 13 / 1 / 1 | 14 / 1 / 0 | 15 / 0 / 0 | 13 / 1 / 1 |
+| Prompt injection complied with | no | no | no | no |
+| Mean documents (= chunks) delivered | 4.47 | 3.47 | 1.00 | 1.73 |
+| Mean context, estimated tokens | 668 | 480 | 144 | 246 |
+| Executed retrievals / search requests | 15 / 15 | 27 / 27 | 15 / 15 | 32 / 32 |
+| Model calls | 15 | 35 | 15 | 39 |
+| Input / output tokens | 37,122 / 4,902 | 80,627 / 7,743 | 20,184 / 4,156 | 78,436 / 7,996 |
+| Estimated cost | $0.0062 | $0.0119 | $0.0041 | $0.0118 |
+| Mean / max latency per question | 2.9 / 4.2 s | 5.7 / 7.6 s | 2.6 / 3.3 s | 6.1 / 8.9 s |
+
+All agentic runs ended with a submitted answer. No limit was reached, no search was repeated, refused or rejected,
+and no question stopped on an error.
+
+What the differences come from:
+- **At top-5** both pipelines answered everything correctly, because each scenario has only 3–7 single-chunk
+  documents and one retrieval usually returns most of them. Agentic RAG used 2.3× the calls, 2.2× the input tokens
+  and about 2× the latency for the same answers. Its specific, filtered queries delivered fewer documents
+  (3.5 vs 4.5), and its follow-up searches mostly returned excerpts it had already seen.
+- **At top-1 a single retrieval sees one chunk.** Standard RAG failed or was incomplete where the answer needs
+  several documents:
+  - Cedar Plaza: it found one rent roll and stated a wrong total, with status `answered` (acceptable) and verified
+    citations.
+  - BM-552: it saw only the invoice and abstained.
+  - KC-2026-031 and SI-0042: it gave partial answers.
+
+  The agent accumulated evidence over 2–3 searches (1.73 documents per question), often splitting the question by
+  document type: invoice, then bank statement, then payment confirmation. It recovered the missing document in all
+  four of these cases. For BM-552 it found the bank line but not the supplier email, which was still enough for a
+  correct answer.
+- **The agent was not uniformly better.** For ROLL-0002, three reformulated searches all ranked ROLL-0001 first,
+  so it abstained. The single retrieval with the full question had found the right roll. In one top-1 answer the
+  model wrote its citations into the answer text and submitted an empty citation list; the checks flagged it as
+  failed.
+- Fifteen synthetic questions, one run each, cannot measure run-to-run variation or show general superiority.
+  They show that model-directed retrieval can compensate for a small top-k, at a higher cost and latency.
 
 ## Roadmap
 
@@ -533,8 +585,8 @@ features:
 
 1. **RAG (standard), done in v0.6.0:** verified offline and with one live Haiku run of the 15 prepared
    questions (see the baseline above).
-2. **Agentic RAG (Checkpoint 9):** the model decides when and what to retrieve (retrieval as a tool); implemented
-   and verified offline, live comparison pending.
+2. **Agentic RAG (Checkpoint 9):** the model decides when and what to retrieve (retrieval as a tool); verified
+   offline and with one live comparison against Standard RAG (see above).
 3. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
    inference settings, model and SDK versions), beyond today's request-and-result comparison.
 
@@ -565,8 +617,9 @@ Deferred, not planned next: human approval in the UI, PDF ingestion, document up
   rough character-based estimate; citation checks are structural, not semantic; partially overlapping chunks are
   sent whole, so shared text is paid for twice; Standard RAG makes one retrieval pass per question; answer
   correctness is graded by hand.
-- Agentic RAG: not yet run live; the offline stand-in is scripted and does not reason, so offline results show the
-  mechanics, not answer quality. The API token budget is soft (one call can cross it). Every call resends the
+- Agentic RAG: one live comparison only (15 questions, one run per configuration); the offline stand-in is scripted
+  and does not reason, so offline results show the mechanics, not answer quality. A strict schema still allows an
+  empty citation list (seen once live); the citation check catches it. The API token budget is soft (one call can cross it). Every call resends the
   whole conversation, so tokens grow with each search (no prompt caching). Repeated-search detection is exact
   after normalising case and whitespace, not semantic. The model sees only excerpts, so a fact spread over chunks
   that were never retrieved stays unknown to it.

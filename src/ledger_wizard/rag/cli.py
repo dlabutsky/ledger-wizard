@@ -1,13 +1,21 @@
-"""``ledger-wizard-rag-eval``: run, replay or revalidate the RAG question-answering evaluation.
+"""``ledger-wizard-rag-eval``: run, compare, replay or revalidate the RAG question-answering evaluation.
 
-    ledger-wizard-rag-eval run [--top-k 5] [--candidates 20] [--mode hybrid] [--no-rerank] [--budget 3000]
-                               [--ids ID,ID] [--max-calls 15] [--max-cost 0.10] [--out-dir DIR]
-    ledger-wizard-rag-eval run --live --authorize-live-api-calls ...      (real Claude calls; costs apply)
-    ledger-wizard-rag-eval replay REPORT.json [--save]                    (recorded responses, no API call)
-    ledger-wizard-rag-eval revalidate REPORT.json                         (citations only, no models)
+    ledger-wizard-rag-eval run [--pipeline standard|agentic] [--top-k 5] [--candidates 20] [--mode hybrid]
+                               [--no-rerank] [--budget 3000] [--ids ID,ID] [--max-calls 15] [--max-cost 0.10]
+                               [--max-llm-calls 6] [--max-searches 5] [--token-budget 30000] [--out-dir DIR]
+    ledger-wizard-rag-eval compare [same options, without --pipeline/--top-k] [--baseline REPORT.json]
+                                   (standard vs agentic, top-k 5 and 1; a recorded standard top-k 5 report
+                                    can stand in for that configuration instead of being run again)
+    ledger-wizard-rag-eval run|compare --live --authorize-live-api-calls ...   (real Claude calls; costs apply)
+    ledger-wizard-rag-eval replay REPORT.json [--save]                       (recorded responses, no API call)
+    ledger-wizard-rag-eval revalidate REPORT.json                            (citations only, no models)
 
-Mock generation is the default. Retrieval uses the real embedding model and reranker over an in-memory
-Qdrant (never the server's collections). Reports are written outside Git (default ~/.ledgerwizard/rag_eval).
+Mock generation is the default (Standard RAG: ``ExtractiveMockClient``; Agentic RAG: ``AgenticMockClient``).
+Retrieval uses the real embedding model and reranker over an in-memory Qdrant (never the server's
+collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``); the cost limit
+is checked against an estimate from the configured prices, not a provider billing limit. Live calls are never
+retried automatically (SDK retries 0, RAG timeout). An API error stops the run (``compare``: all of it).
+Reports are written outside Git (default ~/.ledgerwizard/rag_eval).
 """
 
 from __future__ import annotations
@@ -20,6 +28,7 @@ from pathlib import Path
 from ledger_wizard.agent.llm import LiveClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
+from ledger_wizard.rag.agentic import AgenticMockClient
 from ledger_wizard.rag.evaluation import (
     DATASET,
     RunConfig,
@@ -27,6 +36,7 @@ from ledger_wizard.rag.evaluation import (
     load_questions,
     replay_report,
     revalidate_report,
+    run_comparison,
     run_evaluation,
 )
 from ledger_wizard.rag.generation import ExtractiveMockClient
@@ -46,23 +56,40 @@ def _load_report(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _summary_line(s: dict) -> str:
+    of = f"/{s['required_sources_questions']}" if "required_sources_questions" in s else ""
+    return (f"status acceptable {s['status_acceptable']}/{s['questions']} | sources retrieved "
+            f"{s['required_sources_retrieved']}{of} | in context {s['required_sources_in_context']}{of} | "
+            "citations verified "
+            f"{s['citations_all_verified']}, abstentions without citations {s['citation_free_abstentions']}, failed "
+            f"{s['citations_failed']} | answer correctness: {s['answer_correctness']}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ledger-wizard-rag-eval", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="ask every dataset question once (mock by default)")
-    run.add_argument("--live", action="store_true", help="use the real model (needs --authorize-live-api-calls)")
-    run.add_argument("--authorize-live-api-calls", action="store_true")
-    run.add_argument("--mode", choices=["dense", "bm25", "hybrid"], default="hybrid")
-    run.add_argument("--no-rerank", action="store_true")
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--live", action="store_true", help="use the real model (needs --authorize-live-api-calls)")
+    shared.add_argument("--authorize-live-api-calls", action="store_true")
+    shared.add_argument("--mode", choices=["dense", "bm25", "hybrid"], default="hybrid")
+    shared.add_argument("--no-rerank", action="store_true")
+    shared.add_argument("--candidates", type=int, default=20)
+    shared.add_argument("--rrf-k", type=int, default=60)
+    shared.add_argument("--budget", type=int, default=3000, help="context budget in estimated tokens")
+    shared.add_argument("--max-calls", type=int, default=15, help="API calls for the whole run (live)")
+    shared.add_argument("--max-cost", type=float, default=0.10)
+    shared.add_argument("--max-llm-calls", type=int, default=6, help="agentic: model calls per question")
+    shared.add_argument("--max-searches", type=int, default=5, help="agentic: searches per question")
+    shared.add_argument("--token-budget", type=int, default=30_000, help="agentic: API tokens per question (soft)")
+    shared.add_argument("--ids", help="comma-separated question ids (default: all)")
+    shared.add_argument("--dataset", type=Path, default=DATASET)
+    shared.add_argument("--out-dir", type=Path, default=None)
+    run = sub.add_parser("run", parents=[shared], help="ask every dataset question once (mock by default)")
+    run.add_argument("--pipeline", choices=["standard", "agentic"], default="standard")
     run.add_argument("--top-k", type=int, default=5)
-    run.add_argument("--candidates", type=int, default=20)
-    run.add_argument("--rrf-k", type=int, default=60)
-    run.add_argument("--budget", type=int, default=3000, help="context budget in estimated tokens")
-    run.add_argument("--max-calls", type=int, default=15)
-    run.add_argument("--max-cost", type=float, default=0.10)
-    run.add_argument("--ids", help="comma-separated question ids (default: all)")
-    run.add_argument("--dataset", type=Path, default=DATASET)
-    run.add_argument("--out-dir", type=Path, default=None)
+    compare = sub.add_parser("compare", parents=[shared], help="Standard vs Agentic RAG at top-k 5 and top-k 1")
+    compare.add_argument("--baseline", type=Path, default=None,
+                         help="recorded Standard RAG report (top-k 5) to reuse instead of running it again")
     for name in ("replay", "revalidate"):
         p = sub.add_parser(name, help=f"{name} a saved report offline")
         p.add_argument("report", type=Path)
@@ -99,25 +126,46 @@ def main(argv: list[str] | None = None) -> int:
     if args.ids:
         wanted = set(args.ids.split(","))
         questions = [q for q in questions if q.id in wanted]
-    config = RunConfig(mode=args.mode, rerank=not args.no_rerank, top_k=args.top_k, candidates=args.candidates,
-                       rrf_k=args.rrf_k, context_budget=args.budget, generation="live" if args.live else "mock",
-                       max_calls=args.max_calls, max_cost_usd=args.max_cost)
+    config = RunConfig(mode=args.mode, rerank=not args.no_rerank, top_k=getattr(args, "top_k", 5),
+                       candidates=args.candidates, rrf_k=args.rrf_k, context_budget=args.budget,
+                       generation="live" if args.live else "mock", max_calls=args.max_calls,
+                       max_cost_usd=args.max_cost, pipeline=getattr(args, "pipeline", "standard"),
+                       max_llm_calls=args.max_llm_calls, max_searches=args.max_searches,
+                       token_budget=args.token_budget)
     client, embedder, scenarios = _index({q.scenario for q in questions})
 
-    def make_model_client():
-        if config.generation == "mock":
-            return ExtractiveMockClient()
-        return LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=settings.rag_max_retries)
+    def make_model_client(pipeline: str = config.pipeline):
+        if config.generation == "live":
+            return LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=config.sdk_max_retries)
+        return AgenticMockClient() if pipeline == "agentic" else ExtractiveMockClient()
 
-    report, path = run_evaluation(client, embedder, load_reranker() if config.rerank else None, scenarios,
-                                  questions, config, settings, make_model_client, args.dataset,
-                                  args.out_dir or default_out_dir())
-    s = report["grading"]["summary"]
-    print(f"{len(report['questions'])} question(s), {report['api_calls']} API call(s), est. cost "
+    reranker = load_reranker() if config.rerank else None
+    out_dir = args.out_dir or default_out_dir()
+    if args.command == "compare":
+        try:
+            summary, path = run_comparison(client, embedder, reranker, scenarios, questions, config, settings,
+                                           make_model_client, args.dataset, out_dir, baseline=args.baseline)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        for r in summary["runs"]:
+            head = f"{r['setting']:<10} top-k {r['top_k']} {r['pipeline']:<8} | "
+            if "not_run" in r:
+                print(head + f"not run: {r['not_run']}")
+                continue
+            s = r["summary"]
+            origin = f" (recorded baseline {r['recorded_baseline']})" if r.get("recorded_baseline") else ""
+            print(head + f"{r['questions']} question(s){origin}, {s['llm_calls']:g} LLM call(s), "
+                  f"{s['retrieval_calls']:g} retrieval(s), {s['mean_unique_chunks']} chunks/question, "
+                  f"${s['cost_usd']:.6f}{' | stopped: ' + r['stopped'] if r['stopped'] else ''}")
+            print(f"    {_summary_line(s)}")
+        print(f"comparison: {path}")
+        return 1 if summary.get("stopped") else 0
+    report, path = run_evaluation(client, embedder, reranker, scenarios, questions, config, settings,
+                                  make_model_client, args.dataset, out_dir)
+    print(f"{config.pipeline} RAG: {len(report['questions'])} question(s), {report['api_calls']} API call(s), "
+          f"est. cost "
           f"${report['total_estimated_cost_usd']:.6f}{' | stopped: ' + report['stopped'] if report['stopped'] else ''}")
-    print(f"status acceptable {s['status_acceptable']}/{s['questions']} | sources retrieved "
-          f"{s['required_sources_retrieved']} | in context {s['required_sources_in_context']} | citations verified "
-          f"{s['citations_all_verified']}, abstentions without citations {s['citation_free_abstentions']}, failed "
-          f"{s['citations_failed']} | answer correctness: {s['answer_correctness']}")
+    print(_summary_line(report["grading"]["summary"]))
     print(f"report: {path}")
     return 0

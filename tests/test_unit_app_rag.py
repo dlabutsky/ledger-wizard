@@ -6,9 +6,15 @@ from unittest.mock import MagicMock
 import pytest
 from conftest import make_context, make_documents
 from test_unit_app import fake_streamlit, texts
+from test_unit_agentic import Model, answer, search
+from test_unit_rag import LONG, message
+from test_unit_rag import SCENARIO as RAG_SCENARIO
+from test_unit_rag import ranked as rag_ranked
 
 import app
 from ledger_wizard.config import Settings
+from ledger_wizard.rag import agentic
+from ledger_wizard.rag.agentic import AgentConfig
 from ledger_wizard.rag.citations import CitationCheck
 from ledger_wizard.rag.context import build_context
 from ledger_wizard.rag.generation import Citation, RagAnswer
@@ -18,6 +24,8 @@ from ledger_wizard.retrieval.store import IndexStatus, SearchHit
 
 pytestmark = pytest.mark.unit
 MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
+STANDARD, AGENTIC = list(app.PIPELINE_LABELS)
+AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
 SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
 
 
@@ -59,11 +67,13 @@ def ui(monkeypatch):
     st.columns.side_effect = lambda spec: [col] * spec
     env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
                           result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
+                          pipeline=STANDARD, asked_agentic=[],
                           boxes={"Rerank": True, "I": False}, question="What is due?",
                           numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
                           model_cached=True, reranker_cached=True, load_error=None)
     st.text_input.side_effect = lambda label, **kw: env.question
-    st.radio.side_effect = lambda label, options, **kw: env.method if label == "Retrieval method" else env.generation
+    st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline}.get(
+        label, env.generation)
     st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
     st.button.side_effect = lambda label, **kw: env.clicks
     col.number_input.side_effect = lambda label, **kw: env.numbers[label]
@@ -89,7 +99,12 @@ def ui(monkeypatch):
     monkeypatch.setattr(app, "is_model_cached", lambda: env.model_cached)
     monkeypatch.setattr(app, "is_reranker_cached", lambda: env.reranker_cached)
     monkeypatch.setattr(app, "index_status", status)
+    def fake_ask_agentic(client, embedder, scenario, question, **kw):
+        env.asked_agentic.append((embedder, scenario.name, question, kw))
+        return env.result
+
     monkeypatch.setattr(app, "ask", fake_ask)
+    monkeypatch.setattr(app, "ask_agentic", fake_ask_agentic)
     return env
 
 
@@ -325,3 +340,84 @@ def test_context_rows_show_inclusion_overlaps_and_skips():
         (4, "", "no (budget)", "")]  # the overlapping chunk is sent whole, at its own offsets
     assert rows[2]["Est. tokens"] is None and rows[3]["Est. tokens"] > 0 and rows[3]["Rerank logit"] == 1.235
     assert (rows[1]["Dense rank"], rows[1]["BM25 rank"]) == (None, 1)
+
+
+# ------------------------------------------------------------------- Agentic RAG
+
+
+def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(context_budget=100)):
+    """A real AgenticResult over the RAG unit scenario: stubbed retrieval, scripted model."""
+    def fake_retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k,
+                      chunking, collection):
+        r = results.get(query, [])
+        return RetrievalResult(mode, True, r, len(r), {"retrieval": 1.0, "total": 1.0})
+
+    monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    return agentic.ask_agentic("qdrant", "embedder", RAG_SCENARIO, "What is due?", agent=agent, generation=gen,
+                               settings=Settings(), model_client=model, reranker="R")
+
+
+def test_agentic_pipeline_runs_ask_agentic_with_the_app_limits(ui):
+    ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
+    render(ui, click=True)
+    ((embedder, scenario, question, kw),) = ui.asked_agentic
+    assert ui.asked == [] and (embedder, scenario, question) == ("EMBEDDER", "unit", "What is due?")
+    assert kw["agent"] == AgentConfig(context_budget=3000) and (kw["top_k"], kw["candidates"], kw["mode"]) == (
+        5, 20, "hybrid")
+    assert "The model may search up to 5 times" in texts(ui.st.caption)
+    ui.pipeline, ui.generation = STANDARD, MOCK_LABEL  # switching the pipeline hides the answer
+    render(ui)
+    assert "press Ask to run again" in texts(ui.st.caption) and len(ui.asked_agentic) == 1
+
+
+def test_agentic_live_consent_covers_all_calls(ui):
+    ui.pipeline, ui.generation = AGENTIC, AGENTIC_LIVE
+    render(ui)
+    assert ui.st.checkbox.call_args_list[-1].args[0].startswith("I allow up to 6 live API calls to `claude-haiku-5-5`")
+    assert ui.st.checkbox.call_args_list[-1].kwargs["key"] == "rag_live_agentic_unit" and ask_disabled(ui)
+
+
+def test_agentic_result_shows_the_search_timeline_evidence_and_usage(ui, monkeypatch):
+    s1, s2 = rag_ranked("D009", 100, 200, 1, chunk=1), rag_ranked("D009", 0, 130, 2, chunk=0)
+    inside, late = rag_ranked("D009", 110, 190, 1, chunk=5), rag_ranked("D009", 180, 300, 2, chunk=2)
+    model = Model(message(search("rows")), message(search("rows")), message(search("balances", "memo")),
+                  message(answer(cites=[(s2.hit.chunk_id, LONG[85:115])])))
+    result = agentic_result(monkeypatch, model, {"rows": [s1, s2], "balances": [inside, late]})
+    ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
+    show(ui, result)
+    assert "**ANSWERED** · all submitted citations structurally verified" in texts(ui.st.success)
+    assert "scripted stand-in" in texts(ui.st.info)
+    expanders = texts(ui.st.expander)
+    assert "#1 · model call 1 · retrieved · “rows” · filter: none" in expanders
+    assert "#2 · model call 2 · repeated" in expanders and "#3 · model call 3 · retrieved · “balances” · filter: memo" in (
+        expanders)
+    assert "Repeated search: identical to #1" in texts(ui.st.warning)
+    assert [r["Shown to the model"] for r in app.search_rows(result.searches[0], result)] == [
+        "new excerpt S1", "new excerpt S2 (shares text with S1)"]
+    assert [r["Shown to the model"] for r in app.search_rows(result.searches[2], result)] == [
+        "already shown as S1", "not shown (evidence budget exhausted)"]
+    assert [(r["Source"], r["From search"], r["Shares text with"]) for r in app.evidence_rows(result)] == [
+        ("S1", 1, ""), ("S2", 1, "S1")]
+    captions = texts(ui.st.caption)
+    assert "hidden reasoning is not available and is not shown" in captions
+    assert "stopped because: the model submitted an answer" in captions
+    assert "2 excerpt(s), about 78 of 100 estimated tokens" in captions
+    assert "Model calls 4/6 · searches executed 2/5 (3 requested) · tool calls 4 · mock: no API call" in captions
+
+
+def test_agentic_failures_and_limits_are_never_shown_as_answers(ui, monkeypatch):
+    text = {"type": "text", "text": "hmm"}
+    ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
+    show(ui, agentic_result(monkeypatch, Model(message(text, stop="end_turn"), message(text, stop="end_turn")), {}))
+    assert "**GENERATION FAILED** — generation failed: the model stopped without submitting an answer" in texts(
+        ui.st.error)
+    assert "The model made no search." in texts(ui.st.caption)
+    ui.st.reset_mock()
+    ui.generation, ui.boxes["I"] = AGENTIC_LIVE, True
+    show(ui, agentic_result(monkeypatch, Model(message(search("rows"))), {}, gen="live", agent=AgentConfig(
+        max_llm_calls=1)))
+    assert "**LIMIT REACHED** — stopped at the max llm calls limit" in texts(ui.st.error)
+    ui.st.success.assert_not_called()
+    captions = texts(ui.st.caption)
+    assert "stopped because: model call limit reached" in captions
+    assert "1,200 in / 80 out tokens (from the API responses)" in captions

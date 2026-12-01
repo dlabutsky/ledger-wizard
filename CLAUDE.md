@@ -138,6 +138,16 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   latency docs (F11).
   Replay limitation: "exact" = identical request and result, not full environment reproduction (documents outside
   the supplied sources, inference settings, SDK/model versions are recorded, not compared).
-- Roadmap: Checkpoint 9 — Agentic RAG is next. The accounting scope is frozen.
+- Checkpoint 9 (Agentic RAG; branch feature/agentic-rag): implemented and verified offline, awaiting review; live
+  comparison not run. `rag/agentic.ask_agentic()`: plain loop, strict `search_documents(query, doc_type)` +
+  `submit_answer`; mode/rerank/candidates/top-k fixed by the app. Limits (`AgentConfig`): 6 model calls (hard),
+  5 searches (hard, parallel calls counted individually, refused without retrieval), 30,000 API tokens (soft,
+  checked before each call), 3,000 estimated evidence tokens cumulative (hard on the estimate). Evidence = whole
+  chunks actually shown, each once; repeated identical searches (normalized query + filter) are not retrieved
+  again; limit stops are `limit_reached`, never answers. `AgenticResult` extends `RagResult` (same report format).
+  Evaluation runner shared: `RunConfig.pipeline`, multi-call `ReplayClient`, extra grading metrics,
+  `run_comparison` / `ledger-wizard-rag-eval compare` (standard vs agentic, top-k 5 and 1). Standard RAG unchanged
+  (8.1 live report still replays 15/15 exact). Streamlit: pipeline selector + search timeline in the 💬 tab.
+- The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

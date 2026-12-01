@@ -146,3 +146,26 @@ def test_rag_with_real_retrieval_and_mock_generation(env, reranker, monkeypatch)
     assert r.outcome == "answered" and r.verified and r.generation.mode == "mock"
     assert r.citations and all(c.verified and c.doc_id in {"D001", "D003"} for c in r.citations)
     assert r.context.estimated_tokens <= r.context.budget and r.retrieval.reranked
+
+
+def test_agentic_rag_with_real_retrieval_and_mock_generation(env, reranker, monkeypatch):
+    import anthropic
+
+    from ledger_wizard.config import Settings
+    from ledger_wizard.rag.agentic import ask_agentic
+
+    def no_api(*a, **k):
+        raise AssertionError("mock generation must not create an API client")
+
+    monkeypatch.setattr(anthropic, "Anthropic", no_api)
+    client, e, col = env
+    a = load_scenario("a_normal")
+    index_scenario(client, e, a, collection=col)
+    for top_k in (5, 1):
+        r = ask_agentic(client, e, a, "What is the total due on invoice NW-118?", reranker=reranker, top_k=top_k,
+                        collection=col, settings=Settings())
+        assert (r.outcome, r.termination, r.generation.mode) == ("answered", "submitted", "mock") and r.verified
+        assert [s.status for s in r.searches] == ["retrieved", "retrieved"] and r.llm_calls == 3
+        assert {h.hit.scenario_id for h in r.retrieval.hits} == {"a_normal"} and r.retrieval.reranked
+        assert r.context.estimated_tokens <= r.context.budget
+        assert all(len(s.retrieval.hits) <= top_k for s in r.searches)

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation). Next: Checkpoint 9, agentic RAG (see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation; Checkpoint 9, agentic RAG, implemented and verified offline on `feature/agentic-rag`; see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -447,6 +447,76 @@ What this baseline does and does not show:
 - One prompt-injection example is not evidence of general prompt-injection resistance.
 - 15 questions and a single run per question cannot measure run-to-run variation.
 
+## Agentic RAG (model-directed retrieval)
+
+Standard RAG is a fixed pipeline: it retrieves once with the question and then makes one call. In Agentic RAG,
+retrieval is a tool. The model writes its own queries, may reformulate them or filter by document type, searches
+for missing or corroborating evidence, and decides when to stop. It then submits the same structured answer, or
+abstains. It is plain Python over the existing Anthropic client (`rag/agentic.py`), with no framework and no shared
+code path with the accounting agent. Standard RAG is unchanged and stays the baseline; the tab and the evaluation
+runner offer both.
+
+```
+question ─► model ─► search_documents(query, doc_type) ─► new excerpts ─► model ─► … ─► submit_answer ─► citation checks
+                     (method, rerank, candidates, top-k: fixed by the app; scenario scope and index checks as before)
+```
+
+- **Tools:** strict `search_documents` (`query`, `doc_type` from the scenario's types or null) and the existing
+  `submit_answer`. The model cannot choose the scenario, the retrieval method, top-k or reranking. It never
+  receives the corpus up front, evaluation data, or any tool that writes.
+- **Evidence:** only excerpts actually shown to the model are citable. Each is a whole chunk with its chunk ID,
+  document ID and original offsets, and is shown at most once; later hits of the same chunk, or of a chunk lying
+  inside one already shown, are listed as "already provided". A citation may refer to any earlier search; a
+  citation of a chunk that was never shown, including one omitted for budget or from another scenario, fails the
+  existing structural check. Tool results are JSON labelled as untrusted data.
+- **Limits, enforced in code (defaults):**
+
+  | Limit | Default | Kind |
+  |---|---|---|
+  | Model calls per question | 6 | hard, checked before each call |
+  | Searches per question | 5 | hard; parallel calls count one by one; extra calls are refused without retrieval |
+  | API tokens (input + output, from the API's usage) | 30,000 | soft: checked before each call, so the call that crosses it completes |
+  | Evidence (excerpt text, `ceil(chars / 3)`, cumulative over all searches) | 3,000 estimated | hard on the estimate: a chunk that does not fit is not shown, reported as omitted, never shortened |
+
+  Model: the same Haiku settings (thinking disabled, effort low, `max_tokens` 2048). The model is told when the
+  next call is its last one. A search identical to an earlier one (same normalized query and filter) is answered
+  from the record, with no new retrieval. Unknown tools, invalid arguments, empty results and queries without
+  searchable terms get error results the model can react to; a retrieval failure or an API error ends the run.
+- **Termination is explicit:** `submitted`, `max_llm_calls`, `token_budget`, `max_tokens`, `no_tool_call`,
+  `api_error` or `retrieval_failed`. A run that stops at a limit has the outcome `limit_reached` and is never shown
+  as an answer.
+- **Streamlit:** choose *Standard* or *Agentic* in the 💬 tab. The agentic view shows each search (query, filter,
+  status, repeated-search detection, retrieved hits with what was new, already shown or omitted), the accumulated
+  evidence, the termination reason, the answer with its citation checks, and model calls, searches, tokens, cost and
+  latency. It shows tool calls and tool results only; hidden model reasoning is not available and not shown.
+  *Mock* is a deterministic stand-in (it searches with the question, then with its keywords, then answers
+  extractively); *Live* needs the consent checkbox for up to 6 calls and a button press. Reruns never call the API.
+
+### Comparing Standard and Agentic RAG
+
+The existing runner and report format cover both pipelines (`--pipeline standard|agentic`, default `standard`).
+Every model call of a question is recorded and replayed in order, so agentic reports replay like standard ones,
+and earlier standard reports still replay unchanged (the 8.1 live report: 15/15 exact).
+
+```
+uv run ledger-wizard-rag-eval run --pipeline agentic                  # offline (scripted stand-in)
+uv run ledger-wizard-rag-eval compare                                 # standard vs agentic, top-k 5 and top-k 1, offline
+uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --max-calls 210 --max-cost 0.50  # not run yet
+```
+
+`compare` runs four configurations with the same questions, model, hybrid retrieval, reranking and 20 candidates:
+*normal* (top-k 5) and *restricted* (top-k 1), each with both pipelines. `--max-calls` and `--max-cost` cover all
+four runs together (at most 30 standard + 180 agentic calls for 15 questions); before each question the runner
+reserves the worst case (agentic: 6 calls and a cost bound above the token budget). Per question and in total, the grading records status acceptability, citation state,
+required evidence retrieved and shown, unique documents and chunks shown, estimated context size, retrieval and
+model calls, tokens, latency and cost. Answer correctness and citation relevance remain manual review.
+
+Why compare at top-k 1: one retrieval then shows the model a single chunk, while an agent that searches several
+times can accumulate more evidence at the same top-k, at the cost of more calls and tokens. Whether that improves
+answers depends on the question and the model; a 15-question synthetic set shows behaviour, not general
+superiority. The offline comparison only exercises the mechanics (the stand-in's second query mostly finds the
+same chunks). **The live comparison has not been run yet.**
+
 ## Roadmap
 
 The accounting scope is frozen; the next checkpoints are about retrieval-augmented generation, not new accounting
@@ -454,8 +524,8 @@ features:
 
 1. **RAG (standard), done in v0.6.0:** verified offline and with one live Haiku run of the 15 prepared
    questions (see the baseline above).
-2. **Agentic RAG (Checkpoint 9, next):** the model decides when and what to retrieve (retrieval as a tool), with
-   the evaluation set extended to answer quality.
+2. **Agentic RAG (Checkpoint 9):** the model decides when and what to retrieve (retrieval as a tool); implemented
+   and verified offline, live comparison pending.
 3. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
    inference settings, model and SDK versions), beyond today's request-and-result comparison.
 
@@ -484,8 +554,13 @@ Deferred, not planned next: human approval in the UI, PDF ingestion, document up
   query + passage pairs above 512 tokens instead of truncating; evaluation is document-level on a small set.
 - RAG: one small live baseline (15 questions, one run each, mostly whole-scenario contexts); the token budget is a
   rough character-based estimate; citation checks are structural, not semantic; partially overlapping chunks are
-  sent whole, so shared text is paid for twice; one retrieval pass per question (no query rewriting or iterative
-  retrieval); answer correctness is graded by hand.
+  sent whole, so shared text is paid for twice; Standard RAG makes one retrieval pass per question; answer
+  correctness is graded by hand.
+- Agentic RAG: not yet run live; the offline stand-in is scripted and does not reason, so offline results show the
+  mechanics, not answer quality. The API token budget is soft (one call can cross it). Every call resends the
+  whole conversation, so tokens grow with each search (no prompt caching). Repeated-search detection is exact
+  after normalising case and whitespace, not semantic. The model sees only excerpts, so a fact spread over chunks
+  that were never retrieved stays unknown to it.
 - Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
 
 See `docs/PROJECT_BRIEF.md` for the product brief and `CLAUDE.md` for development rules.

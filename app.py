@@ -5,6 +5,7 @@ Structure: pure row builders (tables as lists of dicts) + small render functions
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
 from decimal import Decimal
@@ -32,6 +33,7 @@ from ledger_wizard.retrieval.search import (
     retrieve,
 )
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
+from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.traces import default_trace_dir, list_traces
@@ -623,6 +625,21 @@ GENERATION_LABELS: dict[str, Generation] = {
 }
 OUTCOME_LABEL = {"answered": "ANSWERED", "insufficient_evidence": "INSUFFICIENT EVIDENCE",
                  "conflicting_evidence": "CONFLICTING EVIDENCE"}
+PIPELINE_LABELS = {
+    "Standard RAG (fixed pipeline: one retrieval with the question, one model call)": "standard",
+    "Agentic RAG (the model writes its own searches, then answers)": "agentic",
+}
+AGENT = AgentConfig()  # app-side limits for Agentic RAG (the context budget comes from the input below)
+AGENTIC_GENERATION_LABELS: dict[str, Generation] = {
+    "Mock (offline, scripted stand-in: two searches, then an extractive answer; no API call)": "mock",
+    f"Live (Claude; up to {AGENT.max_llm_calls} API calls, costs apply)": "live",
+}
+TERMINATION_LABEL = {
+    "submitted": "the model submitted an answer", "max_llm_calls": "model call limit reached",
+    "token_budget": "API token budget reached", "max_tokens": "a response was cut off at max_tokens",
+    "no_tool_call": "the model stopped without answering", "api_error": "API error",
+    "retrieval_failed": "retrieval failed",
+}
 
 
 def rag_context_rows(result: RagResult) -> list[dict]:
@@ -649,40 +666,11 @@ def _render_rag_result(result: RagResult) -> None:
     gen = result.generation
     st.caption(f"Retrieval: {result.mode}{' + rerank' if result.reranked else ''} · generation: "
                f"{f'{gen.mode} `{gen.model}`' if gen else 'not run'} · decided by: {result.decided_by}")
-    if result.outcome in ("retrieval_failed", "generation_failed"):
-        st.error(f"**{result.outcome.replace('_', ' ').upper()}** — {result.error}")
-    else:
-        label = OUTCOME_LABEL[result.outcome]
-        if result.decided_by == "pipeline":
-            st.warning(f"**{label}** (decided before generation; no model call) — {result.answer.answer}")
-        elif result.citation_problems:
-            st.error(f"**{label}, but the citations failed verification — do not rely on this answer.** "
-                     + " ".join(result.citation_problems))
-            st.markdown(f"> {result.answer.answer}")
-        else:
-            state = ("all submitted citations structurally verified" if result.citation_state == "verified"
-                     else "no citations (abstention)")
-            (st.success if result.outcome == "answered" else st.warning)(f"**{label}** · {state}")
-            st.markdown(f"> {result.answer.answer}")
+    _render_answer(result)
     if gen and gen.mode == "mock":
         st.info("Mock generation: a deterministic extractive stand-in that quotes the best-matching source line. "
                 "It is not a language model; token counts and cost are 0.")
-
-    if result.citations:
-        st.markdown("**Citations**")
-        for c in result.citations:
-            where = f"{c.doc_id} · chars {c.char_start}–{c.char_end}" if c.char_start is not None else (c.doc_id or "?")
-            with st.expander(f"{'✅' if c.verified else '❌'} {where} · “{c.quote[:80]}”"):
-                if c.problem:
-                    st.error(c.problem)
-                source = result.context.source(c.chunk_id)
-                if source:
-                    st.code(source.text, language=None)
-                st.json({"chunk_id": c.chunk_id, "quote": c.quote, "verified": c.verified})
-    if result.answer is not None and result.decided_by == "model":
-        st.caption("Citation verification is structural: the chunk was provided and the quote occurs at the stated "
-                   "offsets of the current document. It does not prove that every claim in the answer follows from "
-                   "the quotes.")
+    _render_citations(result)
 
     if result.retrieval is not None:
         st.markdown("**Retrieved context**")
@@ -705,6 +693,118 @@ def _render_rag_result(result: RagResult) -> None:
                "this estimate).")
 
 
+def _render_answer(result: RagResult) -> None:
+    """The outcome banner and the answer, shared by Standard and Agentic RAG."""
+    if result.outcome in ("retrieval_failed", "generation_failed", "limit_reached"):
+        st.error(f"**{result.outcome.replace('_', ' ').upper()}** — {result.error}")
+    else:
+        label = OUTCOME_LABEL[result.outcome]
+        if result.decided_by == "pipeline":
+            st.warning(f"**{label}** (decided before generation; no model call) — {result.answer.answer}")
+        elif result.citation_problems:
+            st.error(f"**{label}, but the citations failed verification — do not rely on this answer.** "
+                     + " ".join(result.citation_problems))
+            st.markdown(f"> {result.answer.answer}")
+        else:
+            state = ("all submitted citations structurally verified" if result.citation_state == "verified"
+                     else "no citations (abstention)")
+            (st.success if result.outcome == "answered" else st.warning)(f"**{label}** · {state}")
+            st.markdown(f"> {result.answer.answer}")
+
+
+def _render_citations(result: RagResult) -> None:
+    if result.citations:
+        st.markdown("**Citations**")
+        for c in result.citations:
+            where = f"{c.doc_id} · chars {c.char_start}–{c.char_end}" if c.char_start is not None else (c.doc_id or "?")
+            with st.expander(f"{'✅' if c.verified else '❌'} {where} · “{c.quote[:80]}”"):
+                if c.problem:
+                    st.error(c.problem)
+                source = result.context.source(c.chunk_id)
+                if source:
+                    st.code(source.text, language=None)
+                st.json({"chunk_id": c.chunk_id, "quote": c.quote, "verified": c.verified})
+    if result.answer is not None and result.decided_by == "model":
+        st.caption("Citation verification is structural: the chunk was provided and the quote occurs at the stated "
+                   "offsets of the current document. It does not prove that every claim in the answer follows from "
+                   "the quotes.")
+
+
+def search_rows(record: SearchRecord, result: AgenticResult) -> list[dict]:
+    """The hits of one agentic search and what the model was shown of each."""
+    rows = []
+    for h in record.retrieval.hits:
+        c = h.hit
+        source = next((s for s in result.context.sources if s.doc_id == c.doc_id
+                       and s.char_start <= c.char_start and c.char_end <= s.char_end), None)
+        if c.chunk_id in record.omitted_for_budget:
+            shown = "not shown (evidence budget exhausted)"
+        elif source.label in record.delivered:
+            shown = f"new excerpt {source.label}" + (f" (shares text with {', '.join(source.overlaps)})"
+                                                    if source.overlaps else "")
+        else:
+            shown = f"already shown as {source.label}"
+        rows.append({"Rank": h.rank, "Document": c.doc_id, "Type": c.doc_type or "",
+                     "Chars": f"{c.char_start}–{c.char_end}", "Shown to the model": shown,
+                     "Excerpt": " ".join(c.text.split())[:120], "Score": round(h.score, 4)})
+    return rows
+
+
+def evidence_rows(result: AgenticResult) -> list[dict]:
+    """Every excerpt delivered to the model during the run (the citable evidence)."""
+    first = {label: s.number for s in result.searches for label in s.delivered}
+    return [{"Source": s.label, "From search": first.get(s.label), "Document": s.doc_id, "Type": s.doc_type or "",
+             "Chars": f"{s.char_start}–{s.char_end}", "Est. tokens": s.estimated_tokens,
+             "Shares text with": ", ".join(s.overlaps)} for s in result.context.sources]
+
+
+def _render_agentic_result(result: AgenticResult) -> None:
+    st.markdown(f"**Question:** {result.question}")
+    gen, cfg = result.generation, result.config
+    st.caption(f"Agentic RAG · each search: {result.mode}{' + rerank' if result.reranked else ''}, top-k "
+               f"{cfg['top_k']} of {cfg['candidates']} candidates (fixed by the app) · generation: {gen.mode} "
+               f"`{gen.model}` · stopped because: {TERMINATION_LABEL.get(result.termination, result.termination)}")
+    _render_answer(result)
+    if gen.mode == "mock":
+        st.info("Mock generation: a deterministic scripted stand-in (it searches with the question, searches again "
+                "with its keywords, then quotes the best-matching excerpt). It is not a language model; token counts "
+                "and cost are 0.")
+    _render_citations(result)
+
+    st.markdown("**Search timeline**")
+    st.caption("Each search the model requested, in order, and what the tool returned. Only tool calls and tool "
+               "results are shown; the model's hidden reasoning is not available and is not shown.")
+    if not result.searches:
+        st.caption("The model made no search.")
+    for s in result.searches:
+        title = (f"#{s.number} · model call {s.llm_call} · {s.status} · “{s.query[:80]}” · filter: "
+                 f"{s.doc_type or 'none'}")
+        with st.expander(title):
+            if s.repeat_of is not None:
+                st.warning(f"Repeated search: identical to #{s.repeat_of} (same query and filter); not retrieved again.")
+            if s.note:
+                st.caption(s.note)
+            if s.retrieval is not None and s.retrieval.hits:
+                st.dataframe(search_rows(s, result), hide_index=True)
+    st.markdown("**Accumulated evidence shown to the model**")
+    ctx = result.context
+    if ctx.sources:
+        st.dataframe(evidence_rows(result), hide_index=True)
+    st.caption(f"{len(ctx.sources)} excerpt(s), about {ctx.estimated_tokens} of {ctx.budget} estimated tokens "
+               "(characters / 3), cumulative over all searches. Excerpts are whole chunks, each shown once; a chunk "
+               "that does not fit is not shown and cannot be cited. Citations are checked against this evidence only.")
+    executed = sum(s.status in ("retrieved", "no_terms", "failed") for s in result.searches)
+    tokens = ("mock: no API call, 0 tokens, $0" if gen.mode == "mock" else
+              f"{gen.input_tokens:,} in / {gen.output_tokens:,} out tokens (from the API responses) · est. cost "
+              f"${gen.est_cost_usd:.6f}")
+    t = result.timings_ms
+    st.caption(f"Model calls {result.llm_calls}/{cfg['max_llm_calls']} · searches executed {executed}/"
+               f"{cfg['max_searches']} ({len(result.searches)} requested) · tool calls {result.tool_calls} · {tokens} "
+               f"(token budget {cfg['token_budget']:,}, checked before each call) · latency: retrieval "
+               f"{t.get('retrieval', 0):.0f} ms · generation {t.get('generation', 0):.0f} ms · total "
+               f"{t.get('total', 0):.0f} ms")
+
+
 def render_rag(scenario: Scenario, settings: Settings) -> None:
     chunking = ChunkingConfig()
     st.caption("Question answering over this scenario's indexed documents: retrieve → build a budgeted context → one "
@@ -724,6 +824,13 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                    "tab first.")
         return
 
+    pipeline = PIPELINE_LABELS[st.radio("Pipeline", list(PIPELINE_LABELS), key=f"rag_pipeline_{scenario.name}")]
+    agentic = pipeline == "agentic"
+    if agentic:
+        st.caption(f"The model may search up to {AGENT.max_searches} times (query and document-type filter of its "
+                   f"choice) within {AGENT.max_llm_calls} model calls and an API token budget of "
+                   f"{AGENT.token_budget:,}; the retrieval method, reranking, top-k and candidate depth below are "
+                   "fixed by the app. The context budget is cumulative over all searches.")
     question = st.text_input("Question", key=f"rag_question_{scenario.name}")
     mode = MODE_LABELS[st.radio("Retrieval method", list(MODE_LABELS), index=2, horizontal=True,
                                 key=f"rag_mode_{scenario.name}")]
@@ -735,16 +842,18 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                                      step=1, key=f"rag_candidates_{scenario.name}"))
     budget = int(c3.number_input("Context budget (estimated tokens)", min_value=100, max_value=20000,
                                  value=DEFAULT_CONTEXT_BUDGET, step=100, key=f"rag_budget_{scenario.name}"))
-    generation = GENERATION_LABELS[st.radio("Answer generation", list(GENERATION_LABELS),
-                                            key=f"rag_generation_{scenario.name}")]
+    labels = AGENTIC_GENERATION_LABELS if agentic else GENERATION_LABELS
+    suffix = "_agentic" if agentic else ""
+    generation = labels[st.radio("Answer generation", list(labels), key=f"rag_generation{suffix}_{scenario.name}")]
+    calls = f"up to {AGENT.max_llm_calls} live API calls" if agentic else "one live API call"
     live_allowed = generation == "mock" or st.checkbox(
-        f"I allow one live API call to `{settings.model}` (thinking {settings.thinking}, effort {settings.effort}, "
-        f"max_tokens {settings.max_tokens})", value=False, key=f"rag_live_{scenario.name}")
+        f"I allow {calls} to `{settings.model}` (thinking {settings.thinking}, effort {settings.effort}, "
+        f"max_tokens {settings.max_tokens})", value=False, key=f"rag_live{suffix}_{scenario.name}")
     models_ready = (mode == "bm25" or is_model_cached()) and (not rerank or is_reranker_cached())
     if not models_ready:
         st.info("A required model is not in the local cache. Allow its one-time download in the 🔎 Semantic search tab.")
     params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
-              "candidates": candidates, "budget": budget, "generation": generation}
+              "candidates": candidates, "budget": budget, "generation": generation, "pipeline": pipeline}
 
     if st.button("Ask", type="primary", disabled=not (live_allowed and models_ready)):
         if not params["question"]:
@@ -758,19 +867,29 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
             except Exception as exc:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
-                st.session_state[RAG_KEY] = {**params, "result": ask(
-                    client, embedder, scenario, params["question"], mode=mode, reranker=reranker, top_k=top_k,
-                    candidates=candidates, context_budget=budget, generation=generation, settings=settings,
-                    chunking=chunking)}
+                if agentic:
+                    result = ask_agentic(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
+                                         top_k=top_k, candidates=candidates,
+                                         agent=dataclasses.replace(AGENT, context_budget=budget),
+                                         generation=generation, settings=settings, chunking=chunking)
+                else:
+                    result = ask(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
+                                 top_k=top_k, candidates=candidates, context_budget=budget, generation=generation,
+                                 settings=settings, chunking=chunking)
+                st.session_state[RAG_KEY] = {**params, "result": result}
 
     stored = st.session_state.get(RAG_KEY)
     if not stored or stored["scenario"] != scenario.name:
         return
-    if any(stored[k] != v for k, v in params.items()):
+    if any(stored.get(k) != v for k, v in params.items()):
         st.caption("The question or settings changed since the last answer; press Ask to run again "
                    "(nothing is sent automatically).")
         return
-    _render_rag_result(stored["result"])
+    result = stored["result"]
+    if isinstance(result, AgenticResult):
+        _render_agentic_result(result)
+    else:
+        _render_rag_result(result)
 
 
 def main() -> None:

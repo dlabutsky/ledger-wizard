@@ -340,7 +340,9 @@ question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─►
 - **Structured answer:** a strict `submit_answer` tool with `status` (`answered`, `insufficient_evidence`,
   `conflicting_evidence`), `answer` and `citations` (`chunk_id`, verbatim `quote`). It reuses the agent's
   Anthropic client and settings: the cheapest Haiku, thinking disabled, effort low, `max_tokens` from `.env`. The
-  model may abstain; there is no relevance-score threshold. If nothing is retrieved or no source fits the budget,
+  model may abstain; there is no relevance-score threshold. Simple arithmetic (a sum or difference) is allowed
+  only on amounts the sources state; every operand must be cited and the result marked as calculated. Missing
+  operands, assumptions or facts are never invented. If nothing is retrieved or no source fits the budget,
   the pipeline abstains itself and makes no model call.
 - **Citation checks (structural):** the cited chunk was among the sources sent, the quote occurs in it (ignoring
   whitespace and case), and its offsets in the current document still hold. An `answered` or

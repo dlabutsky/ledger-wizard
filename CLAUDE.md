@@ -122,5 +122,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   ScriptedClient, live = `LiveClient`) → `rag/citations.check_citations` (structural only). Outcomes: answered,
   insufficient_evidence, conflicting_evidence, retrieval_failed, generation_failed; `decided_by` model / pipeline /
   error. Streamlit tab "💬 Ask documents (RAG)".
+  8.1: the prompt allows simple arithmetic only on explicitly stated amounts (operands cited, result marked as
+  calculated); the q1-cedar-rolls reference answer includes the calculated total GBP 16,839.86.
 - Roadmap: live RAG verification (needs approval), then agentic RAG. The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.

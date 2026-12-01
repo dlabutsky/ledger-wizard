@@ -65,6 +65,20 @@ def test_dataset_covers_every_required_case_and_matches_the_documents():
             assert len(q["expected_sources"]) >= 2, q["id"]
 
 
+def test_calculated_reference_total_matches_the_original_documents():
+    """q1-cedar-rolls: the reference total must be the sum of the amounts the two Cedar Plaza rent rolls state."""
+    import re
+    from decimal import Decimal
+    q = next(q for q in questions() if q["id"] == "q1-cedar-rolls")
+    docs = {d.doc_id: d.text for d in load_scenario(q["scenario"]).documents}
+    cedar = sorted(d for d, text in docs.items() if "Property: Cedar Plaza" in text)
+    assert cedar == sorted(q["expected_sources"]) == ["D004", "D006"]
+    amounts = [Decimal(re.search(r"Total Rent: GBP ([\d,]+\.\d\d)", docs[d]).group(1).replace(",", "")) for d in cedar]
+    total = sum(amounts, Decimal(0))
+    assert total == Decimal("16839.86") and f"{total:,}" in q["expected_answer"]
+    assert "calculated" in q["expected_answer"]
+
+
 def test_every_dataset_question_runs_offline_and_no_expectation_reaches_the_model(indexed, monkeypatch):
     client, embedder, scenarios = indexed
     RecordingScriptedClient.sent = []

@@ -66,7 +66,7 @@
      "expected_sources": ["D007"]},
     {"id": "q1-cedar-rolls", "scenario": "fb_cov_pro_q1_0080", "category": "multi_document",
      "question": "Which rent rolls are for Cedar Plaza, and what is the total rent across them?",
-     "acceptable_statuses": ["answered"], "expected_answer": "ROLL-0002 (GBP 11,263.15) and ROLL-0004 (GBP 5,576.71); the documents state no combined total",
+     "acceptable_statuses": ["answered"], "expected_answer": "ROLL-0002 (GBP 11,263.15, D004) and ROLL-0004 (GBP 5,576.71, D006); calculated total GBP 16,839.86 (11,263.15 + 5,576.71), which no document states directly",
      "expected_sources": ["D004", "D006"]}
   ]
 }

@@ -130,6 +130,17 @@ def test_prompt_separates_instructions_question_and_untrusted_sources():
         assert rule in SYSTEM_PROMPT
 
 
+def test_prompt_allows_only_simple_arithmetic_on_stated_amounts_with_cited_operands():
+    for rule in ("Simple arithmetic (such as a sum or difference) is allowed only on amounts the sources state "
+                 "explicitly", "Cite the source of every operand", "mark the result as calculated",
+                 "Never invent a missing operand, assumption or financial fact", "do not guess"):
+        assert rule in SYSTEM_PROMPT
+    assert "do not calculate amounts that no source states" not in SYSTEM_PROMPT  # the old, contradictory rule
+    # general rules only: no scenario identifiers, amounts or document IDs in the runtime prompt
+    import re
+    assert not re.search(r"\d{2,}|D0\d\d|ROLL-|Cedar|GBP|EUR", SYSTEM_PROMPT)
+
+
 def test_answer_tool_is_strict_and_closed():
     schema = ANSWER_TOOL["input_schema"]
     assert ANSWER_TOOL["strict"] is True and schema["additionalProperties"] is False

@@ -421,3 +421,15 @@ def test_agentic_failures_and_limits_are_never_shown_as_answers(ui, monkeypatch)
     captions = texts(ui.st.caption)
     assert "stopped because: model call limit reached" in captions
     assert "1,200 in / 80 out tokens (from the API responses)" in captions
+
+
+def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypatch):
+    s1 = rag_ranked("D009", 100, 200, 1, chunk=1)
+    model = Model(message(search("rows")), TimeoutError("slow"))
+    result = agentic_result(monkeypatch, model, {"rows": [s1]})
+    ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
+    show(ui, result)
+    assert "1 retrieved excerpt(s) never reached the model" in texts(ui.st.warning)
+    assert [r["Shown to the model"] for r in app.search_rows(result.searches[0], result)] == [
+        "retrieved as S1, never delivered (the run ended first)"]
+    assert app.evidence_rows(result) == []

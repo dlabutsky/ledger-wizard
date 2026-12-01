@@ -20,8 +20,11 @@ Limits, enforced in code (defaults are conservative and configurable):
   estimate (characters / 3). A chunk is delivered only if the running total stays within it; otherwise it is
   reported as omitted, is never shown and cannot be cited.
 
-Evidence: only chunks actually delivered to the model form the citable context. A chunk is delivered whole,
-once, with its own chunk ID and original offsets; a chunk returned again, or lying inside one already
+Evidence: only chunks actually delivered to the model form the citable context. A retrieved chunk is first
+*pending*: it is in a tool result that has not been sent yet. It counts as delivered only once a following model
+request containing that tool result succeeds. If the run ends first (a retrieval failure later in the same
+parallel group, an API error, a limit), it stays *undelivered*: reported, never citable. The evidence budget
+counts delivered and pending chunks. A chunk is delivered whole, once, with its own chunk ID and original offsets; a chunk returned again, or lying inside one already
 delivered, is reported as "already provided". Identical repeated searches (same normalized query and filter)
 are answered from the record without retrieving again. A turn that combines ``search_documents`` with
 ``submit_answer`` is rejected as a whole (nothing runs, the answer is not accepted): an answer may cite only
@@ -122,7 +125,8 @@ class SearchRecord:
     note: str = ""
     repeat_of: int | None = None
     retrieval: RetrievalResult | None = None
-    delivered: list[str] = field(default_factory=list)  # labels of excerpts newly shown to the model
+    delivered: list[str] = field(default_factory=list)  # labels of new excerpts that reached the model
+    undelivered: list[str] = field(default_factory=list)  # labels of new excerpts whose tool result was never sent
     already_provided: list[str] = field(default_factory=list)  # labels of excerpts shown earlier
     omitted_for_budget: list[str] = field(default_factory=list)  # chunk ids not shown (evidence budget)
 
@@ -132,6 +136,7 @@ class AgenticResult(RagResult):
     """A ``RagResult`` (same answer, citations, context and usage fields) plus the agent's trajectory.
 
     ``context`` holds every excerpt delivered to the model during the run; citations are checked against it.
+    ``undelivered`` holds excerpts that were retrieved but whose tool result never reached the model.
     ``retrieval`` merges the hits of all executed searches (for grading). ``outcome`` may also be
     ``limit_reached``, which is never a completed answer.
     """
@@ -143,6 +148,7 @@ class AgenticResult(RagResult):
     llm_calls: int = 0
     tool_calls: int = 0
     config: dict[str, Any] = field(default_factory=dict)
+    undelivered: list[ContextSource] = field(default_factory=list)  # pending during the run
 
 
 def _ms(start: float) -> float:
@@ -156,28 +162,30 @@ def _block(b: Any) -> dict[str, Any]:
     return {"type": "text", "text": getattr(b, "text", "")}
 
 
-def _deliver(pack: ContextPack, hits: list[RankedHit], scenario: Scenario, record: SearchRecord) -> list[dict]:
-    """Add new chunks to the cumulative evidence (whole chunks, within the evidence budget); return their JSON."""
+def _deliver(pack: ContextPack, pending: list[ContextSource], hits: list[RankedHit], scenario: Scenario,
+             record: SearchRecord) -> list[dict]:
+    """Add new chunks to the pending evidence (whole chunks; the budget counts delivered and pending chunks);
+    return their JSON for the tool result."""
     docs = {d.doc_id: d for d in scenario.documents}
     shown = []
     for h in sorted(hits, key=lambda x: x.rank):
         c = h.hit
-        known = next((s for s in pack.sources if s.doc_id == c.doc_id
+        known_sources = pack.sources + pending
+        known = next((s for s in known_sources if s.doc_id == c.doc_id
                       and s.char_start <= c.char_start and c.char_end <= s.char_end), None)
         if known is not None:  # the same chunk, or one inside an excerpt already shown
             record.already_provided.append(known.label)
             continue
         text = docs[c.doc_id].text[c.char_start:c.char_end]
         tokens = estimate_tokens(text)
-        if pack.estimated_tokens + tokens > pack.budget:
+        if pack.estimated_tokens + sum(s.estimated_tokens for s in pending) + tokens > pack.budget:
             record.omitted_for_budget.append(c.chunk_id)
             continue
-        overlaps = tuple(s.label for s in pack.sources
+        overlaps = tuple(s.label for s in known_sources
                          if s.doc_id == c.doc_id and s.char_start < c.char_end and c.char_start < s.char_end)
-        source = ContextSource(f"S{len(pack.sources) + 1}", c.chunk_id, c.doc_id, c.doc_type, c.char_start,
+        source = ContextSource(f"S{len(known_sources) + 1}", c.chunk_id, c.doc_id, c.doc_type, c.char_start,
                                c.char_end, text, h.rank, overlaps, tokens)
-        pack.sources.append(source)
-        pack.estimated_tokens += tokens
+        pending.append(source)
         record.delivered.append(source.label)
         shown.append({"chunk_id": c.chunk_id, "doc_id": c.doc_id, "doc_type": c.doc_type,
                       "chars": [c.char_start, c.char_end], "text": text})
@@ -224,6 +232,10 @@ def ask_agentic(
             result.termination, result.error = "api_error", f"generation failed: {type(exc).__name__}: {exc}"
             break
         result.llm_calls += 1
+        if result.undelivered:  # the request carrying their tool results succeeded: now delivered
+            pack.sources += result.undelivered
+            pack.estimated_tokens += sum(s.estimated_tokens for s in result.undelivered)
+            result.undelivered = []
         info.latency_ms = round(info.latency_ms + _ms(t), 2)
         info.input_tokens += response.usage.input_tokens
         info.output_tokens += response.usage.output_tokens
@@ -283,6 +295,11 @@ def ask_agentic(
         messages.append({"role": "user", "content": results})
 
     info.est_cost_usd = settings.estimate_cost(info.input_tokens, info.output_tokens)
+    if result.undelivered:  # the run ended before these tool results were sent
+        labels = {s.label for s in result.undelivered}
+        for r in result.searches:
+            r.undelivered = [x for x in r.delivered if x in labels]
+            r.delivered = [x for x in r.delivered if x not in labels]
     if all_hits or result.searches:
         result.retrieval = RetrievalResult(mode, reranker is not None, all_hits, len(all_hits),  # type: ignore[arg-type]
                                            {"retrieval": round(retrieval_ms, 2), "total": round(retrieval_ms, 2)})
@@ -338,6 +355,9 @@ def _search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, do
     if result.llm_calls >= agent.max_llm_calls:  # no model call is left to read the results
         record.status, record.note = "refused", "model call limit reached; no further searches run"
         return record.note, True
+    if result.generation.input_tokens + result.generation.output_tokens >= agent.token_budget:  # likewise
+        record.status, record.note = "refused", "API token budget reached; no further searches run"
+        return record.note, True
     seen[key] = number
     try:
         r = retrieve(retrieval["client"], retrieval["embedder"], scenario, parsed.query, retrieval["mode"],
@@ -353,14 +373,14 @@ def _search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, do
         return None, True
     record.status, record.retrieval = "retrieved", r
     all_hits.extend(r.hits)
-    excerpts = _deliver(pack, r.hits, scenario, record)
+    excerpts = _deliver(pack, result.undelivered, r.hits, scenario, record)
     if not r.hits:
         record.note = "no matching excerpts"
     elif record.omitted_for_budget:
         record.note = f"{len(record.omitted_for_budget)} excerpt(s) not shown: the evidence budget is exhausted"
     return RESULT_HEADER + json.dumps({
         "search": number, "query": parsed.query, "doc_type": parsed.doc_type, "excerpts": excerpts,
-        "already_provided": [{"chunk_id": s.chunk_id, "doc_id": s.doc_id} for s in pack.sources
+        "already_provided": [{"chunk_id": s.chunk_id, "doc_id": s.doc_id} for s in pack.sources + result.undelivered
                              if s.label in record.already_provided],
         "omitted_for_budget": len(record.omitted_for_budget), "searches_left": agent.max_searches - executed - 1,
         "note": record.note,

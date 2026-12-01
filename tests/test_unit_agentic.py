@@ -24,6 +24,7 @@ from ledger_wizard.rag.agentic import (
     ask_agentic,
     parse_search_result,
 )
+from ledger_wizard.rag.context import estimate_tokens
 from ledger_wizard.rag.generation import ANSWER_TOOL
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
@@ -406,3 +407,54 @@ def test_live_generation_uses_the_rag_timeout_and_settings_from_env(index, monke
     monkeypatch.setattr(agentic.Settings, "from_env", classmethod(lambda cls: Settings(rag_timeout_s=45.0)))
     r = ask_agentic("qdrant", "embedder", SCENARIO, QUESTION, generation="live")
     assert made == [(45.0, 0)] and r.outcome == "insufficient_evidence" and r.generation.mode == "live"
+
+
+# ------------------------------------------- pending vs delivered evidence (R1 regression)
+
+
+def test_a_search_requested_after_the_token_budget_is_spent_runs_no_retrieval(index):
+    """Regression (R1): the response that crossed the soft token budget asked for a search; its results were
+    added to the evidence although no further model call could deliver them."""
+    index.results = {"a": [INV], "b": [STMT]}
+    model = Model(message(search("a")), message(search("b")), message(answer()))
+    r = run(model, AgentConfig(token_budget=2000))
+    assert [c.query for c in index.calls] == ["a"]  # no retrieval work for "b"
+    assert [(s.status, s.delivered, s.undelivered) for s in r.searches] == [
+        ("retrieved", ["S1"], []), ("refused", [], [])]
+    assert r.searches[1].note == "API token budget reached; no further searches run"
+    assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == []  # S1 reached call 2
+    assert (r.outcome, r.termination) == ("limit_reached", "token_budget")
+
+
+def test_a_failure_later_in_a_parallel_group_leaves_earlier_results_undelivered(index):
+    index.results = {"a": [INV], "b": RuntimeError("index out of date")}
+    model = Model(message(search("a", id_="1"), search("b", id_="2")))
+    r = run(model)
+    assert (r.outcome, r.termination) == ("retrieval_failed", "retrieval_failed")
+    assert r.context.sources == [] and r.context.estimated_tokens == 0  # nothing was delivered
+    assert [s.label for s in r.undelivered] == ["S1"] and r.undelivered[0].chunk_id == INV.hit.chunk_id
+    assert [(s.status, s.delivered, s.undelivered) for s in r.searches] == [
+        ("retrieved", [], ["S1"]), ("failed", [], [])]
+    assert [h.hit.doc_id for h in r.retrieval.hits] == ["D001"]  # still reported as retrieved
+
+
+def test_an_api_error_before_delivery_leaves_results_undelivered(index):
+    index.results = {"a": [INV]}
+    r = run(Model(message(search("a")), TimeoutError("slow")))
+    assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 1)
+    assert r.context.sources == [] and [s.label for s in r.undelivered] == ["S1"]
+    assert r.searches[0].undelivered == ["S1"] and r.searches[0].delivered == []
+
+
+def test_pending_results_are_delivered_by_the_next_request_and_count_against_the_budget(index):
+    index.results = {"a": [INV], "b": [INV, STMT], "c": [STMT]}
+    budget = estimate_tokens(INVOICE) + 1  # room for the invoice only
+    model = Model(message(search("a", id_="1"), search("b", id_="2"), search("c", id_="3")),
+                  message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])))
+    r = run(model, AgentConfig(context_budget=budget))
+    first, second, third = r.searches
+    assert first.delivered == ["S1"] and second.already_provided == ["S1"]  # pending chunks deduplicate too
+    assert second.omitted_for_budget == third.omitted_for_budget == [STMT.hit.chunk_id]  # pending counts
+    shown = parse_search_result(tool_results(model.requests[1])[1]["content"])
+    assert shown["already_provided"] == [{"chunk_id": INV.hit.chunk_id, "doc_id": "D001"}]
+    assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == [] and r.verified

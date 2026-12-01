@@ -25,6 +25,8 @@
   with the same model, retrieval mode, reranking and candidate depth, and saves the reports plus a summary. A
   previously recorded, compatible Standard RAG report can stand in for the normal standard run (not re-run).
   An API error stops the whole comparison, not only the current configuration.
+* Call counts: ``api_calls`` (report) and ``llm_calls`` (grading) count *attempted* calls, i.e. recorded requests
+  including failed ones; an agentic result's own ``llm_calls`` counts successful responses.
 * ``revalidate`` re-checks the saved citations against the saved sources and the current documents, without
   retrieval or models (diagnostic only).
 
@@ -207,6 +209,7 @@ def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) 
             "required_sources_in_context": needed <= in_context if needed else None,
             "citation_state": citation_state(res), "outcome": res["outcome"], "termination": res.get("termination"),
             "unique_documents": len(in_context), "unique_chunks": len({s["chunk_id"] for s in sources}),
+            "undelivered_chunks": len(res.get("undelivered") or []),  # agentic: retrieved, never sent
             "context_estimated_tokens": sum(s["estimated_tokens"] for s in sources),
             "retrieval_calls": (1 if searches is None
                                 else sum(s["status"] in ("retrieved", "no_terms", "failed") for s in searches)),

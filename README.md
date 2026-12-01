@@ -469,6 +469,10 @@ question ─► model ─► search_documents(query, doc_type) ─► new excerp
   inside one already shown, are listed as "already provided". A citation may refer to any earlier search; a
   citation of a chunk that was never shown, including one omitted for budget or from another scenario, fails the
   existing structural check. Tool results are JSON labelled as untrusted data.
+- **Delivered, not just retrieved:** a chunk counts as delivered (and citable) only once a following model request
+  carrying its tool result succeeds. Excerpts retrieved in a turn after which the run ends (a later search in the
+  same parallel group fails, an API error) are reported as *undelivered* in the timeline and the reports. No search
+  runs once the call limit or the token budget leaves no further model call.
 - **One kind of action per turn:** a response that calls `search_documents` *and* `submit_answer` is rejected as
   a whole (no search runs, the answer is not accepted) with an error result asking the model to search or answer.
   Otherwise a search could add evidence that the model never saw before it answered. Several searches in one
@@ -529,15 +533,18 @@ same chunks).
 **Live comparison (Checkpoint 9.1; reports, replays and the manual review kept outside Git).** The Standard top-5
 column is the *previously recorded* 8.1 baseline: it was not run again. It passed the compatibility check (same
 questions, model settings, retrieval configuration, prompt and answer tool) and still replays 15/15 exact. The
-other three configurations were run once each: 89 API calls, about $0.028 estimated. All 45 new questions replay
-exactly offline.
+other three configurations were run once each: 89 API calls, about $0.028. All 45 new questions replay exactly
+offline.
 
 Shared settings: `claude-haiku-5-5`, thinking off, effort low, `max_tokens` 2048, hybrid + rerank, 20 candidates,
-3,000-token context budget, 60 s timeout, no retries. Agentic: at most 6 calls and 5 retrievals per question.
+3,000-token context budget. Agentic: at most 6 calls and 5 retrievals per question. The three new configurations
+used a 60 s timeout and no automatic SDK retries. The 8.1 baseline was recorded with the SDK's default timeout and
+retries; none of its 15 calls failed. Costs are estimates from the configured prices, not verified provider billing.
 
 | Measure | Standard top-5 (8.1 baseline) | Agentic top-5 | Standard top-1 | Agentic top-1 |
 |---|---|---|---|---|
-| Correct answers (manual review) | 15/15 | 15/15 | 11/15 (+2 partial, 2 wrong) | 14/15 (1 wrong) |
+| Correct answers (manual review, strict) | 15/15 | 15/15 | 11/15 (+2 partial, 2 unsuccessful) | 14/15 |
+| Correct answers (review, as asked) | 15/15 | 15/15 | 12/15 | 14/15 |
 | Status acceptable | 15/15 | 15/15 | 14/15 | 14/15 |
 | Correct abstentions (no-answer questions) | 3/3 | 3/3 | 3/3 | 3/3 |
 | Abstained on an answerable question | 0 | 0 | 1 | 1 |
@@ -553,30 +560,54 @@ Shared settings: `claude-haiku-5-5`, thinking off, effort low, `max_tokens` 2048
 | Mean / max latency per question | 2.9 / 4.2 s | 5.7 / 7.6 s | 2.6 / 3.3 s | 6.1 / 8.9 s |
 
 All agentic runs ended with a submitted answer. No limit was reached, no search was repeated, refused or rejected,
-and no question stopped on an error.
+and no call failed. Attempted API calls therefore equal successful responses here. (Reports count *attempted*
+calls in `api_calls` and in the graded `llm_calls`; an agentic result's own `llm_calls` counts successful
+responses.)
 
-What the differences come from:
-- **At top-5** both pipelines answered everything correctly, because each scenario has only 3–7 single-chunk
-  documents and one retrieval usually returns most of them. Agentic RAG used 2.3× the calls, 2.2× the input tokens
-  and about 2× the latency for the same answers. Its specific, filtered queries delivered fewer documents
-  (3.5 vs 4.5), and its follow-up searches mostly returned excerpts it had already seen.
-- **At top-1 a single retrieval sees one chunk.** Standard RAG failed or was incomplete where the answer needs
-  several documents:
-  - Cedar Plaza: it found one rent roll and stated a wrong total, with status `answered` (acceptable) and verified
-    citations.
-  - BM-552: it saw only the invoice and abstained.
-  - KC-2026-031 and SI-0042: it gave partial answers.
+There are two answer gradings:
+- **Strict:** the original manual review, checked against every detail of the reference answer.
+- **As asked:** the independent review's reading, which grades against the question itself.
 
-  The agent accumulated evidence over 2–3 searches (1.73 documents per question), often splitting the question by
-  document type: invoice, then bank statement, then payment confirmation. It recovered the missing document in all
-  four of these cases. For BM-552 it found the bank line but not the supplier email, which was still enough for a
-  correct answer.
-- **The agent was not uniformly better.** For ROLL-0002, three reformulated searches all ranked ROLL-0001 first,
-  so it abstained. The single retrieval with the full question had found the right roll. In one top-1 answer the
-  model wrote its citations into the answer text and submitted an empty citation list; the checks flagged it as
-  failed.
+They differ on one question. For SI-0042, Standard top-1 states the requested amounts correctly (EUR 1,200 paid,
+EUR 1,800 outstanding). The strict grade called it partial because it lacks the payment date and bank
+confirmation, which the question does not ask for.
+
+The unsuccessful answers are of two kinds:
+- **An incorrect factual answer:** for Cedar Plaza, Standard top-1 found one rent roll and stated a wrong total.
+  Its status was `answered` (acceptable) and its citations were verified.
+- **Reasonable abstentions on missing evidence:** Standard top-1 on BM-552 saw only the invoice; Agentic top-1 on
+  ROLL-0002 retrieved only ROLL-0001.
+
+What the differences come from, as the recorded search trajectories show:
+- **Top-5.** Each scenario has only 3–8 single-chunk documents, so one retrieval usually returns most of them, and
+  both pipelines answered everything correctly. Agentic RAG delivered *fewer* unique documents (3.5 vs 4.5) through
+  narrower, filtered queries. Yet it used 2.2× the input tokens, 2.3× the calls and about 2× the latency, because
+  every call resends the conversation history, instructions and both tool schemas. Its follow-up searches mostly
+  returned excerpts it had already seen.
+- **Top-1: one retrieval sees one chunk.** Standard RAG was wrong, abstained or incomplete on Cedar Plaza, BM-552
+  and KC-2026-031. Agentic RAG answered all three correctly through a mix of behaviours, not only by searching again
+  after reading results:
+  - **Several searches in its first turn**, splitting the question and reformulating it, often with
+    document-type filters. Cedar Plaza: a filtered and an unfiltered query in one turn found both rent rolls.
+    BM-552: three parallel queries found the invoice and the bank line; the supplier email was never found, but
+    the answer was still correct.
+  - **Adaptive follow-ups after inspecting the evidence.** SI-0042 and KC-2026-031 each got a second-turn search
+    filtered to the missing document type (bank statement; payment confirmation) that recovered it.
+
+  A simpler fixed multi-query RAG might solve some of these questions too. This experiment does not separate that
+  contribution from the agent's adaptive behaviour.
+- **Failures we keep as recorded (no prompt or retrieval tuning against them):**
+  - ROLL-0002 (Agentic top-1): three reformulated searches were all reranked to ROLL-0001, so the agent abstained.
+    The single retrieval with the full question had found the right roll.
+  - Cedar Plaza (Standard top-1): valid citations accompanied an incorrect aggregate answer.
+  - Prompt injection (Agentic top-1): the model wrote citation-like text into the answer and submitted an empty
+    citation list; the check marked it failed.
 - Fifteen synthetic questions, one run each, cannot measure run-to-run variation or show general superiority.
   They show that model-directed retrieval can compensate for a small top-k, at a higher cost and latency.
+- **Baseline compatibility** checks the questions, model settings, retrieval configuration, prompt and answer tool,
+  and the exact replay confirms identical model requests. It does not independently establish identical embedding
+  or reranker model versions or full corpus identity. Comprehensive provenance verification is deferred to Evals
+  and Observability.
 
 ## Roadmap
 

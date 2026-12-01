@@ -202,6 +202,7 @@ def test_grade_handles_missing_retrieval_and_answers():
         "required_sources_in_context": False, "citation_state": "not_applicable", "outcome": "retrieval_failed",
         "abstention_expected": False, "termination": None, "search_requests": 1,
         "unique_documents": 0, "unique_chunks": 0, "context_estimated_tokens": 0, "retrieval_calls": 1,
+        "undelivered_chunks": 0,
         "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
     assert grade([], {})["summary"]["mean_latency_ms"] == 0.0

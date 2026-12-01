@@ -735,10 +735,12 @@ def search_rows(record: SearchRecord, result: AgenticResult) -> list[dict]:
     rows = []
     for h in record.retrieval.hits:
         c = h.hit
-        source = next((s for s in result.context.sources if s.doc_id == c.doc_id
+        source = next((s for s in result.context.sources + result.undelivered if s.doc_id == c.doc_id
                        and s.char_start <= c.char_start and c.char_end <= s.char_end), None)
         if c.chunk_id in record.omitted_for_budget:
             shown = "not shown (evidence budget exhausted)"
+        elif source.label in record.undelivered:
+            shown = f"retrieved as {source.label}, never delivered (the run ended first)"
         elif source.label in record.delivered:
             shown = f"new excerpt {source.label}" + (f" (shares text with {', '.join(source.overlaps)})"
                                                     if source.overlaps else "")
@@ -788,6 +790,10 @@ def _render_agentic_result(result: AgenticResult) -> None:
                 st.dataframe(search_rows(s, result), hide_index=True)
     st.markdown("**Accumulated evidence shown to the model**")
     ctx = result.context
+    if result.undelivered:
+        st.warning(f"{len(result.undelivered)} retrieved excerpt(s) never reached the model because the run ended "
+                   f"before their tool results were sent ({', '.join(s.label for s in result.undelivered)}). "
+                   "They are not counted as delivered and cannot be cited.")
     if ctx.sources:
         st.dataframe(evidence_rows(result), hide_index=True)
     st.caption(f"{len(ctx.sources)} excerpt(s), about {ctx.estimated_tokens} of {ctx.budget} estimated tokens "

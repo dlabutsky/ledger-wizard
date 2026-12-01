@@ -1,4 +1,4 @@
-"""Smoke test: real BGE model (FastEmbed, CPU) + real Qdrant server. Opt-in only.
+"""Smoke test: real BGE model and cross-encoder reranker (FastEmbed, CPU) + real Qdrant server. Opt-in only.
 
     $env:LEDGERWIZARD_SMOKE = "1"; uv run pytest -m smoke -v
 
@@ -86,3 +86,42 @@ def test_index_search_isolation_idempotency_and_reindex(env):
     top = search_documents(client, e, changed, "the bank transfer failed", top_k=1, collection=col)[0]
     assert top.doc_id == "D002" and "failed" in top.text
     assert client.count(col, exact=True).count == total
+
+
+# ------------------------------------------------- Checkpoint 7: BM25, hybrid and reranking
+
+
+@pytest.fixture(scope="module")
+def reranker():
+    from ledger_wizard.retrieval.rerank import CrossEncoderReranker, is_reranker_cached
+    if not is_reranker_cached():
+        pytest.skip("reranker not in the local cache; run `uv run ledger-wizard-retrieval eval` once to download it")
+    return CrossEncoderReranker()
+
+
+def test_real_reranker_orders_relevant_passages_first(reranker):
+    q = "partial payment received from the customer"
+    passages = ["Quotation total: EUR 900.00. This is not an invoice.",
+                "we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042"]
+    scores = reranker.score(q, passages)
+    assert scores[1] > scores[0] and all(abs(s) < 100 for s in scores)  # logits, not probabilities
+    assert reranker.pair_tokens(q, passages[1]) < 512
+
+
+def test_all_six_configurations_on_the_server(env, reranker):
+    from ledger_wizard.retrieval.search import MODES, retrieve
+    client, e, col = env
+    a = load_scenario("a_normal")
+    index_scenario(client, e, a, collection=col)
+    for mode in MODES:
+        for rr in (None, reranker):
+            r = retrieve(client, e, a, "NW-118", mode, top_k=3, candidates=10, reranker=rr, collection=col)
+            assert {h.hit.scenario_id for h in r.hits} == {"a_normal"}
+            assert r.hits[0].hit.doc_id == "D001", (mode, rr)
+            if mode != "dense":  # lexical evidence puts both documents quoting NW-118 first; plain dense
+                # retrieval ranks the unrelated quote D005 second (an identifier is not a semantic match)
+                assert {h.hit.doc_id for h in r.hits[:2]} == {"D001", "D003"}, (mode, rr)
+            assert r.timings_ms["total"] >= r.timings_ms["retrieval"]
+    miss = "How much did the customer pay towards the consulting bill, and what is still outstanding?"
+    hybrid = retrieve(client, e, a, miss, "hybrid", top_k=3, candidates=10, reranker=reranker, collection=col)
+    assert "D004" in [h.hit.doc_id for h in hybrid.hits]  # the known dense miss stays within the top 3

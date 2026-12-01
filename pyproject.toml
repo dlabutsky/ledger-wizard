@@ -1,6 +1,6 @@
 [project]
 name = "ledger-wizard"
-version = "0.5.0"
+version = "0.6.0"
 description = "AI agent that builds an auditable, provisional accounting ledger from financial documents"
 readme = "README.md"
 license = "MIT"
@@ -19,6 +19,7 @@ dependencies = [
 ledger-wizard-import-finbalance = "ledger_wizard.finbalance:main"
 ledger-wizard-retrieval = "ledger_wizard.retrieval.cli:main"
 ledger-wizard-replay = "ledger_wizard.replay:main"
+ledger-wizard-rag-eval = "ledger_wizard.rag.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

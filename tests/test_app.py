@@ -88,10 +88,22 @@ def test_recorded_trace_can_be_replayed_in_ui(tmp_path):
     assert any("ledger status: COMPLETE —" in s.value for s in at.success)
 
 
+def test_rag_tab_asks_for_indexing_first_without_calling_anything(monkeypatch):
+    import anthropic
+
+    def no_api(*a, **k):
+        raise AssertionError("no API client may be created when the app renders")
+
+    monkeypatch.setattr(anthropic, "Anthropic", no_api)
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    assert any("Index it in the 🔎 Semantic search tab first" in w.value for w in at.warning)
+
+
 def test_semantic_search_tab_renders_without_server_or_model():
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert [t.label for t in at.tabs][-1] == "🔎 Semantic search"
+    assert [t.label for t in at.tabs][-2:] == ["🔎 Semantic search", "💬 Ask documents (RAG)"]
     assert any("is not indexed yet" in w.value for w in at.warning)
     assert any("**Dimensions** 384" in m.value for m in at.markdown)
     assert "Example query" in [s.label for s in at.selectbox]

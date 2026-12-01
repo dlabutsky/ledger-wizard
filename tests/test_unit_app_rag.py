@@ -1,0 +1,327 @@
+"""Unit tests for the "Ask documents (RAG)" tab (streamlit, Qdrant, models and the RAG pipeline mocked)."""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from conftest import make_context, make_documents
+from test_unit_app import fake_streamlit, texts
+
+import app
+from ledger_wizard.config import Settings
+from ledger_wizard.rag.citations import CitationCheck
+from ledger_wizard.rag.context import build_context
+from ledger_wizard.rag.generation import Citation, RagAnswer
+from ledger_wizard.rag.pipeline import GenerationInfo, RagResult
+from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
+from ledger_wizard.retrieval.store import IndexStatus, SearchHit
+
+pytestmark = pytest.mark.unit
+MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
+SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
+
+
+def ranked(doc_index, rank, start=0, end=None, **kw):
+    d = SCENARIO.documents[doc_index]
+    end = len(d.text) if end is None else end
+    return RankedHit(SearchHit(0.5, "unit", d.doc_id, d.doc_type, kw.pop("chunk", 0), start, end, d.text[start:end], 9),
+                     rank=rank, score=kw.pop("score", 0.03), **kw)
+
+
+def make_result(outcome="answered", decided_by="model", gen="mock", problems=(), error="", hits=None, budget=3000,
+                checks=None, answer_text="EUR 1,000.00"):
+    hits = hits if hits is not None else [ranked(0, 1, dense_rank=1, bm25_rank=2, rerank_score=2.5),
+                                          ranked(2, 2, dense_rank=2, bm25_rank=None, rerank_score=-1.0)]
+    retrieval = RetrievalResult("hybrid", True, hits, len(hits), {"retrieval": 12.0, "total": 12.0})
+    pack = build_context(hits, SCENARIO, budget)
+    status = outcome if outcome in ("answered", "insufficient_evidence", "conflicting_evidence") else "answered"
+    cid = pack.sources[0].chunk_id if pack.sources else "x"
+    answer = None if outcome.endswith("failed") else RagAnswer(
+        status=status, answer=answer_text, citations=[Citation(chunk_id=cid, quote="Total due: EUR 1,000.00")])
+    if checks is None:
+        checks = [CitationCheck(cid, "Total due: EUR 1,000.00", not problems, problems[0] if problems else "", "D001",
+                                120, 143)] if answer else []
+    info = None if decided_by == "pipeline" or gen is None else GenerationInfo(
+        gen, "extractive-mock" if gen == "mock" else "claude-haiku-5-5", *((0, 0, 0.0) if gen == "mock"
+                                                                          else (1500, 90, 0.000195)), 210.0, "tool_use")
+    return RagResult(question="What is due?", scenario="unit", mode="hybrid", reranked=True, outcome=outcome,
+                     decided_by=decided_by, answer=answer, citations=checks, citation_problems=list(problems),
+                     retrieval=None if outcome == "retrieval_failed" else retrieval,
+                     context=None if outcome == "retrieval_failed" else pack, generation=info,
+                     prompt_estimated_tokens=1234, error=error,
+                     timings_ms={"retrieval": 12.0, "generation": 210.0, "total": 225.0})
+
+
+@pytest.fixture
+def ui(monkeypatch):
+    st = fake_streamlit()
+    col = MagicMock(name="column")
+    st.columns.side_effect = lambda spec: [col] * spec
+    env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
+                          result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
+                          boxes={"Rerank": True, "I": False}, question="What is due?",
+                          numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
+                          model_cached=True, reranker_cached=True, load_error=None)
+    st.text_input.side_effect = lambda label, **kw: env.question
+    st.radio.side_effect = lambda label, options, **kw: env.method if label == "Retrieval method" else env.generation
+    st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
+    st.button.side_effect = lambda label, **kw: env.clicks
+    col.number_input.side_effect = lambda label, **kw: env.numbers[label]
+
+    def status(c, e, sc, ch):
+        if isinstance(env.status, Exception):
+            raise env.status
+        return env.status
+
+    def fake_ask(client, embedder, scenario, question, **kw):
+        env.asked.append((embedder, scenario.name, question, kw))
+        return env.result
+
+    def load_embedder():
+        if env.load_error:
+            raise env.load_error
+        return "EMBEDDER"
+
+    monkeypatch.setattr(app, "st", st)
+    monkeypatch.setattr(app, "get_qdrant", lambda: env.client)
+    monkeypatch.setattr(app, "get_embedder", load_embedder)
+    monkeypatch.setattr(app, "get_reranker", lambda: "RERANKER")
+    monkeypatch.setattr(app, "is_model_cached", lambda: env.model_cached)
+    monkeypatch.setattr(app, "is_reranker_cached", lambda: env.reranker_cached)
+    monkeypatch.setattr(app, "index_status", status)
+    monkeypatch.setattr(app, "ask", fake_ask)
+    return env
+
+
+SETTINGS = Settings(model="claude-haiku-5-5")
+
+
+def render(ui, click=False, scenario=SCENARIO):
+    ui.clicks = click
+    app.render_rag(scenario, SETTINGS)
+    ui.clicks = False
+
+
+def ask_disabled(ui):
+    return ui.st.button.call_args.kwargs["disabled"]
+
+
+# ------------------------------------------------------------------- setup and guards
+
+
+def test_unreachable_qdrant(ui, monkeypatch):
+    monkeypatch.setattr(app, "get_qdrant", MagicMock(side_effect=ConnectionError("refused")))
+    render(ui)
+    assert "Qdrant is not reachable" in texts(ui.st.error)
+    ui.st.button.assert_not_called()
+
+
+def test_status_error_is_reported(ui):
+    ui.status = RuntimeError("scroll failed")
+    render(ui)
+    assert "Could not read the index status" in texts(ui.st.error)
+    ui.st.button.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["not_indexed", "stale", "no_collection"])
+def test_unindexed_scenario_is_sent_to_the_semantic_search_tab(ui, state):
+    ui.status = IndexStatus(state, 0)
+    render(ui)
+    assert "Index it in the 🔎 Semantic search tab first" in texts(ui.st.warning)
+    ui.st.button.assert_not_called()
+
+
+def test_defaults_are_hybrid_with_reranking_and_mock_generation_and_nothing_runs_on_render(ui):
+    render(ui)
+    retrieval_radio = next(c for c in ui.st.radio.call_args_list if c.args[0] == "Retrieval method")
+    assert retrieval_radio.kwargs["index"] == 2 and retrieval_radio.args[1][2] == "Hybrid"
+    rerank_box = ui.st.checkbox.call_args_list[0]
+    assert rerank_box.args[0].startswith("Rerank") and rerank_box.kwargs["value"] is True
+    defaults = {c.args[0]: c.kwargs["value"] for c in ui.col.number_input.call_args_list}
+    assert defaults == {"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000}
+    assert [c.args[0] for c in ui.st.checkbox.call_args_list] == [rerank_box.args[0]]  # no live consent in mock
+    assert not ask_disabled(ui) and ui.asked == []
+    assert "never creates, changes or approves accounting entries" in texts(ui.st.caption)
+
+
+def test_live_generation_needs_explicit_consent(ui):
+    ui.generation = LIVE_LABEL
+    render(ui)
+    consent = ui.st.checkbox.call_args_list[-1].args[0]
+    assert consent == ("I allow one live API call to `claude-haiku-5-5` (thinking disabled, effort low, "
+                       "max_tokens 2048)")
+    assert ask_disabled(ui)
+    ui.boxes["I"] = True
+    render(ui)
+    assert not ask_disabled(ui)
+
+
+@pytest.mark.parametrize("method, rerank, model, reranker, disabled", [
+    ("Hybrid", True, False, True, True), ("Dense", False, False, True, True), ("BM25", False, False, False, False),
+    ("BM25", True, True, False, True)])
+def test_missing_models_block_asking(ui, method, rerank, model, reranker, disabled):
+    ui.method, ui.boxes["Rerank"], ui.model_cached, ui.reranker_cached = method, rerank, model, reranker
+    render(ui)
+    assert ask_disabled(ui) is disabled
+    assert ("Allow its one-time download in the 🔎 Semantic search tab" in texts(ui.st.info)) is disabled
+
+
+# ------------------------------------------------------------------------- asking
+
+
+def test_ask_runs_the_pipeline_once_with_the_chosen_settings(ui):
+    render(ui, click=True)
+    ((embedder, scenario, question, kw),) = ui.asked
+    assert (embedder, scenario, question) == ("EMBEDDER", "unit", "What is due?")
+    assert {k: kw[k] for k in ("mode", "reranker", "top_k", "candidates", "context_budget", "generation")} == {
+        "mode": "hybrid", "reranker": "RERANKER", "top_k": 5, "candidates": 20, "context_budget": 3000,
+        "generation": "mock"}
+    assert kw["settings"] is SETTINGS
+    render(ui)  # a rerun shows the stored answer and sends nothing
+    assert len(ui.asked) == 1
+    assert texts(ui.st.success).count("ANSWERED") == 2
+
+
+def test_bm25_without_reranking_loads_no_model(ui):
+    ui.method, ui.boxes["Rerank"] = "BM25", False
+    render(ui, click=True)
+    embedder, _, _, kw = ui.asked[0]
+    assert embedder is app.BgeEmbedder and kw["reranker"] is None and kw["mode"] == "bm25"
+
+
+@pytest.mark.parametrize("change", ["question", "method", "rerank", "top_k", "candidates", "budget", "generation"])
+def test_changed_settings_hide_the_answer_until_asked_again(ui, change):
+    render(ui, click=True)
+    ui.st.success.reset_mock()
+    if change == "question":
+        ui.question = "Another question?"
+    elif change == "method":
+        ui.method = "Dense"
+    elif change == "rerank":
+        ui.boxes["Rerank"] = False
+    elif change == "generation":
+        ui.generation, ui.boxes["I"] = LIVE_LABEL, True
+    else:
+        label = {"top_k": "Final top-k", "candidates": "Candidate depth",
+                 "budget": "Context budget (estimated tokens)"}[change]
+        ui.numbers[label] += 1
+    render(ui)
+    ui.st.success.assert_not_called()
+    assert "press Ask to run again (nothing is sent automatically)" in texts(ui.st.caption) and len(ui.asked) == 1
+
+
+def test_answers_are_never_shown_for_another_scenario(ui):
+    render(ui, click=True)
+    ui.st.success.reset_mock()
+    render(ui, scenario=SimpleNamespace(name="other", documents=[]))
+    ui.st.success.assert_not_called()
+
+
+@pytest.mark.parametrize("question, numbers, warning", [
+    ("   ", {}, "Enter a question."),
+    ("q", {"Final top-k": 6, "Candidate depth": 5}, "Candidate depth must be at least the final top-k."),
+])
+def test_invalid_requests_are_not_sent(ui, question, numbers, warning):
+    ui.question = question
+    ui.numbers |= numbers
+    render(ui, click=True)
+    assert warning in texts(ui.st.warning) and ui.asked == []
+
+
+def test_model_loading_failure_is_reported(ui):
+    ui.load_error = OSError("download refused")
+    render(ui, click=True)
+    assert "Could not load a model: OSError: download refused" in texts(ui.st.error) and ui.asked == []
+
+
+# ----------------------------------------------------------------------- rendering
+
+
+def show(ui, result):
+    ui.result = result
+    render(ui, click=True)
+
+
+def test_verified_mock_answer_shows_answer_citations_context_and_costs(ui):
+    show(ui, make_result())
+    assert "**ANSWERED** · all submitted citations structurally verified" in texts(ui.st.success)
+    assert "> EUR 1,000.00" in texts(ui.st.markdown) and "**Question:** What is due?" in texts(ui.st.markdown)
+    assert "not a language model; token counts and cost are 0" in texts(ui.st.info)
+    assert "✅ D001 · chars 120–143 · “Total due: EUR 1,000.00”" in texts(ui.st.expander)
+    assert ui.st.code.call_args_list[0].args[0] == SCENARIO.documents[0].text
+    captions = texts(ui.st.caption)
+    assert "Retrieval: hybrid + rerank · generation: mock `extractive-mock` · decided by: model" in captions
+    assert "does not prove that every claim in the answer follows" in captions
+    assert "Source text: 2 complete chunk(s), about" in captions and "rough estimate = characters / 3" in captions
+    assert "not a token count or hard limit" in captions and "chunks are never shortened" in captions
+    assert "includes the index compatibility and freshness checks" in captions
+    assert "Latency: retrieval 12 ms (includes the index" in captions and "mock generation: no API call" in captions
+    assert "from the API response" not in captions
+    assert "estimated request size ≈ 1234 (actual usage has been about 1.4–1.6× this estimate)" in captions
+
+
+def test_live_answer_shows_api_token_counts_and_cost(ui):
+    ui.generation, ui.boxes["I"] = LIVE_LABEL, True
+    show(ui, make_result(gen="live"))
+    assert "1,500 in / 90 out tokens (from the API response) · est. cost $0.000195" in texts(ui.st.caption)
+    ui.st.info.assert_not_called()
+
+
+def test_answer_with_failed_citations_is_flagged_not_verified(ui):
+    show(ui, make_result(problems=("1 of 1 citation(s) failed verification",)))
+    error = texts(ui.st.error)
+    assert "ANSWERED, but the citations failed verification — do not rely on this answer." in error
+    assert "❌" in texts(ui.st.expander)
+    ui.st.success.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome, label", [("insufficient_evidence", "INSUFFICIENT EVIDENCE"),
+                                            ("conflicting_evidence", "CONFLICTING EVIDENCE")])
+def test_abstentions_are_warnings(ui, outcome, label):
+    show(ui, make_result(outcome=outcome))
+    assert f"**{label}** · all submitted citations structurally verified" in texts(ui.st.warning)
+    ui.st.success.assert_not_called()
+
+
+def test_abstention_without_citations_never_claims_verified_citations(ui):
+    """Regression (F9): a citation-free abstention showed 'citations structurally verified'."""
+    show(ui, make_result(outcome="insufficient_evidence", checks=[], answer_text="Not stated in the sources."))
+    assert ui.result.citation_state == "no_citations"
+    assert "**INSUFFICIENT EVIDENCE** · no citations (abstention)" in texts(ui.st.warning)
+    assert "structurally verified" not in texts(ui.st.warning) + texts(ui.st.success)
+
+
+def test_pipeline_abstention_explains_that_no_model_was_called(ui):
+    show(ui, make_result(outcome="insufficient_evidence", decided_by="pipeline", hits=[], checks=[],
+                         answer_text="No source was retrieved; no model call was made."))
+    assert "decided before generation; no model call" in texts(ui.st.warning)
+    assert "no model call" in texts(ui.st.caption) and "generation: not run" in texts(ui.st.caption)
+
+
+@pytest.mark.parametrize("outcome, error", [
+    ("retrieval_failed", "retrieval failed: StaleIndexError: out of date"),
+    ("generation_failed", "generation failed: expected one submit_answer call, got 0")])
+def test_failures_name_their_stage(ui, outcome, error):
+    show(ui, make_result(outcome=outcome, decided_by="error", error=error,
+                         gen=None if outcome == "retrieval_failed" else "live"))
+    assert f"**{outcome.replace('_', ' ').upper()}** — {error}" in texts(ui.st.error)
+
+
+def test_citation_of_an_unprovided_chunk_has_no_offsets(ui):
+    bad = CitationCheck("made-up", "EUR 9.99", False, "chunk was not among the provided sources")
+    show(ui, make_result(problems=("1 of 1 citation(s) failed verification",), checks=[bad]))
+    assert "❌ ? · “EUR 9.99”" in texts(ui.st.expander)
+    assert "chunk was not among the provided sources" in texts(ui.st.error)
+    ui.st.code.assert_not_called()
+
+
+def test_context_rows_show_inclusion_overlaps_and_skips():
+    hits = [ranked(2, 1, 0, 120, dense_rank=1), ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
+            ranked(2, 3, 0, 110, chunk=2), ranked(0, 4, dense_rank=4, rerank_score=1.23456)]
+    result = make_result(hits=hits, budget=80)
+    rows = app.rag_context_rows(result)
+    assert [(r["Rank"], r["Source"], r["In context"], r["Chars sent"]) for r in rows] == [
+        (1, "S1", "yes", "0–120"), (2, "S2", "yes (shares text with S1)", "100–200"), (3, "", "no (duplicate)", ""),
+        (4, "", "no (budget)", "")]  # the overlapping chunk is sent whole, at its own offsets
+    assert rows[2]["Est. tokens"] is None and rows[3]["Est. tokens"] > 0 and rows[3]["Rerank logit"] == 1.235
+    assert (rows[1]["Dense rank"], rows[1]["BM25 rank"]) == (None, 1)

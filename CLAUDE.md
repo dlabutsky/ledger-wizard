@@ -32,6 +32,13 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `require_current_index`. Never combine raw cosine and BM25 scores; fuse ranks (RRF). Index only `Scenario.documents` (payload whitelist);
   never gold answers, FinBalance roles/metadata or mock responses. Never delete Qdrant collections in app code;
   the `learning_demo` collection belongs to the user.
+- `rag/` sits beside `workflow`: it may use `retrieval`, `agent.llm` (clients and the `ModelClient` protocol),
+  `config` and `ingestion`, never `agent.loop`, `accounting`, `workflow` or the ledger. It sends the model only
+  the question and the selected sources (JSON, marked untrusted); live generation only on an explicit user action
+  (UI consent or `--live --authorize-live-api-calls`), never on a Streamlit rerun. `LEDGERWIZARD_MODE` applies to
+  the accounting agent only. RAG live calls use `RAG_TIMEOUT_S` (60) / `RAG_MAX_RETRIES` (0); the agent keeps the
+  SDK defaults. Keep the RAG system prompt unchanged unless asked: the live baseline replays byte for byte (a test
+  pins its hash).
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -52,6 +59,12 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `tests/expected/*.json` = gold outcomes, read by tests only. Never load them from app/agent code.
 - `evaluation/retrieval_queries.json` = retrieval relevance judgments, read only by `retrieval/evaluation.py`
   (and tests); never by retrieval, search, app or agent code. Do not tune retrieval on it.
+- `evaluation/rag_questions.json` = RAG question set with acceptable statuses, reference answers and expected
+  sources. Read only by `rag/evaluation.py` (and tests): `load_questions` (id, scenario, category, question) for
+  generation; `load_references` only after all generations, for grading. Never send reference fields to the model;
+  never read the file from the pipeline, app or agent code. Do not tune prompts or retrieval on it.
+- RAG evaluation reports, replays and the 8.1 live baseline live in `~/.ledgerwizard/rag_eval` (outside Git; never
+  commit them). They hold requests and raw responses, never API keys or headers.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
 
 ## Cost rules (runtime and development)
@@ -107,5 +120,24 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   model cache, never downloaded without consent). Evaluation: `ledger-wizard-retrieval eval` (in-memory Qdrant by
   default), dataset `evaluation/retrieval_queries.json` (49 queries, 6 with no relevant document). Streamlit tab:
   method, rerank, candidate depth, top-k, RRF k, doc-type filter, six-configuration comparison.
-- Roadmap: RAG, then agentic RAG. The accounting scope is frozen; no new accounting features are planned.
-- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay.
+  Review fixes (aae2467): hybrid falls back to dense when a query has no lexical terms
+  (`lexical.NoSearchableTermsError`, `RetrievalResult.notes`), method-specific empty-results text, latency wording.
+- Checkpoint 8 (standard RAG; branch feature/rag): approved, merged into main, tagged v0.6.0. Complete.
+  `rag/pipeline.ask()` = retrieve (default hybrid + rerank, 20 candidates, top-5) → `rag/context.build_context`
+  (complete chunks at their own offsets; drop a chunk only if it lies inside one included chunk; partial overlaps
+  kept whole and counted twice; rough source-text budget = chars/3, whole chunks skipped) → one strict
+  `submit_answer` tool call (`rag/generation.py`; mock = `ExtractiveMockClient`, deterministic, reads the request;
+  live = `LiveClient`) → `rag/citations.check_citations` (structural only). Outcomes: answered,
+  insufficient_evidence, conflicting_evidence, retrieval_failed, generation_failed; `decided_by` model / pipeline /
+  error; `citation_state` verified / no_citations / failed / not_applicable. Streamlit tab "💬 Ask documents (RAG)".
+  8.1: prompt allows simple arithmetic only on explicitly stated amounts; one live Haiku run of the 15 questions
+  (15/15 correct, 29/30 citations structurally valid, ~$0.0062; report outside Git).
+  8.2: whole-chunk context (F1), honest token docs (F2), evaluation methodology (F3/F5), `ledger-wizard-rag-eval`
+  runner with exact/diagnostic replay and revalidation (F4; the 8.1 report replays 15/15 exact), `ModelClient` in
+  `agent/llm.py` (F6), citation contract docs (F7/F8), abstention display (F9), RAG timeout/retries (F10),
+  latency docs (F11).
+  Replay limitation: "exact" = identical request and result, not full environment reproduction (documents outside
+  the supplied sources, inference settings, SDK/model versions are recorded, not compared).
+- Roadmap: Checkpoint 9 — Agentic RAG is next. The accounting scope is frozen.
+- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
+  comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

@@ -176,7 +176,7 @@ are in the README.
 | fb_cov_pro_q1_0080 | reminder about record keeping before the files are archived | D007 memo | 1 | 0.715 |
 | fb_cov_pro_m1_0075 | maintenance bill from the property service company | D003 | 1 | 0.699 |
 
-Results: 7 of 8 queries ranked the expected document first, and 8 of 8 within the top 3. Query latency was 17–61 ms, and loading the cached model took about 0.2 s.
+Results: 7 of 8 queries ranked the expected document first, and 8 of 8 within the top 3. Query latency was 17–61 ms, and loading the cached model took about 0.2 s. Measured latency, here and in every retrieval mode, includes the per-call index compatibility and freshness checks (Qdrant scrolls comparing document hashes), not only the vector search.
 
 **Scenario isolation:** the same query in different scenarios returned only that scenario's chunks, even though `D001`–`D003` exist in every scenario.
 

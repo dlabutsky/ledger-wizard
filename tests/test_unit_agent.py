@@ -403,6 +403,11 @@ def test_live_client_request_with_thinking_disabled_and_low_effort(sdk):
     assert out is sdk.return_value.messages.create.return_value and client.model == "claude-haiku-5-5"
 
 
+def test_live_client_passes_explicit_timeout_and_retries_to_the_sdk(sdk):
+    LiveClient(Settings(), timeout_s=60.0, max_retries=0)
+    sdk.assert_called_once_with(timeout=60.0, max_retries=0)
+
+
 def test_live_client_omits_optional_params(sdk):
     LiveClient(Settings(thinking="adaptive", effort="")).create(system="s", messages=[], tools=[])
     kwargs = sdk.return_value.messages.create.call_args.kwargs

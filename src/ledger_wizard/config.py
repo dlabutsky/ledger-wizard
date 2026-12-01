@@ -21,6 +21,9 @@ class Settings:
     price_in_per_mtok: float = 0.10
     price_out_per_mtok: float = 0.50
     record_traces: bool = True  # live runs only; written outside Git (see ledger_wizard.traces)
+    # RAG live calls only (the accounting agent keeps the SDK defaults): one bounded attempt, no automatic retries.
+    rag_timeout_s: float = 60.0
+    rag_max_retries: int = 0
 
     @classmethod
     def from_env(cls, env_file: str | None = ".env") -> Settings:
@@ -40,6 +43,8 @@ class Settings:
             price_in_per_mtok=float(env("PRICE_IN_PER_MTOK", d.price_in_per_mtok)),
             price_out_per_mtok=float(env("PRICE_OUT_PER_MTOK", d.price_out_per_mtok)),
             record_traces=env("RECORD_TRACES", "1").strip().lower() not in ("0", "false", "no", "off"),
+            rag_timeout_s=float(env("RAG_TIMEOUT_S", d.rag_timeout_s)),
+            rag_max_retries=int(env("RAG_MAX_RETRIES", d.rag_max_retries)),
         )
 
     def estimate_cost(self, input_tokens: int, output_tokens: int) -> float:

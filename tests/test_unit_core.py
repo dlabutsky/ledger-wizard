@@ -27,7 +27,8 @@ from ledger_wizard.domain import (
 pytestmark = pytest.mark.unit
 
 ENV_KEYS = ["LEDGERWIZARD_MODE", "LEDGERWIZARD_MODEL", "THINKING", "EFFORT", "MAX_TOKENS", "MAX_ITERATIONS",
-            "MAX_SUBMIT_RETRIES", "TOKEN_BUDGET", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK", "RECORD_TRACES"]
+            "MAX_SUBMIT_RETRIES", "TOKEN_BUDGET", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK", "RECORD_TRACES",
+            "RAG_TIMEOUT_S", "RAG_MAX_RETRIES"]
 
 
 @pytest.fixture
@@ -88,6 +89,14 @@ def test_settings_defaults_are_cheap_and_bounded(clean_env):
     assert (s.mode, s.model, s.thinking, s.effort) == ("mock", "claude-haiku-5-5", "disabled", "low")
     assert (s.max_tokens, s.max_iterations, s.max_submit_retries, s.token_budget) == (2048, 10, 2, 60_000)
     assert s.record_traces is True
+    assert (s.rag_timeout_s, s.rag_max_retries) == (60.0, 0)  # RAG live calls: bounded, no automatic retries
+
+
+def test_rag_api_settings_from_env(clean_env):
+    clean_env.setenv("RAG_TIMEOUT_S", "15")
+    clean_env.setenv("RAG_MAX_RETRIES", "2")
+    s = Settings.from_env(env_file=None)
+    assert (s.rag_timeout_s, s.rag_max_retries) == (15.0, 2)
 
 
 @pytest.mark.parametrize("value, expected", [("0", False), (" Off ", False), ("false", False), ("no", False),

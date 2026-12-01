@@ -14,6 +14,7 @@ from ledger_wizard.rag import agentic
 from ledger_wizard.rag.agentic import (
     AGENT_SYSTEM_PROMPT,
     LAST_TURN,
+    MIXED_TURN,
     NUDGE,
     RESULT_HEADER,
     SEARCH_TOOL,
@@ -246,8 +247,8 @@ def test_invalid_arguments_unknown_tools_and_invalid_answers_get_error_results(i
     model = Model(message(use("search_documents", {"query": "", "doc_type": None}, "1"),
                           use("search_documents", {"query": "x", "doc_type": "payroll"}, "2"),
                           use("search_documents", {"query": "x", "doc_type": None, "scenario": "other"}, "3"),
-                          use("delete_entries", {"all": True}, "4"),
-                          use("submit_answer", {"status": "maybe"}, "5")),
+                          use("delete_entries", {"all": True}, "4")),
+                  message(use("submit_answer", {"status": "maybe"}, "5")),
                   message(answer("insufficient_evidence", "Not stated.")))
     r = run(model)
     results = tool_results(model.requests[1])
@@ -255,7 +256,7 @@ def test_invalid_arguments_unknown_tools_and_invalid_answers_get_error_results(i
     assert [s.status for s in r.searches] == ["invalid"] * 3
     assert "unknown doc_type 'payroll'" in results[1]["content"] and "scenario" in results[2]["content"]
     assert results[3]["content"].startswith("unknown tool 'delete_entries'")
-    assert results[4]["content"].startswith("invalid submit_answer input")
+    assert tool_results(model.requests[2])[0]["content"].startswith("invalid submit_answer input")
     assert r.outcome == "insufficient_evidence"
 
 
@@ -267,10 +268,47 @@ def test_non_object_tool_input_is_invalid(index):
     assert (r.searches[0].status, r.searches[0].query) == ("invalid", "")
 
 
-def test_tool_calls_after_a_submitted_answer_are_not_executed(index):
-    model = Model(message(answer("insufficient_evidence", "Not stated."), search("late")))
+@pytest.mark.parametrize("order", ["search_first", "answer_first"])
+def test_a_mixed_search_and_submit_turn_is_rejected_and_delivers_nothing(index, order):
+    """Regression (review): a search executed in the same turn as submit_answer added evidence the model had
+    never received, and the answer was validated against it."""
+    index.results = {"NW-118": [INV]}
+    cite = [(INV.hit.chunk_id, "Total due: EUR 800.00")]
+    turn = [search("NW-118"), answer(cites=cite)]
+    model = Model(message(*(turn if order == "search_first" else turn[::-1])),
+                  message(answer(cites=cite)))  # cites the chunk the rejected search would have shown
     r = run(model)
-    assert (r.tool_calls, r.searches, index.calls, r.termination) == (2, [], [], "submitted")
+    assert index.calls == [] and r.context.sources == []  # nothing retrieved, nothing delivered
+    assert [(s.status, s.note) for s in r.searches] == [("rejected", MIXED_TURN)]
+    results = tool_results(model.requests[1])
+    assert [(b["content"], b["is_error"]) for b in results] == [(MIXED_TURN, True)] * 2
+    assert (r.termination, r.tool_calls, r.llm_calls) == ("submitted", 3, 2)  # the second, lone answer is taken
+    assert not r.verified and r.citations[0].problem  # it cannot cite evidence that was never delivered
+
+
+def test_after_a_rejected_mixed_turn_an_answer_can_cite_evidence_delivered_earlier(index):
+    index.results = {"NW-118": [INV], "Northwind payment": [STMT]}
+    model = Model(message(search("NW-118")),
+                  message(search("Northwind payment", id_="s2"), answer(cites=[(STMT.hit.chunk_id, "-800.00")])),
+                  message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
+    r = run(model)
+    assert [c.query for c in index.calls] == ["NW-118"] and [s.label for s in r.context.sources] == ["S1"]
+    assert [s.status for s in r.searches] == ["retrieved", "rejected"] and r.verified
+
+
+def test_parallel_searches_without_an_answer_still_run(index):
+    index.results = {"a": [INV], "b": [STMT]}
+    model = Model(message(search("a", id_="1"), search("b", id_="2")), message(answer(cites=[
+        (INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "-800.00")])))
+    r = run(model)
+    assert [s.status for s in r.searches] == ["retrieved", "retrieved"] and r.verified
+
+
+def test_a_second_answer_in_the_same_turn_is_not_executed(index):
+    first = answer("insufficient_evidence", "Not stated.")
+    model = Model(message(first, answer("answered", "EUR 1.00")))
+    r = run(model)
+    assert (r.tool_calls, r.answer.status, r.termination) == (2, "insufficient_evidence", "submitted")
 
 
 # -------------------------------------------------- cumulative evidence and citations

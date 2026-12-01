@@ -469,12 +469,16 @@ question ─► model ─► search_documents(query, doc_type) ─► new excerp
   inside one already shown, are listed as "already provided". A citation may refer to any earlier search; a
   citation of a chunk that was never shown, including one omitted for budget or from another scenario, fails the
   existing structural check. Tool results are JSON labelled as untrusted data.
+- **One kind of action per turn:** a response that calls `search_documents` *and* `submit_answer` is rejected as
+  a whole (no search runs, the answer is not accepted) with an error result asking the model to search or answer.
+  Otherwise a search could add evidence that the model never saw before it answered. Several searches in one
+  turn are fine.
 - **Limits, enforced in code (defaults):**
 
   | Limit | Default | Kind |
   |---|---|---|
   | Model calls per question | 6 | hard, checked before each call |
-  | Searches per question | 5 | hard; parallel calls count one by one; extra calls are refused without retrieval |
+  | Executed retrievals per question | 5 | hard; parallel calls count one by one; further calls are refused without retrieval. Repeated, invalid and rejected search calls run no retrieval and are recorded separately |
   | API tokens (input + output, from the API's usage) | 30,000 | soft: checked before each call, so the call that crosses it completes |
   | Evidence (excerpt text, `ceil(chars / 3)`, cumulative over all searches) | 3,000 estimated | hard on the estimate: a chunk that does not fit is not shown, reported as omitted, never shortened |
 
@@ -505,9 +509,14 @@ uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --max-ca
 ```
 
 `compare` runs four configurations with the same questions, model, hybrid retrieval, reranking and 20 candidates:
-*normal* (top-k 5) and *restricted* (top-k 1), each with both pipelines. `--max-calls` and `--max-cost` cover all
-four runs together (at most 30 standard + 180 agentic calls for 15 questions); before each question the runner
-reserves the worst case (agentic: 6 calls and a cost bound above the token budget). Per question and in total, the grading records status acceptability, citation state,
+*normal* (top-k 5) and *restricted* (top-k 1), each with both pipelines. `--baseline REPORT` reuses a recorded,
+compatible Standard RAG top-k 5 report (same questions, model settings, retrieval configuration, prompt and answer
+tool; checked before anything runs) instead of running that configuration again. `--max-calls` and `--max-cost`
+cover the new runs together (at most 30 standard + 180 agentic calls for 15 questions); before each question the
+runner reserves the worst case (agentic: 6 calls and a cost bound above the token budget). The cost guard is an
+estimate from the configured prices, not a provider billing limit. Live evaluation calls are never retried (SDK
+retries 0, 60 s timeout), failed questions are not re-asked, and an API, authentication or billing error stops
+the whole comparison; partial reports are kept. Per question and in total, the grading records status acceptability, citation state,
 required evidence retrieved and shown, unique documents and chunks shown, estimated context size, retrieval and
 model calls, tokens, latency and cost. Answer correctness and citation relevance remain manual review.
 

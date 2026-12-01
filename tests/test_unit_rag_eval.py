@@ -157,7 +157,11 @@ def test_mock_run_saves_everything_and_grades_after_generation(tmp_path, dataset
     assert "sk-ant" not in path.read_text(encoding="utf-8")  # nor credentials
     summary = saved["grading"]["summary"]
     assert (summary["questions"], summary["required_sources_retrieved"], summary["answer_correctness"]) == (
-        2, 2, "manual review required")
+        2, 1, "manual review required")
+    # q-none has no required source: excluded from the coverage denominator, graded as an abstention instead
+    assert (summary["required_sources_questions"], summary["abstention_questions"],
+            summary["correct_abstentions"], summary["abstained_on_answerable"]) == (1, 1, 1, 0)
+    assert saved["grading"]["per_question"]["q-none"]["required_sources_retrieved"] is None
     assert saved["grading"]["per_question"]["q-total"]["status_acceptable"] is True
 
 
@@ -196,6 +200,7 @@ def test_grade_handles_missing_retrieval_and_answers():
     assert g["per_question"]["q"] == {
         "status": None, "status_acceptable": False, "required_sources_retrieved": False,
         "required_sources_in_context": False, "citation_state": "not_applicable", "outcome": "retrieval_failed",
+        "abstention_expected": False, "termination": None, "search_requests": 1,
         "unique_documents": 0, "unique_chunks": 0, "context_estimated_tokens": 0, "retrieval_calls": 1,
         "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
@@ -443,8 +448,8 @@ def test_cli_compare(cli_env, capsys, monkeypatch, tmp_path):
     seen = []
 
     def fake_compare(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset,
-                     out_dir):
-        seen.append((config, make_client("agentic"), make_client("standard")))
+                     out_dir, baseline):
+        seen.append((config, make_client("agentic"), make_client("standard"), baseline))
         s = {"questions": 2, "status_acceptable": 2, "required_sources_retrieved": 2, "required_sources_in_context": 2,
              "citations_all_verified": 1, "citation_free_abstentions": 1, "citations_failed": 0,
              "answer_correctness": "manual review required", "llm_calls": 6, "retrieval_calls": 4,
@@ -456,10 +461,108 @@ def test_cli_compare(cli_env, capsys, monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "run_comparison", fake_compare)
     assert cli.main(["compare"]) == 0
-    config, agentic_client, standard_client = seen[0]
+    config, agentic_client, standard_client, baseline = seen[0]
+    assert baseline is None
     assert config.top_k == 5 and config.pipeline == "standard" and config.generation == "mock"
     assert isinstance(agentic_client, agentic.AgenticMockClient) and isinstance(standard_client, ExtractiveMockClient)
     out = capsys.readouterr().out
     assert "normal     top-k 5 agentic  | 2 question(s), 6 LLM call(s), 4 retrieval(s)" in out
     assert "| stopped: call limit" in out and "comparison: " in out
     assert cli.main(["compare", "--live"]) == 2  # still needs explicit authorization
+
+
+def test_answerable_question_abstentions_are_counted_separately():
+    entries = [{"id": "q", "model_calls": [{}], "result": {
+        "retrieval": None, "context": None, "answer": {"status": "insufficient_evidence"}, "generation": None,
+        "timings_ms": {}, "citation_state": "no_citations", "outcome": "insufficient_evidence",
+        "termination": "submitted", "searches": [{"status": "repeated"}, {"status": "retrieved"}]}}]
+    g = grade(entries, {"q": {"acceptable_statuses": ["answered"], "expected_answer": "x", "expected_sources": ["D1"]}})
+    s = g["summary"]
+    assert (s["abstained_on_answerable"], s["terminations"], s["search_requests"], s["retrieval_calls"]) == (
+        1, {"submitted": 1}, 2, 1)
+
+
+# ------------------------------------------------------- global stop and baseline reuse
+
+
+def test_an_api_error_stops_the_whole_comparison(tmp_path, dataset, stubbed):
+    summary, _ = evaluation.run_comparison(
+        "qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(generation="live"), Settings(),
+        lambda p: FakeLiveClient(error=PermissionError("billing disabled")), dataset, tmp_path / "out")
+    first, *rest = summary["runs"]
+    assert first["stopped"].startswith("API error on q-total: PermissionError") and first["questions"] == 1
+    assert summary["stopped"] == "comparison stopped after an API error in normal/standard"
+    assert [r["not_run"] for r in rest] == [summary["stopped"]] * 3 and len(list((tmp_path / "out").glob("*"))) == 2
+
+
+def baseline_report(tmp_path, dataset):
+    report, path = run(tmp_path, dataset, RunConfig(generation="live"), FakeLiveClient)
+    return report, path
+
+
+def test_a_recorded_standard_report_stands_in_for_the_normal_standard_run(tmp_path, dataset, stubbed):
+    _, path = baseline_report(tmp_path, dataset)
+    made = []
+    summary, _ = evaluation.run_comparison(
+        "qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(generation="live"), Settings(),
+        lambda p: made.append(p) or FakeLiveClient(), dataset, tmp_path / "cmp", baseline=path)
+    first = summary["runs"][0]
+    assert first["report"] == str(path) and first["recorded_baseline"] and first["summary"]["llm_calls"] == 2
+    assert "standard" in made and made.count("standard") == 2  # only the restricted standard run asked again
+    assert summary["baseline"] == str(path) and summary["stopped"] == ""
+
+
+def test_incompatible_baselines_are_refused(tmp_path, dataset, stubbed):
+    report, _ = baseline_report(tmp_path, dataset)
+    questions, config, settings = load_questions(dataset), RunConfig(generation="live"), Settings()
+    assert evaluation.baseline_problems(report, config, settings, questions) == []
+    old = json.loads(json.dumps(report))
+    del old["config"]["rrf_k"]  # pre-8.2 reports did not record it (the default applied)
+    assert evaluation.baseline_problems(old, config, settings, questions) == []
+    bad = json.loads(json.dumps(report))
+    bad["config"] |= {"top_k": 3, "rerank": False, "pipeline": "agentic"}
+    bad["settings"]["model"] = "another-model"
+    bad["questions"][0]["model_calls"][0]["request"]["system"] = "older prompt"
+    bad["questions"][1]["result"]["generation"]["mode"] = "mock"
+    bad["stopped"] = "cost limit"
+    problems = evaluation.baseline_problems(bad, config, settings, questions[::-1])
+    assert problems == [
+        "config top_k: recorded 3, expected 5", "config rerank differs",
+        "setting model: recorded 'another-model', now 'claude-haiku-5-5'", "not a Standard RAG report",
+        "question set differs", "q-total: recorded prompt or answer tool differs from the current Standard RAG",
+        "q-none: generation 'mock', expected 'live'", "the recorded run stopped: cost limit"]
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="baseline report is not compatible: config top_k"):
+        evaluation.run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, questions, config, settings,
+                                  lambda p: FakeLiveClient(), dataset, tmp_path, baseline=path)
+
+
+def test_cli_compare_with_a_recorded_baseline_and_a_global_stop(cli_env, capsys, monkeypatch, tmp_path):
+    s = {"questions": 2, "status_acceptable": 2, "required_sources_questions": 1, "required_sources_retrieved": 1,
+         "required_sources_in_context": 1, "citations_all_verified": 2, "citation_free_abstentions": 0,
+         "citations_failed": 0, "answer_correctness": "manual review required", "llm_calls": 2,
+         "retrieval_calls": 2, "mean_unique_chunks": 2.0, "cost_usd": 0.001}
+    runs = [{"setting": "normal", "top_k": 5, "pipeline": "standard", "questions": 2, "stopped": "",
+             "recorded_baseline": "2026-12-01T20-26-27", "summary": s},
+            {"setting": "normal", "top_k": 5, "pipeline": "agentic", "questions": 1, "summary": s,
+             "stopped": "API error on a: PermissionError"},
+            {"setting": "restricted", "top_k": 1, "pipeline": "standard", "not_run": "comparison stopped"}]
+    monkeypatch.setattr(cli, "run_comparison", lambda *a, baseline: ({"runs": runs, "stopped": "x"}, tmp_path / "c"))
+    assert cli.main(["compare", "--baseline", "b.json"]) == 1
+    out = capsys.readouterr().out
+    assert "2 question(s) (recorded baseline 2026-12-01T20-26-27)" in out and "sources retrieved 1/1" in out
+    assert "restricted top-k 1 standard | not run: comparison stopped" in out
+
+    def refuse(*a, baseline):
+        raise ValueError("baseline report is not compatible: question set differs")
+
+    monkeypatch.setattr(cli, "run_comparison", refuse)
+    assert cli.main(["compare", "--baseline", "b.json"]) == 2
+    assert "question set differs" in capsys.readouterr().err
+
+
+def test_cli_live_runs_never_retry(cli_env, monkeypatch):
+    monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: Settings(rag_max_retries=3)))
+    cli.main(["run", "--live", "--authorize-live-api-calls"])
+    assert cli_env.live_clients == [(60.0, 0)]  # RAG_MAX_RETRIES from .env does not apply to evaluation

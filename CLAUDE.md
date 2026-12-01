@@ -138,13 +138,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   latency docs (F11).
   Replay limitation: "exact" = identical request and result, not full environment reproduction (documents outside
   the supplied sources, inference settings, SDK/model versions are recorded, not compared).
-- Checkpoint 9 (Agentic RAG; branch feature/agentic-rag): implemented; 9.1 review fixes (mixed search+submit turns
+- Checkpoint 9 incl. 9.1 and 9.2 (Agentic RAG; branch feature/agentic-rag): approved, merged into main, tagged
+  v0.7.0. Complete. 9.1 review fixes (mixed search+submit turns
   rejected, comparison stops globally on API errors, evaluation SDK retries 0, `compare --baseline` reuses the 8.1
   report) and one authorized live comparison (3 new configurations x 15 questions, 89 calls, ~$0.028; all replay
   exact; reports + manual review in `~/.ledgerwizard/rag_eval`, keep them). 9.2: evidence is pending until a
   following model request carrying it succeeds; otherwise reported as `undelivered` (never citable); no search runs
   once no further model call is possible; README interpretation corrected (two gradings, mixed causes of the
-  agentic gain, provenance limits). Awaiting final approval; no further live calls. `rag/agentic.ask_agentic()`: plain loop, strict `search_documents(query, doc_type)` +
+  agentic gain, provenance limits). No further live calls without approval. `rag/agentic.ask_agentic()`: plain loop, strict `search_documents(query, doc_type)` +
   `submit_answer`; mode/rerank/candidates/top-k fixed by the app. Limits (`AgentConfig`): 6 model calls (hard),
   5 searches (hard, parallel calls counted individually, refused without retrieval), 30,000 API tokens (soft,
   checked before each call), 3,000 estimated evidence tokens cumulative (hard on the estimate). Evidence = whole

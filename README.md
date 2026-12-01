@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml/badge.svg)](https://github.com/dlabutsky/ledger-wizard/actions/workflows/tests.yml)
 
-**Status:** work in progress (v0.6.0: standard RAG with grounded, cited answers and reproducible evaluation; Checkpoint 9, agentic RAG, verified offline and in one live comparison on `feature/agentic-rag`; see [Roadmap](#roadmap)).
+**Status:** work in progress (v0.7.0: agentic RAG with bounded, model-directed retrieval, evidence tracking and a comparative evaluation against standard RAG; see [Roadmap](#roadmap)).
 
 ![LedgerWizard Streamlit demo](docs/images/streamlit-demo.png)
 
@@ -616,7 +616,7 @@ features:
 
 1. **RAG (standard), done in v0.6.0:** verified offline and with one live Haiku run of the 15 prepared
    questions (see the baseline above).
-2. **Agentic RAG (Checkpoint 9):** the model decides when and what to retrieve (retrieval as a tool); verified
+2. **Agentic RAG, done in v0.7.0:** the model decides when and what to retrieve (retrieval as a tool); verified
    offline and with one live comparison against Standard RAG (see above).
 3. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
    inference settings, model and SDK versions), beyond today's request-and-result comparison.

@@ -172,7 +172,13 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   eval runner also stops on model-integration failures the recorder does not see (and counts recorded usage);
   `normalize_request` removes only `caller == {"type": "direct"}` on tool_use blocks; terms: structurally identical
   JSON payloads / equal after documented normalization / behavioural parity. `ProjectChatAnthropic` overrides the
-  non-public `ChatAnthropic._create()` (version-coupled adapter). Live verification planned, not run.
+  non-public `ChatAnthropic._create()` (version-coupled adapter).
+  10.2 authorized live verification (once each; reports in `~/.ledgerwizard/rag_eval`, keep them): NW-118 (top-k 5)
+  and Cedar Plaza (top-k 1) via ChatAnthropic's own SDK transport, SI-0042 (top-k 5) via the recorded eval path;
+  7 attempts, 7 responses, ~$0.0024; all answers correct, all citations verified, resent `caller` accepted by the
+  API; the SI-0042 report replays exact. Known gap: a conversion failure after a successful response is in the
+  report total cost but not in `grade()` per-question usage (deferred to Evals and Observability).
+  No further live calls without approval.
 - The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

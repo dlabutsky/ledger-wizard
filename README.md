@@ -723,34 +723,50 @@ graph TD
     - usage and stop reason;
     - the 60 s timeout and that a failure is not retried;
     - delivered evidence and citation checks.
-  - **Not yet verified live:** neither path has been run against the real API with LangGraph (TLS, authentication,
-    real model responses, server-side validation of the resent `caller` field).
+  - **Verified live in Checkpoint 10.2 (below):** both paths, once each per question, against the real API.
 - The native replay contract is unchanged: all four live reports still replay 60/60 exact.
 - Unit tests run every graph path through both pipelines with the same script and require identical behaviour.
 - Framework-based orchestration made the control flow visible and inspectable. It added three dependencies plus 15
   transitive packages, a second request serialization, and an adapter layer. It does not improve answer accuracy.
 
-**Live verification plan (prepared, not run; needs separate authorization).** All three steps use the existing
-Haiku settings and limits (at most 6 model calls and 5 retrievals per question):
-1. **ChatAnthropic SDK path, one simple question.** In the 💬 tab, choose LangGraph, scenario A, live with consent,
-   and ask "What is the total due on invoice NW-118?".
-2. **ChatAnthropic SDK path, one multi-document question that needs searches and evidence delivery.** Same
-   setup, scenario FinBalance COV_PRO_Q1_0080, question "Which rent rolls are for Cedar Plaza, and what is the
-   total rent across them?".
-3. **Recorded evaluation path.** Run:
-   ```
-   uv run ledger-wizard-rag-eval run --pipeline langgraph --live --authorize-live-api-calls --ids a-outstanding-si0042 --max-calls 6 --max-cost 0.02
-   ```
-   then `replay` that report offline.
+**Live verification (Checkpoint 10.2, one authorized run per question; reports outside Git).** All three runs used
+`claude-haiku-5-5` with thinking disabled, effort low, `max_tokens` 2048, a 60 s timeout and no retries. Retrieval
+was hybrid + rerank with 20 candidates, and the limits were 6 calls, 5 retrievals, 30,000 tokens and a 3,000-token
+evidence budget per question.
+- Runs 1–2 went through ChatAnthropic's own SDK transport, the path the app uses in live mode. Temporary hooks on
+  ChatAnthropic's genuine HTTP client copied only the request and response bodies; headers and keys were never
+  read or written. The hooks have since been removed.
+- Run 3 used the recorded evaluation path.
 
-At most 18 API calls. The runner's preflight bound is about $0.01 per question, so at most about $0.03; the 9.1
-agentic runs averaged about $0.0008 per question, so about $0.003 is expected.
+| Run | Transport | Searches (query, filter) | Evidence delivered | Answer and citations | Calls | Tokens in/out | Est. cost | Latency |
+|---|---|---|---|---|---|---|---|---|
+| NW-118, top-k 5 | ChatAnthropic SDK | "invoice NW-118 total due", none | D001–D005 | EUR 800.00 (correct); 1/1 verified | 2 | 4,415 / 276 | $0.00058 | 4.6 s |
+| Cedar Plaza, top-k 1 | ChatAnthropic SDK | "Cedar Plaza rent roll", rent_roll → D006; then "Property: Cedar Plaza Roll Number Total Rent", rent_roll → D004 | D006, D004 | ROLL-0004 GBP 5,576.71 + ROLL-0002 GBP 11,263.15 = GBP 16,839.86 (correct, marked calculated); 2/2 verified | 3 | 6,131 / 689 | $0.00096 | 6.9 s |
+| SI-0042, top-k 5 | recorded evaluation (`LiveClient`) | "SI-0042" and "SI-0042 payment remittance outstanding balance" in one turn, none | D001–D005 (2nd search: all already shown) | EUR 3,000.00 invoice, EUR 1,200.00 paid 2026-03-28, EUR 1,800.00 outstanding (correct); 4/4 verified | 2 | 4,970 / 780 | $0.00089 | 6.5 s |
 
-To inspect requests and responses without credentials:
-- Step 3 records each request payload and raw response in the report; headers and keys are never recorded.
-- For steps 1–2, the tab shows the searches, tool results, graph events and usage. For raw payloads, pass
-  ChatAnthropic a `http_client` with response event hooks that write only the request body and the response body
-  to `~/.ledgerwizard/rag_eval`. The API key travels only in request headers, so headers are never written.
+Totals: 7 API attempts and 7 successful responses (the limit was 18); about $0.0024 estimated (the limit was
+$0.03). Each response reported model `claude-haiku-5-5` and ended as `submitted`, with no undelivered evidence.
+
+What was checked in every request:
+- Every request carried the expected options (thinking disabled, `output_config` effort low, `max_tokens` 2048);
+  runs 1–2 show them in the captured bodies, and run 3's adapter checked them before `LiveClient` sent the call.
+- The unchanged system prompt and both strict tool schemas.
+- Tool results were sent as string `tool_result` blocks with `is_error: false` and the untrusted-data header.
+- Resent assistant `tool_use` blocks kept `caller: {"type": "direct"}`. The API accepted them: this is the
+  server-side check the offline tests could not make.
+
+In Cedar Plaza the evidence accumulated across two sequential searches at top-k 1: the second search, after the
+model had seen the first rent roll, found the other one. The graph events show the expected path:
+`check_limits → call_model → run_searches → … → accept_answer → finalize`. Run 3's report replays offline exactly:
+structurally identical request payloads, and the same answer, status, citation verdicts and search trajectory.
+That is not a claim of identical HTTP bytes.
+
+Remaining limitations:
+- **Reporting:** if an API response succeeds but LangChain's response conversion fails, the report-level total
+  cost counts the recorded response, while `grade()` still takes per-question tokens and cost from
+  `result.generation`, which lacks that call. Reconciling usage accounting is deferred to Evals and Observability.
+- **Scope:** one run per question cannot show variation. The app's live path records nothing by itself; the
+  bodies above came from temporary hooks.
 
 ## Roadmap
 
@@ -762,7 +778,7 @@ features:
 2. **Agentic RAG, done in v0.7.0:** the model decides when and what to retrieve (retrieval as a tool); verified
    offline and with one live comparison against Standard RAG (see above).
 3. **LangChain and LangGraph (Checkpoint 10, on `feature/langchain-langgraph`):** the same agent as a framework
-   graph, verified offline for behavioural parity; no live run.
+   graph, verified offline for behavioural parity and in a minimal live run on both transport paths.
 4. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
    inference settings, model and SDK versions), beyond today's request-and-result comparison.
 

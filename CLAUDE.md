@@ -159,8 +159,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Evaluation runner shared: `RunConfig.pipeline`, multi-call `ReplayClient`, extra grading metrics,
   `run_comparison` / `ledger-wizard-rag-eval compare` (standard vs agentic, top-k 5 and 1). Standard RAG unchanged
   (8.1 live report still replays 15/15 exact). Streamlit: pipeline selector + search timeline in the 💬 tab.
-- Checkpoint 10 (LangChain and LangGraph; branch feature/langchain-langgraph): implemented and verified offline,
-  awaiting review; no live run. Third RAG pipeline `langgraph` (`ask_langgraph`): `ChatAnthropic` (settings checked
+- Checkpoint 10 incl. 10.1, 10.2 and 10.3 (LangChain and LangGraph; branch feature/langchain-langgraph): approved,
+  merged into main, tagged v0.8.0. Complete. Third RAG pipeline `langgraph` (`ask_langgraph`): `ChatAnthropic` (settings checked
   on every request; transport = project `ModelClient` for mock/replay/eval, ChatAnthropic's own client for UI live),
   LCEL chain, explicit `StateGraph` (check_limits, call_model, route_tool_calls, nudge, reject_mixed_turn,
   accept_answer, run_searches, finalize), runtime context `GraphDeps`, node events, local Mermaid/DOT views.
@@ -188,6 +188,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   concise landing page; details live in docs/ (ACCOUNTING_AGENT, RETRIEVAL, RAG, AGENTIC_RAG, LANGCHAIN_LANGGRAPH,
   EVALUATION_METHODOLOGY, LIMITATIONS). Deferred: F3 (checkpointable state; Memory/HITL), F4 (search executor split;
   MCP design), provenance, usage reconciliation, evaluation-module restructuring.
-- The accounting scope is frozen.
+- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
+  Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

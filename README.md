@@ -8,7 +8,8 @@ LedgerWizard is an AI-engineering project in two parts:
 - **Question answering:** the same documents can be queried with three RAG pipelines (standard, native agentic and
   LangGraph-based), each producing cited answers.
 
-**Status:** v0.7.0 released (agentic RAG); Checkpoint 10 (LangChain/LangGraph) is on `feature/langchain-langgraph`.
+**Status:** v0.8.0, adding LangChain/LangGraph Agentic RAG with behavioural parity and live transport
+verification (previous release v0.7.0: agentic RAG).
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -146,10 +147,14 @@ uv run streamlit run app.py   # demo app, mock mode by default
   questions in the 💬 tab with the Standard, Agentic or LangGraph pipeline.
 - **Offline evaluation:** `uv run ledger-wizard-rag-eval run --pipeline langgraph` (also `compare`, `replay`,
   `parity`); reports are written to `~/.ledgerwizard/rag_eval`.
-- **Live mode** needs an API key in `.env` (see `.env.example`) and an explicit choice every time: the consent
-  checkbox in the app or `--live --authorize-live-api-calls` on the command line. `LEDGERWIZARD_MODE` stays `mock`
-  by default. The defaults are deliberately cheap (Haiku, `max_tokens` 2048), and limits are never raised
-  automatically.
+- **Live mode** needs an API key in `.env` (see `.env.example`). The default mode is `mock`.
+  - **RAG** (all three pipelines): every live run needs an explicit choice, either the consent checkbox in the 💬
+    tab or `--live --authorize-live-api-calls` on the command line.
+  - **Accounting agent:** live mode is enabled by setting `LEDGERWIZARD_MODE=live`, after which each press of
+    **Run agent** makes live calls. There is no per-run consent checkbox yet; that is deferred to the
+    human-in-the-loop checkpoint.
+
+  The defaults are deliberately cheap (Haiku, `max_tokens` 2048), and limits are never raised automatically.
 
 ## Testing and reliability
 
@@ -208,7 +213,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 1. Accounting agent with deterministic validation, traces and replay (v0.1–v0.4); retrieval (v0.3–v0.5).
 2. Standard RAG (v0.6.0) and Agentic RAG (v0.7.0).
-3. LangChain and LangGraph (Checkpoint 10, in review).
+3. LangChain and LangGraph (v0.8.0).
 4. Next: MCP, memory and human-in-the-loop, then evals and observability (provenance verification, usage
    reconciliation).
 

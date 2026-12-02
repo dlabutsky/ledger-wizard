@@ -302,3 +302,35 @@ def test_reconciliation_rejects_statement_in_other_currency(books):
     (rec,) = bank_reconciliation(books.context, [claim(balance="36015.09", quote="Closing Balance: $36,015.09",
                                                        date="2025-03-31")], [], [fb(FB_USD)])
     assert rec.status == "unverified" and "statement currency USD differs from reporting currency EUR" in rec.note
+
+
+# Open items are keyed by control account as well: a receivable never satisfies a payable settlement (and vice versa).
+AR_INVOICE = invoice_entry(event_type="customer_invoice", lines=[
+    {"account": "1100", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
+    {"account": "4000", "side": "credit", "amount": "1000.00"}])
+
+
+def customer_receipt(amount="1000.00", **kw):
+    return payment_entry(amount, event_type="customer_payment", lines=[
+        {"account": "1000", "side": "debit", "amount": amount},
+        {"account": "1100", "side": "credit", "amount": amount, "counterparty": "Keller Consulting"}], **kw)
+
+
+@pytest.mark.parametrize("recognition, settlement", [
+    (AR_INVOICE, payment_entry()),  # customer invoice + unrelated supplier payment, same counterparty and ref
+    (invoice_entry(), customer_receipt()),  # supplier invoice + unrelated customer receipt
+])
+def test_a_settlement_never_uses_an_open_item_of_the_other_side(books, recognition, settlement):
+    _, a = check(books, recognition, settlement)
+    assert a["E1"].status == "validated" and a["E2"].status == "needs_review"
+    assert any("no open item KC-2026-031 for Keller Consulting" in m for m in messages(a["E2"], "open_item"))
+
+
+@pytest.mark.parametrize("recognition, settle", [(invoice_entry(), payment_entry), (AR_INVOICE, customer_receipt)])
+def test_same_side_partial_and_full_settlements_still_pass(books, recognition, settle):
+    _, a = check(books, recognition, settle())
+    assert a["E2"].status == "validated"
+    _, a = check(books, recognition, settle("400.00"))
+    assert not messages(a["E2"], "open_item")  # a partial settlement is fine (its quote shows 1,000.00: evidence review)
+    _, a = check(books, recognition, settle("1200.00"))
+    assert any("open amount of KC-2026-031 is 1000.00" in m for m in messages(a["E2"], "open_item"))

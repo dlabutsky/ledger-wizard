@@ -482,8 +482,9 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
     launched, asked = [], []
 
     class FakeMcp:
-        def __init__(self, target, scenario):
+        def __init__(self, target, scenario, config):
             launched.append((target, scenario.name))
+            assert config == app.expected_config(mode="hybrid", top_k=5, candidates=20, rerank=True, index="qdrant")
 
         def __enter__(self):
             return self
@@ -492,14 +493,25 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
             launched.append("closed")
 
     monkeypatch.setattr(app, "McpRetrieval", FakeMcp)
-    monkeypatch.setattr(app, "server_parameters", lambda name, **kw: ("params", name, kw))
+    monkeypatch.setattr(app, "server_parameters", lambda name, config, url: ("params", name, config.index, url))
+    monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: [])
+    ui.load_error = OSError("the app must not load local models for the MCP backend")
     monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
     ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
     render(ui, click=True)
     (target, scenario), closed = launched
-    assert target == ("params", "unit", {"mode": "hybrid", "top_k": 5, "candidates": 20, "rerank": True,
-                                         "index": "qdrant", "qdrant_url": app.qdrant_url()})
+    assert target == ("params", "unit", "qdrant", app.qdrant_url()) and "Could not load" not in texts(ui.st.error)
     assert closed == "closed" and isinstance(asked[0]["retrieval_backend"], FakeMcp)
     assert "Retrieval backend: mcp (stdio)" in texts(ui.st.caption)
     assert app.backend_call_rows(result) == [{"Call": 1, "MCP tool": "search_documents", "Query": "rows", "Filter": "",
                                               "Status": "ok", "Chunks returned": 1, "ms": 12.5}]
+
+
+def test_mcp_readiness_follows_the_server_requirements(ui, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: seen.append((mode, rerank, index)) or
+                        ["embedding model"])
+    ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
+    ui.model_cached = ui.reranker_cached = True  # the local cache state does not decide for MCP
+    render(ui)
+    assert seen == [("hybrid", True, "qdrant")] and ask_disabled(ui)

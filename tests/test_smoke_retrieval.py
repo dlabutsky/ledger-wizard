@@ -202,7 +202,7 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
     from qdrant_client import QdrantClient
 
     from ledger_wizard.config import Settings
-    from ledger_wizard.mcp_retrieval.client import McpRetrieval, server_parameters
+    from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
     from ledger_wizard.rag.evaluation import _behaviour, result_json
     from ledger_wizard.rag.langgraph_agentic import ask_langgraph
     from ledger_wizard.retrieval.search import retrieve
@@ -212,7 +212,8 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
     client, embedder = QdrantClient(":memory:"), BgeEmbedder()
     index_scenario(client, embedder, s, payload_index=False)
     question = "Which rent rolls are for Cedar Plaza, and what is the total rent across them?"
-    with McpRetrieval(server_parameters(s.name, top_k=1), s) as backend:
+    config = expected_config(top_k=1)  # the host's intended configuration; the server must report exactly this
+    with McpRetrieval(server_parameters(s.name, config), s, config) as backend:
         assert backend.preflight() == ""
         remote = backend.search("Cedar Plaza rent roll", "rent_roll")
         here = retrieve(client, embedder, s, "Cedar Plaza rent roll", "hybrid", 1, 20, "rent_roll", reranker)

@@ -22,7 +22,7 @@ from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 
 from . import server
-from .client import DEFAULT_TIMEOUT_S, McpRetrieval, _text, server_parameters
+from .client import DEFAULT_TIMEOUT_S, McpRetrieval, _text, expected_config, server_parameters
 from .contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, SearchResult
 
 
@@ -59,9 +59,8 @@ async def demo(target: Any, query: str, doc_type: str | None, out: Any = print) 
 def ask(args: argparse.Namespace, out: Any = print) -> int:
     """A complete mock-mode LangGraph run whose retrieval goes through the MCP server (no API call)."""
     scenario = load_scenario(args.scenario)
-    params = server_parameters(args.scenario, mode=args.mode, top_k=args.top_k, candidates=args.candidates,
-                               rerank=not args.no_rerank, index=args.index)
-    with McpRetrieval(params, scenario) as backend:
+    config = _config(args)
+    with McpRetrieval(server_parameters(args.scenario, config), scenario, config) as backend:
         r = ask_langgraph(None, None, scenario, args.question, mode=args.mode, top_k=args.top_k,  # type: ignore[arg-type]
                           candidates=args.candidates, reranker=None if args.no_rerank else "server-side cross-encoder",
                           generation="mock", settings=Settings.from_env(), retrieval_backend=backend)
@@ -75,6 +74,11 @@ def ask(args: argparse.Namespace, out: Any = print) -> int:
         f"citations verified: {r.verified}; model calls {r.llm_calls} (offline stand-in)")
     out(f"answer: {r.answer.answer if r.answer else r.error}")
     return 0 if r.termination == "submitted" else 1
+
+
+def _config(args: argparse.Namespace) -> Any:
+    return expected_config(mode=args.mode, top_k=args.top_k, candidates=args.candidates, rerank=not args.no_rerank,
+                           index=args.index)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,6 +103,4 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.command == "ask":
         return ask(args)
-    params = server_parameters(args.scenario, mode=args.mode, top_k=args.top_k, candidates=args.candidates,
-                               rerank=not args.no_rerank, index=args.index)
-    return anyio.run(demo, params, args.query, args.doc_type)
+    return anyio.run(demo, server_parameters(args.scenario, _config(args)), args.query, args.doc_type)

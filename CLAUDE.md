@@ -202,6 +202,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   LangGraph view has a Local/MCP selector. Tests: in-memory (`tests/test_unit_mcp.py`), genuine stdio with a
   fake-embedding launcher (`tests/test_mcp_stdio.py`, `tests/mcp_stdio_server.py`), real-model smoke. Local vs MCP
   on 4 recorded questions: identical behaviour and model requests. Docs: docs/MCP.md.
+  11.1 review corrections: the host's `expected_config` (from its own settings; `server_parameters` launches from it)
+  must match the server's scenario/config field by field, the readiness scenario must match, and tool schemas are
+  compared structurally (`contract.schema_structure`) before the first model call; results also reject NaN/inf,
+  invalid config values, duplicate chunks and reranking inconsistent with the expected reranker; the only recoverable
+  tool error is the exact `NO_SEARCHABLE_TERMS` marker text; the server loads the embedding model only when needed
+  (in-memory index, dense/hybrid), BM25 over Qdrant uses class metadata, `HF_HUB_OFFLINE` is set before model code,
+  `server.missing_models` drives Streamlit MCP readiness; stdio tests prove no server process outlives failed
+  discovery, timeouts or failed runs. External hosts (Claude Desktop/Code) are not verified, config examples only.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
   Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;

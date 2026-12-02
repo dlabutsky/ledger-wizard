@@ -35,7 +35,8 @@ from ledger_wizard.retrieval.search import (
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
 from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
-from ledger_wizard.mcp_retrieval.client import McpRetrieval, server_parameters
+from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
+from ledger_wizard.mcp_retrieval.server import missing_models
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.traces import default_trace_dir, list_traces
@@ -893,7 +894,10 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     live_allowed = generation == "mock" or st.checkbox(
         f"I allow {calls} to `{settings.model}` (thinking {settings.thinking}, effort {settings.effort}, "
         f"max_tokens {settings.max_tokens})", value=False, key=f"rag_live{suffix}_{scenario.name}")
-    models_ready = (mode == "bm25" or is_model_cached()) and (not rerank or is_reranker_cached())
+    if backend == "mcp":  # the server loads its own models (BM25 over the Qdrant index needs no embedding model)
+        models_ready = not missing_models(mode, rerank, "qdrant")
+    else:
+        models_ready = (mode == "bm25" or is_model_cached()) and (not rerank or is_reranker_cached())
     if not models_ready:
         st.info("A required model is not in the local cache. Allow its one-time download in the 🔎 Semantic search tab.")
     params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
@@ -907,8 +911,11 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
             st.warning("Candidate depth must be at least the final top-k.")
         else:
             try:
-                embedder = BgeEmbedder if mode == "bm25" else get_embedder()
-                reranker = get_reranker() if rerank else None
+                if backend == "mcp":  # nothing to load here: retrieval runs in the server process
+                    embedder, reranker = None, (RERANK_MODEL if rerank else None)
+                else:
+                    embedder = BgeEmbedder if mode == "bm25" else get_embedder()
+                    reranker = get_reranker() if rerank else None
             except Exception as exc:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
@@ -917,9 +924,10 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                               agent=dataclasses.replace(AGENT, context_budget=budget), generation=generation,
                               settings=settings, chunking=chunking)
                     if backend == "mcp":  # the server uses the same Qdrant collection; launched for this run only
-                        target = server_parameters(scenario.name, mode=mode, top_k=top_k, candidates=candidates,
-                                                   rerank=rerank, index="qdrant", qdrant_url=qdrant_url())
-                        with McpRetrieval(target, scenario) as mcp_backend:
+                        config = expected_config(mode=mode, top_k=top_k, candidates=candidates, rerank=rerank,
+                                                 index="qdrant")
+                        target = server_parameters(scenario.name, config, qdrant_url())
+                        with McpRetrieval(target, scenario, config) as mcp_backend:
                             result = ask_langgraph(client, embedder, scenario, params["question"],
                                                    retrieval_backend=mcp_backend, **kw)
                     else:

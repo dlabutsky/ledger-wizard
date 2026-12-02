@@ -57,8 +57,13 @@ The model-facing contracts do not change. The model still sees our strict `searc
 - **Errors:**
   - An invalid input, an unknown document type, a stale or incompatible index or a service failure returns a
     **tool error** (`is_error`, message in `content`).
-  - A query without searchable terms returns a tool error that the client maps back to the local
-    `NoSearchableTermsError`, so it stays a property of the query rather than an infrastructure failure.
+  - A query without searchable lexical terms (BM25 only) returns one fixed, marked tool error,
+    `[ledgerwizard:no-searchable-terms] the query has no searchable terms`.
+    - **Recoverable case:** the client maps the *exact* SDK error text for this marker (and nothing else) back to
+      `NoSearchableTermsError`, so it stays a property of the query.
+    - **Everything else is infrastructure:** any other tool error is an infrastructure failure, including an error
+      whose message merely contains similar words.
+    - **Empty results:** an empty, successful search is a normal result with no hits.
   - An unknown resource URI is a **protocol error** (`MCPError`).
 - **No prompt templates.** MCP prompts are user-selected message templates. Here the host already owns its
   prompts: the Agentic RAG system prompt is pinned and its hash is tested. A server-side prompt would add a second
@@ -79,7 +84,19 @@ The model-facing contracts do not change. The model still sees our strict `searc
 **What the server does not expose:** writes, posting, approval, arbitrary file reads (only the two declared URIs
 exist; others are "Unknown resource"), shell commands, collection or URL choice by the model, scenario switching,
 API keys, evaluation references, traces or reports. It never reindexes the server collection and never downloads a
-model: it refuses to start if a model is not cached, and sets `HF_HUB_OFFLINE=1`.
+model.
+
+**Which models a configuration needs.** `HF_HUB_OFFLINE=1` is set before any model code runs, and a missing
+required cache stops the server with a clear message, without a download attempt.
+
+| Configuration | Embedding model (cached) | Reranker (cached) |
+|---|---|---|
+| `--index memory` (any mode: the index is built at startup) | loaded | if reranking |
+| `--index qdrant`, mode `dense` or `hybrid` (the query is embedded) | loaded | if reranking |
+| `--index qdrant`, mode `bm25` | **not loaded**: only its name and dimension, from the class, for the index checks (as local retrieval does) | if reranking |
+
+In Streamlit, the MCP backend's readiness follows exactly these requirements (`server.missing_models`), and the
+app loads no local model for an MCP run.
 
 **Launch and process boundaries:**
 - `server_parameters()` launches the current interpreter with a fixed argument list (`python -m
@@ -91,14 +108,36 @@ model: it refuses to start if a model is not cached, and sets `HF_HUB_OFFLINE=1`
 - **Timeouts:** every request (discovery, resource reads, tool calls) has a bounded read timeout (60 s by
   default). A server that hangs or dies ends the run as `retrieval_failed`.
 - **Cleanup:** leaving the client's context closes the session and the SDK ends the subprocess (stdin closed,
-  then terminated if needed). Verified on Windows by checking that the process is gone.
+  then terminated if needed). An interrupted connection attempt also closes the client's helper thread. Genuine
+  stdio tests (Windows locally, Linux in CI) check that no server process remains after:
+  - a normal run;
+  - failed discovery, where the server never answers and the 3 s timeout expires;
+  - a request timeout;
+  - a failed question run (a stale index, or a configuration mismatch).
 
-**What the client checks** before any result can become evidence (`McpRetrieval._validate`). A failure is an
-infrastructure failure: `retrieval_failed`, and a fatal stop in evaluation.
-- the result validates against `SearchResult` (`extra="forbid"`);
-- it is for the configured scenario, the same query and the same filter, under the configuration the server
-  reported during preflight;
-- ranks run from 1 to n, within top-k;
+**What the host expects, checked before the first model call** (`McpRetrieval.preflight`; any failure means
+zero model calls):
+- **Expected configuration:** the host builds it from its own settings (`expected_config`: mode, top-k,
+  candidates, RRF k, reranker model or none, embedding model, index mode) and launches the server from that same
+  object (`server_parameters`). The server's self-description is compared against it field by field; it is never
+  the reference.
+- **Tool schemas:** the tool's input and output schemas are compared *structurally* (types, constraints, required
+  fields, nesting; titles and descriptions ignored) with the contract. This catches an impostor whose field names
+  are right but whose types or limits are not.
+- **Scenario identity:** the scenario resource names the expected scenario, with its document types, and so does
+  the readiness resource.
+- **Readiness:** the server reports itself ready.
+
+**What the client checks on every result**, before it can become evidence (`McpRetrieval._validate`). A failure is
+an infrastructure failure: `retrieval_failed`, and a fatal stop in evaluation.
+- the result validates against `SearchResult`:
+  - no unknown fields;
+  - no NaN or infinite scores or timings;
+  - valid configuration values (a known mode, top-k ≤ candidates ≤ 50, positive RRF k, a known index mode);
+  - chunk index ≥ 0, offsets ≥ 0, token count ≥ 1, rank ≥ 1;
+- it is for the expected scenario, query and filter, under the **expected** configuration;
+- the reported reranking matches the expected reranker;
+- ranks run from 1 to n within top-k, and no chunk appears twice;
 - every chunk belongs to a document of the scenario, matches its document type and filter, and has a consistent
   chunk ID;
 - **each chunk's text equals the original document text at its offsets.** The host has the scenario's documents,
@@ -146,7 +185,7 @@ uv run ledger-wizard-mcp serve --scenario a_normal        # the bare stdio serve
   tool call.
 - **In Streamlit:** choose **LangGraph Agentic RAG**, then **Retrieval backend: MCP server**. The server is
   launched for that run against the app's Qdrant collection.
-- **Requirements:** the embedding and reranker models must already be in the local cache (see
+- **Requirements:** the models the configuration needs (table above) must already be in the local cache (see
   [VECTOR_SEARCH_SETUP.md](VECTOR_SEARCH_SETUP.md)).
 
 ## Connecting an external host (example, not applied)
@@ -219,6 +258,13 @@ or `claude mcp add --transport stdio ledgerwizard -- uv --directory <PATH_TO_REP
 
   This shows the transport is behaviour-preserving on these questions. It says nothing about accuracy.
 
+**Checkpoint 11.1 (review corrections), verified offline:**
+- **Lifecycle:** no lifecycle defect was found in the normal paths. The one gap, an interrupted connection
+  leaving the helper thread open, is fixed.
+- **Tests:** all genuine stdio tests (12, including the four cleanup cases) and the real-model smoke test pass.
+- **Comparisons:** the four recorded-question local-vs-MCP comparisons are unchanged: identical behaviour, model
+  requests and answers.
+
 ## Limitations
 
 - **Only LangGraph uses MCP.** Native Agentic RAG and Standard RAG use local retrieval only.
@@ -226,8 +272,11 @@ or `claude mcp add --transport stdio ledgerwizard -- uv --directory <PATH_TO_REP
   models. A long-lived server would amortise this, but is not implemented, by design for now.
 - **stdio only:** no remote deployment, Streamable HTTP or OAuth.
 - **Unknown tool arguments are ignored by the SDK, not rejected.** They cannot change the bound configuration.
-- **What the client validation can and cannot catch:** it detects a tampered or misaligned excerpt because the
-  host has the documents. It cannot detect a server that returns *other genuine chunks* than a correct search
-  would, such as a different ranking. A host must trust the server binary it launches.
+- **The host still trusts the launched server to retrieve correctly.** The checks catch malformed,
+  inconsistent, misconfigured or out-of-scope answers, and tampered or misaligned excerpts, because the host has the
+  documents. They do not re-run retrieval, so a server that returns *other genuine chunks* than a correct search
+  would (a different ranking) goes unnoticed.
+- **External hosts were not tested:** connecting from Claude Desktop or Claude Code has not been verified; only
+  the configuration example is provided.
 - **External hosts get raw search:** they get none of LedgerWizard's evidence accounting, budgets or citation
   checks.

@@ -43,7 +43,8 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
 - **Model Context Protocol (MCP).** The same retrieval also runs as a read-only stdio MCP server bound to one
   scenario, built with the official Python SDK 2.x (protocol 2026-07-28). It exposes a typed `search_documents` tool
   and two resources. The LangGraph agent can use it in place of in-process retrieval while keeping evidence,
-  budgets and citation checks in the host. External MCP hosts can connect to it as well.
+  budgets and citation checks in the host. A configuration example for external MCP hosts is included (not
+  tested with one).
 - **Bounded execution and evaluation.**
   - Call, retrieval, token and evidence budgets are enforced in code.
   - An evaluation runner with recording, structural grading, exact/diagnostic replay, native-vs-LangGraph

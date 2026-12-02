@@ -4,7 +4,8 @@ in-memory Qdrant index and FakeEmbedder vectors so it needs no model download (C
     python tests/mcp_stdio_server.py --scenario a_normal [--top-k 5] [--stale] [--slow] [--exit-on-search]
 
 Failure switches for integration tests: ``--stale`` edits a document after indexing (the index is then stale),
-``--slow`` makes every search sleep past the client timeout, ``--exit-on-search`` kills the process mid-call.
+``--slow`` makes every search sleep past the client timeout, ``--exit-on-search`` kills the process mid-call,
+``--hang-on-start`` never answers discovery. ``--pid-file PATH`` records the process id first (cleanup tests).
 A test-only resource ``test://process`` reports the process id and whether an API key reached the environment.
 """
 
@@ -32,7 +33,13 @@ p.add_argument("--candidates", type=int, default=10)
 p.add_argument("--stale", action="store_true")
 p.add_argument("--slow", action="store_true")
 p.add_argument("--exit-on-search", action="store_true")
+p.add_argument("--hang-on-start", action="store_true")
+p.add_argument("--pid-file")
 args = p.parse_args()
+if args.pid_file:
+    Path(args.pid_file).write_text(str(os.getpid()), encoding="utf-8")
+if args.hang_on_start:
+    time.sleep(60)  # the client's discovery request times out first
 
 scenario = load_scenario(args.scenario)
 client, embedder = QdrantClient(":memory:"), FakeEmbedder(dim=1024)

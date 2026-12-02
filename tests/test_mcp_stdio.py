@@ -21,7 +21,7 @@ from test_unit_rag import message
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.mcp_retrieval.client import McpRetrieval, _text
-from ledger_wizard.mcp_retrieval.contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, SearchResult
+from ledger_wizard.mcp_retrieval.contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, RetrievalConfig, SearchResult
 from ledger_wizard.rag.evaluation import _behaviour, result_json
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 from ledger_wizard.retrieval.search import retrieve
@@ -42,6 +42,12 @@ def no_api(monkeypatch):
         raise AssertionError("no Anthropic client may be created in these tests")
 
     monkeypatch.setattr(anthropic, "Anthropic", refuse)
+
+
+def expected(top_k=5):
+    """What the host expects from the test launcher (fake embeddings, no reranker, in-memory index)."""
+    return RetrievalConfig(mode="hybrid", top_k=top_k, candidates=10, rrf_k=60, reranker=None,
+                           embedding=FakeEmbedder(dim=1024).model_name, index="memory")
 
 
 def local(scenario_name, top_k=5):
@@ -99,7 +105,7 @@ def test_discovery_resources_structured_search_and_cleanup_over_stdio(monkeypatc
 
 def test_mcp_results_equal_local_retrieval_on_identical_settings():
     client, embedder, s = local("a_normal")
-    with McpRetrieval(params(), s) as backend:
+    with McpRetrieval(params(), s, expected()) as backend:
         assert backend.preflight() == "" and backend.connection["protocol_version"] == "2026-07-28"
         for query, doc_type in [("invoice NW-118 total due", None), ("Contoso remittance", "remittance_advice")]:
             remote = backend.search(query, doc_type)
@@ -128,7 +134,7 @@ def test_langgraph_behaves_the_same_with_local_and_mcp_retrieval(scenario, quest
     common = dict(top_k=top_k, candidates=10, generation="live", settings=Settings())
     here = ask_langgraph(client, embedder, s, question, model_client=Model(*responses()), **common)
     model = Model(*responses())
-    with McpRetrieval(params(scenario, top_k=top_k), s) as backend:
+    with McpRetrieval(params(scenario, top_k=top_k), s, expected(top_k)) as backend:
         remote = ask_langgraph(None, None, s, question, model_client=model, retrieval_backend=backend, **common)
     assert _behaviour(result_json(remote)) == _behaviour(result_json(here))  # trajectory, evidence, verdicts
     assert remote.retrieval_backend == "mcp (stdio)" and len(remote.backend_calls) == len(remote.searches)
@@ -138,22 +144,22 @@ def test_langgraph_behaves_the_same_with_local_and_mcp_retrieval(scenario, quest
 def test_a_stale_index_fails_preflight_before_any_model_call():
     _, _, s = local("a_normal")
     model = Model(message(answer()))
-    with McpRetrieval(params("a_normal", "--stale"), s) as backend:
+    with McpRetrieval(params("a_normal", "--stale"), s, expected()) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
                           generation="live", settings=Settings())
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP): StaleIndexError")
 
 
-@pytest.mark.parametrize("flag, expected", [("--exit-on-search", "MCP call failed"), ("--slow", "MCP call failed")])
-def test_a_server_that_dies_or_hangs_ends_the_run_without_fallback(flag, expected):
+@pytest.mark.parametrize("flag, message_part", [("--exit-on-search", "MCP call failed"), ("--slow", "MCP call failed")])
+def test_a_server_that_dies_or_hangs_ends_the_run_without_fallback(flag, message_part):
     _, _, s = local("a_normal")
     model = Model(message(search("NW-118")), message(answer()))
-    with McpRetrieval(params("a_normal", flag), s, timeout_s=2.0) as backend:
+    with McpRetrieval(params("a_normal", flag), s, expected(), timeout_s=2.0) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
                           generation="live", settings=Settings())
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 1)
-    assert expected in r.error and r.backend_calls[0]["status"] == "transport error"
+    assert message_part in r.error and r.backend_calls[0]["status"] == "transport error"
     assert r.context.sources == []  # nothing from a failed transport became evidence
 
 
@@ -161,8 +167,42 @@ def test_a_server_that_cannot_start_means_no_model_call():
     _, _, s = local("a_normal")
     model = Model(message(answer()))
     broken = StdioServerParameters(command=sys.executable, args=["-c", "import sys; sys.exit(7)"])
-    with McpRetrieval(broken, s, timeout_s=5.0) as backend:
+    with McpRetrieval(broken, s, expected(), timeout_s=5.0) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
                           generation="live", settings=Settings())
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP)")
+
+
+# ------------------------------------------------- no server process outlives a failure (review 11.1 F4)
+
+
+def pid_after(tmp_path, *flags, timeout_s=3.0, question=True, config=None):
+    """Run the launcher with the given failure switch through McpRetrieval and return its recorded process id."""
+    pid_file = tmp_path / "server.pid"
+    _, _, s = local("a_normal")
+    model = Model(message(search("NW-118")), message(answer()))
+    with McpRetrieval(params("a_normal", "--pid-file", str(pid_file), *flags), s, config or expected(),
+                      timeout_s=timeout_s) as backend:
+        if question:
+            r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
+                              generation="live", settings=Settings())
+            assert r.outcome == "retrieval_failed"
+        else:
+            assert backend.preflight().startswith("retrieval preflight failed (MCP): could not connect")
+    return int(pid_file.read_text(encoding="utf-8"))
+
+
+def test_no_server_process_remains_after_failed_discovery(tmp_path):
+    assert not alive(pid_after(tmp_path, "--hang-on-start", question=False))
+
+
+def test_no_server_process_remains_after_a_request_timeout(tmp_path):
+    assert not alive(pid_after(tmp_path, "--slow", timeout_s=2.0))
+
+
+@pytest.mark.parametrize("flags, config", [(("--stale",), None), ((), RetrievalConfig(  # wrong expected top-k
+    mode="hybrid", top_k=2, candidates=10, rrf_k=60, reranker=None, embedding=FakeEmbedder(dim=1024).model_name,
+    index="memory"))])
+def test_no_server_process_remains_after_a_failed_question_run(tmp_path, flags, config):
+    assert not alive(pid_after(tmp_path, *flags, config=config))

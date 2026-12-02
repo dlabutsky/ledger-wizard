@@ -15,8 +15,30 @@ from test_unit_rag import message
 
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval import cli, server
-from ledger_wizard.mcp_retrieval.client import McpContractError, McpRetrieval, _text, server_parameters
-from ledger_wizard.mcp_retrieval.contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, RetrievalConfig, SearchResult
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+from ledger_wizard.mcp_retrieval import client as mcp_client
+from ledger_wizard.mcp_retrieval.client import (
+    NO_TERMS_TOOL_ERROR,
+    McpContractError,
+    McpRetrieval,
+    _text,
+    expected_config,
+    server_parameters,
+)
+from ledger_wizard.mcp_retrieval.contract import (
+    NO_SEARCHABLE_TERMS,
+    READINESS_URI,
+    SCENARIO_URI,
+    TOOL_NAME,
+    Readiness,
+    RetrievalConfig,
+    SearchResult,
+)
+from ledger_wizard.retrieval.embedding import MODEL_NAME
+from ledger_wizard.retrieval.rerank import RERANK_MODEL
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
@@ -143,31 +165,67 @@ def test_resources_describe_the_scenario_and_readiness_without_document_text(env
     assert run(read_unknown) == "Unknown resource: file:///etc/passwd"  # only the two declared URIs exist
 
 
-def test_startup_configuration_is_validated_and_never_downloads(monkeypatch):
+class MetadataOnly:
+    """Stands in for BgeEmbedder: usable as metadata (class attributes); instantiating it means loading the model."""
+
+    model_name, dim = "bge", 384
+
+    def __init__(self):
+        raise AssertionError("the embedding model must not be loaded")
+
+
+def services(monkeypatch, argv, embedding_cached, reranker_cached):
     loaded = {}
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.setattr(server, "load_scenario", lambda name: SimpleNamespace(name=name, documents=DOCS))
-    monkeypatch.setattr(server, "is_model_cached", lambda: False)
-    monkeypatch.setattr(server, "is_reranker_cached", lambda: False)
-    with pytest.raises(SystemExit, match="embedding model is not in the local cache"):
-        server.load_services(server.parse_args(["--scenario", "a"]))
-    with pytest.raises(SystemExit, match="reranker model is not in the local cache"):
-        server.load_services(server.parse_args(["--scenario", "a", "--mode", "bm25"]))
-    with pytest.raises(ValueError, match="require 1 <= top_k"):
-        server.load_services(server.parse_args(["--scenario", "a", "--top-k", "30"]))
-    monkeypatch.setattr(server, "is_model_cached", lambda: True)
-    monkeypatch.setattr(server, "is_reranker_cached", lambda: True)
-    monkeypatch.setattr(server, "BgeEmbedder", lambda: SimpleNamespace(model_name="bge"))
+    monkeypatch.setattr(server, "is_model_cached", lambda: embedding_cached)
+    monkeypatch.setattr(server, "is_reranker_cached", lambda: reranker_cached)
+    monkeypatch.setattr(server, "BgeEmbedder", MetadataOnly if not embedding_cached else type(
+        "Bge", (), {"model_name": "bge", "dim": 384}))
     monkeypatch.setattr(server, "CrossEncoderReranker", lambda: SimpleNamespace(model_name="ms-marco"))
     monkeypatch.setattr(server, "QdrantClient", lambda *a, **k: loaded.setdefault("qdrant", (a, k)))
     monkeypatch.setattr(server, "index_scenario", lambda c, e, s, payload_index: loaded.setdefault("indexed", s.name))
-    s = server.load_services(server.parse_args(["--scenario", "a"]))
+    return server.load_services(server.parse_args(["--scenario", "a", *argv])), loaded
+
+
+@pytest.mark.parametrize("argv, embedding_cached, reranker_cached, missing", [
+    ([], False, True, "embedding model"),  # hybrid needs the embedding model
+    (["--mode", "bm25", "--no-rerank"], False, True, "embedding model"),  # building an in-memory index needs it too
+    (["--mode", "dense", "--index", "qdrant", "--no-rerank"], False, True, "embedding model"),
+    (["--mode", "bm25", "--index", "qdrant"], True, False, "reranker model"),
+    ([], False, False, "embedding model, reranker model"),
+])
+def test_a_missing_required_model_stops_the_server_without_a_download(monkeypatch, argv, embedding_cached,
+                                                                       reranker_cached, missing):
+    with pytest.raises(SystemExit, match=f"not in the local model cache: {missing}; this server never downloads"):
+        services(monkeypatch, argv, embedding_cached, reranker_cached)
+    assert server.os.environ["HF_HUB_OFFLINE"] == "1"  # set before any model code could run
+
+
+def test_bm25_over_an_existing_index_needs_no_embedding_model(monkeypatch):
+    s, loaded = services(monkeypatch, ["--mode", "bm25", "--no-rerank", "--index", "qdrant", "--qdrant-url",
+                                       "http://127.0.0.1:7000"], embedding_cached=False, reranker_cached=False)
+    assert s.embedder is MetadataOnly and s.reranker is None  # metadata only, nothing loaded
+    assert (s.config.embedding, s.config.reranker, s.config.index, loaded) == (
+        "bge", None, "qdrant", {"qdrant": ((), {"url": "http://127.0.0.1:7000", "timeout": 30})})
+
+
+def test_an_in_memory_index_loads_the_models_and_indexes_once(monkeypatch):
+    s, loaded = services(monkeypatch, [], embedding_cached=True, reranker_cached=True)
     assert (s.config.reranker, s.config.embedding, s.config.index, loaded) == (
         "ms-marco", "bge", "memory", {"qdrant": ((":memory:",), {}), "indexed": "a"})
-    loaded.clear()
-    s = server.load_services(server.parse_args(["--scenario", "a", "--no-rerank", "--index", "qdrant",
-                                                "--qdrant-url", "http://127.0.0.1:7000"]))
-    assert (s.reranker, s.config.index, loaded) == (None, "qdrant", {"qdrant": ((), {"url": "http://127.0.0.1:7000",
-                                                                                      "timeout": 30})})
+    with pytest.raises(ValueError, match="require 1 <= top_k"):
+        server.load_services(server.parse_args(["--scenario", "a", "--top-k", "30"]))
+
+
+@pytest.mark.parametrize("mode, rerank, index, embedding_cached, reranker_cached, missing", [
+    ("bm25", False, "qdrant", False, False, []), ("bm25", False, "memory", False, False, ["embedding model"]),
+    ("hybrid", True, "qdrant", True, False, ["reranker model"]), ("dense", False, "qdrant", True, False, [])])
+def test_missing_models_match_what_the_configuration_needs(monkeypatch, mode, rerank, index, embedding_cached,
+                                                           reranker_cached, missing):
+    monkeypatch.setattr(server, "is_model_cached", lambda: embedding_cached)
+    monkeypatch.setattr(server, "is_reranker_cached", lambda: reranker_cached)
+    assert server.missing_models(mode, rerank, index) == missing
 
 
 def test_main_serves_over_stdio(monkeypatch):
@@ -182,7 +240,7 @@ def test_main_serves_over_stdio(monkeypatch):
 
 
 def test_client_preflight_search_and_conversion(env):
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         assert backend.preflight() == "" and backend.connection == {"protocol_version": "2026-07-28",
                                                                     "server": "ledgerwizard-retrieval"}
         r = backend.search("total due", None)
@@ -193,44 +251,69 @@ def test_client_preflight_search_and_conversion(env):
                                             "hits": [h.hit.chunk_id for h in env.hits], "ms": 0}
 
 
+class LooseResult(BaseModel):
+    """The same top-level field names as SearchResult, with incompatible types inside."""
+
+    scenario: str
+    query: str
+    doc_type: str | None
+    config: dict
+    reranked: bool
+    candidates: int
+    hits: list[str]
+    notes: list[str]
+    timings_ms: dict[str, float]
+
+
 def tool_server(**schema):
-    """An MCP server whose search_documents tool has the wrong contract."""
+    """An MCP server whose search_documents tool has an incompatible contract."""
     mcp = MCPServer("impostor")
-    if schema.get("input"):
+    if schema.get("input"):  # right parameter names, wrong type and no length limit
         @mcp.tool(name=TOOL_NAME)
-        def wrong_input(query: str, scenario: str) -> SearchResult: ...
+        def wrong_input(query: int, doc_type: str | None = None) -> SearchResult: ...
     elif schema.get("output"):
         @mcp.tool(name=TOOL_NAME)
-        def wrong_output(query: str, doc_type: str | None = None) -> dict[str, int]: ...
+        def wrong_output(query: Annotated[str, Field(min_length=1, max_length=500)],
+                         doc_type: str | None = None) -> LooseResult: ...
     return mcp
 
 
 @pytest.mark.parametrize("target, scenario, expected", [
     (object(), SC, "could not connect"), (tool_server(), SC, "has no 'search_documents' tool"),
-    (tool_server(input=True), SC, "unexpected input schema"), (tool_server(output=True), SC, "unexpected output schema"),
-    (None, SimpleNamespace(name="other", documents=DOCS), "server is bound to 'unit', not 'other'")])
+    (tool_server(input=True), SC, "incompatible input schema"),
+    (tool_server(output=True), SC, "incompatible output schema"),
+    (None, SimpleNamespace(name="other", documents=DOCS), "server is bound to 'unit', not 'other'"),
+    (None, SimpleNamespace(name="unit", documents=DOCS[:1]), "other document types than the scenario has")])
 def test_preflight_rejects_unusable_servers(env, target, scenario, expected):
-    with McpRetrieval(env.server if target is None else target, scenario) as backend:
+    with McpRetrieval(env.server if target is None else target, scenario, CONFIG) as backend:
         error = backend.preflight()
     assert error.startswith("retrieval preflight failed (MCP)") and expected in error
 
 
 def test_preflight_reports_server_side_readiness(env):
     env.not_ready = StaleIndexError("index for 'unit' is out of date")
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         assert backend.preflight() == ("retrieval preflight failed (MCP): StaleIndexError: index for 'unit' is out "
                                        "of date")
 
 
 def test_tool_errors_map_to_the_local_semantics(env):
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         env.error = NoSearchableTermsError("query has no searchable terms")
         with pytest.raises(NoSearchableTermsError):  # a property of the query, as in local retrieval
             backend.search("???", None)
         env.error = StaleIndexError("D001 changed")
         with pytest.raises(RuntimeError, match="MCP tool error: .*StaleIndexError"):
             backend.search("x", None)
-    assert [c["status"] for c in backend.calls] == ["tool error", "tool error"]
+        env.error = RuntimeError(NO_SEARCHABLE_TERMS)  # an infrastructure error that merely contains the wording
+        with pytest.raises(RuntimeError, match="MCP tool error: Error executing tool search_documents: retrieval "
+                                               "failed") as caught:
+            backend.search("x", None)
+        assert not isinstance(caught.value, NoSearchableTermsError)
+        env.error, env.hits = None, []  # an empty, successful search is neither
+        assert backend.search("nothing matches", None).hits == []
+    assert [c["status"] for c in backend.calls] == ["tool error"] * 3 + ["ok"]
+    assert NO_TERMS_TOOL_ERROR == f"Error executing tool search_documents: {NO_SEARCHABLE_TERMS}"
 
 
 def test_a_slow_server_times_out_as_a_transport_error():
@@ -240,7 +323,7 @@ def test_a_slow_server_times_out_as_a_transport_error():
     async def hang(query: str, doc_type: str | None = None) -> SearchResult:
         await anyio.sleep(5)
 
-    with McpRetrieval(slow, SC, timeout_s=0.2) as backend:
+    with McpRetrieval(slow, SC, CONFIG, timeout_s=0.2) as backend:
         with pytest.raises(RuntimeError, match="MCP call failed"):
             backend.search("x", None)
     assert backend.calls[0]["status"] == "transport error"
@@ -248,7 +331,7 @@ def test_a_slow_server_times_out_as_a_transport_error():
 
 def test_a_tampered_chunk_is_rejected_before_it_can_become_evidence(env):
     env.hits = [hit(0, 1, text="Total due: EUR 9,999.00")]  # not the document text at these offsets
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         with pytest.raises(McpContractError, match="text does not match the document"):
             backend.search("x", None)
     assert backend.calls[0]["status"] == "rejected"
@@ -272,16 +355,25 @@ def structured(**changes):
 @pytest.mark.parametrize("payload, doc_type, message_part", [
     (None, None, "no structured result"), ({"scenario": "unit"}, None, "validation error"),
     (structured(scenario="other"), None, "another scenario"), (structured(), "bank_statement", "another scenario"),
-    (structured(config=CONFIG.model_copy(update={"top_k": 9}).model_dump()), None, "different retrieval configuration"),
+    (structured(config=CONFIG.model_copy(update={"top_k": 2}).model_dump()), None, "another configuration: top_k"),
     (structured(hits=[]) | {"hits": [structured()["hits"][0] | {"rank": 2}]}, None, "ranks are not 1..n"),
     (structured(chunk_scenario_id="other"), None, "outside the configured scenario"),
     (structured(chunk_doc_id="D999"), None, "outside the configured scenario"),
     (structured(chunk_doc_type="memo"), None, "does not match the document type"),
     (structured(chunk_chunk_index=4), None, "inconsistent identity"),
     (structured(chunk_char_end=10_000), None, "text does not match"),
+    (structured(chunk_chunk_index=-1), None, "greater than or equal to 0"),
+    (structured(chunk_token_count=0), None, "greater than or equal to 1"),
+    (structured(hits=[]) | {"hits": [structured()["hits"][0] | {"score": float("nan")}]}, None, "finite number"),
+    (structured(timings_ms={"retrieval": float("inf")}), None, "finite number"),
+    (structured(config=CONFIG.model_dump() | {"mode": "semantic"}), None, "Input should be 'dense', 'bm25' or"),
+    (structured(config=CONFIG.model_dump() | {"top_k": 20}), None, "top_k must not exceed candidates"),
+    (structured(reranked=True), None, "reported reranking does not match"),
+    (structured(candidates=2) | {"hits": [structured()["hits"][0], structured()["hits"][0] | {"rank": 2}]}, None,
+     "the same chunk is returned more than once"),
 ])
 def test_malformed_or_out_of_scope_results_are_rejected(env, payload, doc_type, message_part):
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         backend.preflight()  # also records the server's configuration
         with pytest.raises((McpContractError, ValueError), match=message_part):
             backend._validate(payload, "q", doc_type)
@@ -289,7 +381,7 @@ def test_malformed_or_out_of_scope_results_are_rejected(env, payload, doc_type, 
 
 def test_doc_type_filter_is_checked_on_the_result(env):
     payload = structured(doc_type="bank_statement")
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         with pytest.raises(McpContractError, match="does not match the document type"):
             backend._validate(payload, "q", "bank_statement")
 
@@ -297,13 +389,15 @@ def test_doc_type_filter_is_checked_on_the_result(env):
 def test_server_parameters_are_a_fixed_argument_list_without_secrets(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     monkeypatch.delenv("LEDGERWIZARD_MODEL_CACHE", raising=False)
-    p = server_parameters("a_normal", top_k=1, rerank=False, index="qdrant", qdrant_url="http://127.0.0.1:6333")
+    p = server_parameters("a_normal", expected_config(top_k=1, rerank=False, index="qdrant"), "http://127.0.0.1:6333")
     assert p.args == ["-m", "ledger_wizard.mcp_retrieval", "serve", "--scenario", "a_normal", "--mode", "hybrid",
                       "--top-k", "1", "--candidates", "20", "--rrf-k", "60", "--index", "qdrant", "--no-rerank",
                       "--qdrant-url", "http://127.0.0.1:6333"]
     assert p.env == {"PYTHONIOENCODING": "utf-8", "HF_HUB_OFFLINE": "1"}  # no API key, nothing else inherited
     monkeypatch.setenv("LEDGERWIZARD_MODEL_CACHE", "D:/models")
-    assert server_parameters("a_normal").env["LEDGERWIZARD_MODEL_CACHE"] == "D:/models"
+    assert server_parameters("a_normal", expected_config()).env["LEDGERWIZARD_MODEL_CACHE"] == "D:/models"
+    assert expected_config() == RetrievalConfig(mode="hybrid", top_k=5, candidates=20, rrf_k=60, reranker=RERANK_MODEL,
+                                                embedding=MODEL_NAME, index="memory")
 
 
 # ---------------------------------------------------------------------------------- agent integration
@@ -311,7 +405,7 @@ def test_server_parameters_are_a_fixed_argument_list_without_secrets(monkeypatch
 
 def test_langgraph_routes_searches_through_mcp_and_records_them(env):
     model = Model(message(search("total due")), message(answer("insufficient_evidence", "Not stated.")))
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
                           generation="live", settings=Settings())
     assert (r.retrieval_backend, [c["query"] for c in r.backend_calls]) == ("mcp (stdio)", ["total due"])
@@ -321,7 +415,7 @@ def test_langgraph_routes_searches_through_mcp_and_records_them(env):
 def test_a_failed_mcp_preflight_means_no_model_call(env):
     env.not_ready = StaleIndexError("out of date")
     model = Model(message(answer()))
-    with McpRetrieval(env.server, SC) as backend:
+    with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
                           generation="live", settings=Settings())
     assert (r.outcome, r.llm_calls, model.requests, r.retrieval_backend) == ("retrieval_failed", 0, [], "mcp (stdio)")
@@ -345,6 +439,7 @@ def test_cli_dispatch(env, monkeypatch, capsys):
     monkeypatch.setattr(cli.server, "main", served.append)
     assert cli.main(["serve", "--scenario", "a"]) == 0 and served == [["--scenario", "a"]]
     monkeypatch.setattr(cli, "server_parameters", lambda *a, **k: env.server)
+    monkeypatch.setattr(cli, "expected_config", lambda **k: CONFIG)  # what the CLI expects of this test server
     monkeypatch.setattr(cli, "load_scenario", lambda name: SC)
     monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda c: Settings()))
     assert cli.main(["demo", "--scenario", "unit", "--query", "total due"]) == 0
@@ -362,3 +457,51 @@ def test_module_entry_point(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         runpy.run_module("ledger_wizard.mcp_retrieval", run_name="__main__")
     assert stop.value.code == 0
+
+
+# ---------------------------------------------- the host's expected configuration (review 11.1 F1)
+
+
+@pytest.mark.parametrize("field, value", [("mode", "dense"), ("top_k", 2), ("candidates", 11), ("rrf_k", 30),
+                                          ("reranker", RERANK_MODEL), ("embedding", MODEL_NAME), ("index", "qdrant")])
+def test_any_configuration_mismatch_fails_preflight_with_no_model_call(env, field, value):
+    intended = CONFIG.model_copy(update={field: value})
+    model = Model(message(answer()))
+    with McpRetrieval(env.server, SC, intended) as backend:
+        r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
+                          generation="live", settings=Settings())
+    assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
+    assert f"configuration mismatch: {field}: server {getattr(CONFIG, field)!r}, expected {value!r}" in r.error
+
+
+def test_readiness_for_another_scenario_fails_preflight(monkeypatch):
+    monkeypatch.setattr(server, "preflight", lambda *a: None)
+    monkeypatch.setattr(server, "Readiness", lambda **kw: Readiness(**(kw | {"scenario": "other"})))
+    impostor = server.build_server(server.Services(SC, CONFIG, "qdrant", SimpleNamespace(model_name="fake"), None))
+    with McpRetrieval(impostor, SC, CONFIG) as backend:
+        assert backend.preflight() == ("retrieval preflight failed (MCP): McpContractError: readiness is reported "
+                                       "for 'other', not 'unit'")
+
+
+def test_an_interrupted_connection_closes_the_portal_and_propagates(monkeypatch):
+    closed = []
+    real_portal = mcp_client.start_blocking_portal
+
+    class Portal:
+        def __enter__(self):
+            self.cm = real_portal()
+            return self.cm.__enter__()
+
+        def __exit__(self, *exc):
+            closed.append(True)
+            return self.cm.__exit__(*exc)
+
+    def interrupt(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mcp_client, "start_blocking_portal", Portal)
+    monkeypatch.setattr(mcp_client, "Client", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        with McpRetrieval(object(), SC, CONFIG):
+            pass
+    assert closed == [True]

@@ -42,6 +42,7 @@ from ledger_wizard.retrieval.store import COLLECTION, index_scenario
 
 from .contract import (
     MAX_QUERY_CHARS,
+    NO_SEARCHABLE_TERMS,
     READINESS_URI,
     SCENARIO_URI,
     TOOL_NAME,
@@ -54,7 +55,6 @@ from .contract import (
     SearchResult,
 )
 
-NO_TERMS = "no searchable terms"  # the client maps this tool error back to NoSearchableTermsError
 log = logging.getLogger("ledger_wizard.mcp_retrieval")
 
 
@@ -121,7 +121,7 @@ def build_server(s: Services) -> MCPServer:
             r = retrieve(s.client, s.embedder, s.scenario, query, c.mode, c.top_k, c.candidates,  # type: ignore[arg-type]
                          doc_type, s.reranker, c.rrf_k, s.chunking, s.collection)
         except NoSearchableTermsError as exc:
-            raise ToolError(f"{NO_TERMS}: {exc}") from exc
+            raise ToolError(NO_SEARCHABLE_TERMS) from exc  # exactly this text: the client's one recoverable error
         except Exception as exc:  # stale or incompatible index, missing collection, service error
             log.warning("search failed: %s: %s", type(exc).__name__, exc)
             raise ToolError(f"retrieval failed: {type(exc).__name__}: {exc}") from exc
@@ -162,18 +162,29 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def needs_embedding_model(mode: str, index: str) -> bool:
+    """Building an in-memory index embeds the documents; dense and hybrid search embed the query. BM25 over an
+    existing index needs only the model's metadata (name, dimension) for the index checks."""
+    return index == "memory" or mode != "bm25"
+
+
+def missing_models(mode: str, rerank: bool, index: str) -> list[str]:
+    """The cached models a server configuration needs but does not have (the server never downloads any)."""
+    missing = ["embedding model"] if needs_embedding_model(mode, index) and not is_model_cached() else []
+    return missing + (["reranker model"] if rerank and not is_reranker_cached() else [])
+
+
 def load_services(args: argparse.Namespace) -> Services:
     """Validate the startup configuration and load everything once. Never downloads a model."""
+    os.environ["HF_HUB_OFFLINE"] = "1"  # before any model code runs: this process never contacts the model hub
     validate_settings(args.mode, args.top_k, args.candidates, args.rrf_k)
     scenario = load_scenario(args.scenario)
     rerank = not args.no_rerank
-    if args.mode != "bm25" and not is_model_cached():
-        raise SystemExit("the embedding model is not in the local cache; this server never downloads models")
-    if rerank and not is_reranker_cached():
-        raise SystemExit("the reranker model is not in the local cache; this server never downloads models")
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")  # belt and braces: no hub access from this process
+    if missing := missing_models(args.mode, rerank, args.index):
+        raise SystemExit(f"not in the local model cache: {', '.join(missing)}; this server never downloads models")
     with contextlib.redirect_stdout(sys.stderr):  # stdout belongs to the protocol
-        embedder = BgeEmbedder()
+        # BM25 over an existing index: the class carries the metadata the index checks need, no model is loaded
+        embedder = BgeEmbedder() if needs_embedding_model(args.mode, args.index) else BgeEmbedder
         reranker = CrossEncoderReranker() if rerank else None
         if args.index == "memory":
             client = QdrantClient(":memory:")

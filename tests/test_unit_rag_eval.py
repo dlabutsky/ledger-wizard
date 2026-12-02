@@ -576,3 +576,95 @@ def test_citation_state_is_derived_for_reports_saved_before_the_field_existed(de
     old = {"decided_by": decided_by, "citation_problems": problems, "citations": citations}
     assert evaluation.citation_state(old) == state
     assert evaluation.citation_state(old | {"citation_state": "verified"}) == "verified"
+
+
+# ------------------------------------------------------------------ LangGraph pipeline and parity
+
+
+LANGGRAPH = RunConfig(pipeline="langgraph")
+
+
+def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dataset, stubbed):
+    report, _ = run(tmp_path, dataset, LANGGRAPH, factory=agentic.AgenticMockClient)
+    assert report["config"]["pipeline"] == "langgraph" and report["prompt_sha256"] == evaluation.sha256(
+        agentic.AGENT_SYSTEM_PROMPT)
+    first = report["questions"][0]
+    assert first["result"]["pipeline"] == "langgraph" and first["result"]["events"][-1]["node"] == "finalize"
+    assert len(first["model_calls"]) == 3 and report["grading"]["per_question"]["q-total"]["retrieval_calls"] == 2
+    assert replay(report)["counts"]["exact"] == 2
+
+
+def test_normalize_request_removes_only_langchain_serialization_differences():
+    request = {"system": "s", "tools": [1], "messages": [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "plain text"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "caller": {"type": "direct"}}]}]}
+    assert evaluation.normalize_request(request) == {"system": "s", "tools": [1], "messages": [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": [{"type": "text", "text": "plain text"}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t"}]}]}
+
+
+def parity(report):
+    return evaluation.parity_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
+
+
+def test_parity_separates_behaviour_from_request_reproduction(tmp_path, dataset, stubbed):
+    native, _ = run(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
+    out = parity(json.loads(json.dumps(native)))
+    assert out["counts"] == {"behavioural_parity": 2, "requests_identical": 2, "requests_equal_after_normalization": 0,
+                             "requests_different": 0}
+    q = out["questions"][0]
+    assert (q["tools_identical"], q["system_identical"], q["model_calls"]) == (True, True, [3, 3])
+    assert q["events"][:3] == ["check_limits", "call_model", "run_searches"]
+    echoed = json.loads(json.dumps(native))  # as if the native requests lacked LangChain's echoed `caller` field
+    for call in echoed["questions"][0]["model_calls"]:
+        for m in call["request"]["messages"]:
+            if m["role"] == "assistant":
+                m["content"][0]["caller"] = {"type": "direct"}
+    assert parity(echoed)["questions"][0]["requests"] == "equal_after_normalization"
+    changed = json.loads(json.dumps(native))
+    changed["questions"][0]["model_calls"][0]["request"]["system"] = "another prompt"
+    changed["questions"][1]["result"]["answer"]["answer"] = "something else"
+    first, second = parity(changed)["questions"]
+    assert (first["requests"], first["system_identical"]) == ("different", False)
+    assert (second["behaviour"], second["behaviour_differences"]) == ("different", ["answer"])
+
+
+def test_parity_needs_a_native_agentic_report(tmp_path, dataset, stubbed):
+    standard, _ = run(tmp_path, dataset)
+    with pytest.raises(ValueError, match="native Agentic RAG report"):
+        parity(standard)
+    none, _ = run(tmp_path, dataset, RunConfig(pipeline="agentic", max_llm_calls=0), factory=agentic.AgenticMockClient)
+    q = parity(none)["questions"][0]  # no model call on either side
+    assert (q["model_calls"], q["tools_identical"], q["behaviour"]) == ([0, 0], True, "parity")
+
+
+def test_cli_parity(cli_env, capsys, monkeypatch):
+    out = {"compared": 2, "counts": {"behavioural_parity": 2, "requests_identical": 0,
+                                     "requests_equal_after_normalization": 2, "requests_different": 0},
+           "questions": [{"id": "a", "behaviour": "parity", "behaviour_differences": [],
+                          "requests": "equal_after_normalization"},
+                         {"id": "b", "behaviour": "different", "behaviour_differences": ["answer"],
+                          "requests": "different"}]}
+    seen = []
+    monkeypatch.setattr(cli, "parity_report", lambda report, client, emb, reranker, scenarios, settings:
+                        seen.append(reranker) or out)
+    assert cli.main(["parity", str(cli_env.report), "--save"]) == 0
+    text = capsys.readouterr().out
+    assert "a: behaviour parity, requests equal_after_normalization" in text and "b: behaviour different" in text
+    assert "behavioural parity 2/2 | requests identical 0, equal after normalization 2" in text
+    assert seen == [RERANKER] and (cli_env.report.parent / "saved.langgraph-parity.json").exists()
+    out["counts"]["behavioural_parity"] = 1
+    assert cli.main(["parity", str(cli_env.report)]) == 1
+
+    def refuse(*a):
+        raise ValueError("parity needs a native Agentic RAG report")
+
+    monkeypatch.setattr(cli, "parity_report", refuse)
+    assert cli.main(["parity", str(cli_env.report)]) == 2
+    assert "native Agentic RAG report" in capsys.readouterr().err
+
+
+def test_cli_langgraph_runs_use_the_offline_stand_in(cli_env):
+    cli.main(["run", "--pipeline", "langgraph"])
+    assert cli_env.runs[0][3].pipeline == "langgraph" and isinstance(cli_env.runs[0][4], agentic.AgenticMockClient)

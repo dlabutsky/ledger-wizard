@@ -76,6 +76,7 @@ NUDGE = "You have not submitted an answer. Call search_documents, or call submit
 MIXED_TURN = ("not executed: search_documents and submit_answer cannot be combined in one turn, because an answer "
               "may cite only excerpts you have already received. Either search (several searches in one turn are "
               "fine), or call submit_answer alone.")
+ALREADY_ANSWERED = "not executed: an answer was already submitted"
 LAST_TURN = ("Limit notice: this is your last turn. Searches will no longer run; call submit_answer now with the "
              "evidence you have, or abstain.")
 
@@ -260,31 +261,25 @@ def ask_agentic(
             result.tool_calls += 1
             if mixed:  # never deliver evidence in the same turn as the answer that would cite it
                 if b.name == SEARCH_TOOL_NAME:
-                    _record(b.input, result, "rejected", MIXED_TURN)
+                    record_search(b.input, result, "rejected", MIXED_TURN)
                 results.append(_tool_result(b.id, MIXED_TURN, True))
             elif result.answer is not None:
-                results.append(_tool_result(b.id, "not executed: an answer was already submitted", True))
+                results.append(_tool_result(b.id, ALREADY_ANSWERED, True))
             elif b.name == TOOL_NAME:
-                try:
-                    result.answer = RagAnswer.model_validate(b.input)
-                    results.append(_tool_result(b.id, "answer received", False))
-                except ValidationError as exc:
-                    problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
-                                         for e in exc.errors(include_url=False)[:5])
-                    results.append(_tool_result(b.id, f"invalid {TOOL_NAME} input: {problems}", True))
+                result.answer, text = validate_answer(b.input)
+                results.append(_tool_result(b.id, text, result.answer is None))
             elif b.name == SEARCH_TOOL_NAME:
                 t = time.perf_counter()
-                content, is_error = _search(b.input, result, seen, scenario, doc_types, pack, all_hits, agent,
-                                            dict(client=client, embedder=embedder, mode=mode, top_k=top_k,
-                                                 candidates=candidates, reranker=reranker, rrf_k=rrf_k,
-                                                 chunking=chunking, collection=collection))
+                content, is_error = execute_search(
+                    b.input, result, seen, scenario, doc_types, pack, all_hits, agent,
+                    dict(client=client, embedder=embedder, mode=mode, top_k=top_k, candidates=candidates,
+                         reranker=reranker, rrf_k=rrf_k, chunking=chunking, collection=collection))
                 retrieval_ms += _ms(t)
                 if content is None:  # retrieval itself failed: stop, do not loop on a broken index
                     break
                 results.append(_tool_result(b.id, content, is_error))
             else:
-                results.append(_tool_result(b.id, f"unknown tool {b.name!r}; use {SEARCH_TOOL_NAME} or {TOOL_NAME}",
-                                            True))
+                results.append(_tool_result(b.id, unknown_tool(b.name), True))
         if result.termination == "retrieval_failed":
             break
         if result.answer is not None:
@@ -294,6 +289,14 @@ def ask_agentic(
             results.append({"type": "text", "text": LAST_TURN})
         messages.append({"role": "user", "content": results})
 
+    return finalize(result, scenario, settings, all_hits, retrieval_ms, started)
+
+
+def finalize(result: AgenticResult, scenario: Scenario, settings: Settings, all_hits: list[RankedHit],
+             retrieval_ms: float, started: float) -> AgenticResult:
+    """Turn a finished run (``termination`` set) into its outcome: cost, undelivered evidence, merged hits,
+    citation checks against the delivered evidence only, timings. Shared by the native loop and LangGraph."""
+    info, pack = result.generation, result.context
     info.est_cost_usd = settings.estimate_cost(info.input_tokens, info.output_tokens)
     if result.undelivered:  # the run ended before these tool results were sent
         labels = {s.label for s in result.undelivered}
@@ -301,7 +304,7 @@ def ask_agentic(
             r.undelivered = [x for x in r.delivered if x in labels]
             r.delivered = [x for x in r.delivered if x not in labels]
     if all_hits or result.searches:
-        result.retrieval = RetrievalResult(mode, reranker is not None, all_hits, len(all_hits),  # type: ignore[arg-type]
+        result.retrieval = RetrievalResult(result.mode, result.reranked, all_hits, len(all_hits),  # type: ignore[arg-type]
                                            {"retrieval": round(retrieval_ms, 2), "total": round(retrieval_ms, 2)})
     if result.termination == "submitted":
         result.outcome, result.decided_by = result.answer.status, "model"
@@ -319,7 +322,20 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool) -> dict[str, An
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error}
 
 
-def _record(args: Any, result: AgenticResult, status: str, note: str = "") -> SearchRecord:
+def unknown_tool(name: str) -> str:
+    return f"unknown tool {name!r}; use {SEARCH_TOOL_NAME} or {TOOL_NAME}"
+
+
+def validate_answer(args: Any) -> tuple[RagAnswer | None, str]:
+    """Validate a submit_answer call: (answer, tool result text); the answer is None if the input is invalid."""
+    try:
+        return RagAnswer.model_validate(args), "answer received"
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors(include_url=False)[:5])
+        return None, f"invalid {TOOL_NAME} input: {problems}"
+
+
+def record_search(args: Any, result: AgenticResult, status: str, note: str = "") -> SearchRecord:
     raw = args if isinstance(args, dict) else {}
     record = SearchRecord(len(result.searches) + 1, result.llm_calls, str(raw.get("query", "")), raw.get("doc_type"),
                           status, note)
@@ -327,11 +343,15 @@ def _record(args: Any, result: AgenticResult, status: str, note: str = "") -> Se
     return record
 
 
-def _search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, doc_types: list[str], pack: ContextPack,
-            all_hits: list[RankedHit], agent: AgentConfig, retrieval: dict[str, Any]) -> tuple[str | None, bool]:
+def execute_search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, doc_types: list[str],
+                   pack: ContextPack, all_hits: list[RankedHit], agent: AgentConfig,
+                   retrieval: dict[str, Any]) -> tuple[str | None, bool]:
     """Run (or refuse) one search_documents call; returns (tool result text, is_error), or (None, True) if
-    retrieval failed and the run must stop."""
-    record = _record(args, result, "invalid")
+    retrieval failed and the run must stop. Shared by the native loop and the LangGraph tools node.
+
+    Reads and updates ``result.searches``, ``result.undelivered`` (pending evidence), ``result.llm_calls`` and
+    ``result.generation`` usage (limit checks), and sets ``termination``/``error`` on a retrieval failure."""
+    record = record_search(args, result, "invalid")
     number = record.number
     try:
         parsed = SearchArgs.model_validate(args)

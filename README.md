@@ -609,6 +609,104 @@ What the differences come from, as the recorded search trajectories show:
   or reranker model versions or full corpus identity. Comprehensive provenance verification is deferred to Evals
   and Observability.
 
+## LangChain and LangGraph (framework-based Agentic RAG)
+
+The native loop in `rag/agentic.py` stays the reference. `rag/langgraph_agentic.py` implements the same agent with
+LangChain and LangGraph, as a third pipeline in the 💬 tab and in `ledger-wizard-rag-eval --pipeline langgraph`.
+The aim is to show what the frameworks abstract, not to improve accuracy: same prompt, tools, limits, evidence
+rules and model settings.
+
+```mermaid
+graph TD
+  START --> check_limits
+  check_limits -.limit hit.-> finalize
+  check_limits -.ok.-> call_model
+  call_model -.API error / max_tokens.-> finalize
+  call_model -.no tool call.-> nudge
+  call_model -.search + submit.-> reject_mixed_turn
+  call_model -.submit_answer.-> accept_answer
+  call_model -.search_documents.-> run_searches
+  nudge -.-> check_limits
+  reject_mixed_turn -.-> check_limits
+  accept_answer -.invalid.-> check_limits
+  accept_answer -.valid.-> finalize
+  run_searches -.-> check_limits
+  run_searches -.retrieval failed.-> finalize
+  nudge -.second time.-> finalize
+  finalize --> END
+```
+
+| Native loop (`agentic.py`) | LangGraph (`langgraph_agentic.py`) |
+|---|---|
+| local variables: `messages`, `pack`, `seen`, counters | typed `AgentState` (LangChain messages with `add_messages`, searches, delivered/pending evidence, counters, usage, termination) |
+| function arguments: scenario, client, embedder, reranker, limits | `GraphDeps` runtime context (`context=`), read-only |
+| `while True` + `break` | nodes plus conditional edges; `finalize` → `END` |
+| limit checks at the top of the loop | `check_limits` node |
+| `client.create(...)` with Anthropic dicts | `call_model`: LCEL chain `ChatPromptTemplate | ChatAnthropic.bind_tools(TOOLS, strict=True)` |
+| `if/elif` over the tool calls of a turn | `route_tool_calls` conditional edge → `nudge`, `reject_mixed_turn`, `accept_answer`, `run_searches` |
+| tool results appended to the user message | `ToolMessage`s (status `error` → `is_error`) |
+
+- **What LangChain abstracts:** message types (`SystemMessage`, `HumanMessage`, `AIMessage`, `ToolMessage`);
+  conversion to and from the Anthropic request (`tool_calls`, `usage_metadata`, `response_metadata`); tool
+  binding; Runnable/LCEL composition.
+- **What LangGraph abstracts:** explicit state with reducers, nodes, conditional routing, a runtime context, a
+  per-node event stream (`stream_mode="updates"`), a recursion limit, and a drawable graph (Mermaid source,
+  generated locally).
+- **What stays application code:** both pipelines call the same functions in `agentic.py`:
+  - `execute_search` (argument validation, scenario-scoped retrieval with freshness and compatibility checks,
+    repeated-query detection, search limits, deduplication, whole chunks, cumulative evidence budget, pending
+    evidence);
+  - `validate_answer`;
+  - `finalize` (outcome, undelivered evidence, citation checks against delivered evidence only).
+
+  The limits (6 calls, 5 retrievals, 30,000-token soft budget, 3,000-token evidence budget) are checked in
+  `check_limits`; LangGraph's recursion limit is only a backstop. One turn's tool calls run sequentially in one
+  node, so the cumulative evidence is never updated in parallel.
+- **`create_agent` vs. explicit LangGraph:** LangChain's high-level `create_agent` builds a standard
+  model→tools loop on LangGraph. It is quicker to write but hides the routing, so these rules would need
+  middleware or custom tools:
+  - rejecting mixed search-and-submit turns;
+  - pending vs delivered evidence;
+  - stopping before a further call once a limit is reached.
+
+  This checkpoint uses explicit `StateGraph` orchestration and does not install the `langchain` package.
+- **Model settings:** `ChatAnthropic` with the project's Haiku settings: thinking disabled, effort low
+  (`output_config`), `max_tokens` 2048, 60 s timeout, `RAG_MAX_RETRIES` (0). The tool schemas and system prompt reach
+  the request unchanged. Every request is checked against the expected options, so a dropped or changed option
+  fails loudly.
+- **Transport:**
+  - Mock, replay and evaluation route ChatAnthropic's HTTP step to a project `ModelClient`, so requests can be
+    recorded and replayed.
+  - In the UI's live mode ChatAnthropic's own Anthropic client sends the request.
+  - LangSmith tracing is switched off for every run, and the LangSmith pytest plugin is disabled. Nothing is sent
+    to LangChain services.
+- **Request differences (unavoidable):**
+  - A resent `tool_use` block carries the `caller` field the API returned (`{"type": "direct"}`).
+  - An assistant turn consisting of a single text block is resent as a plain string.
+  - Key order differs.
+  - LangChain's `input_tokens` would include prompt-cache tokens; we use no caching, so they are equal.
+- **Streamlit:** the agentic view adds the graph (DOT rendered by Streamlit in the browser, executed nodes
+  shaded), the node event table and the Mermaid source. Events are graph execution, not model reasoning.
+- **Added dependencies:**
+  - direct: `langchain-core` 1.8.5, `langchain-anthropic` 1.7.13, `langgraph` 1.2.25;
+  - 15 transitive packages, including `langsmith` 0.16.4, `langgraph-checkpoint` 4.3.2, `langgraph-prebuilt` 1.1.3
+    and `langgraph-sdk` 0.4.14.
+
+  No existing package changed version (Python 3.14, `anthropic` 2.14.0, `pydantic` 2.14.4). The Standard and native
+  Agentic RAG modules do not import the frameworks; the evaluation runner loads them only for `--pipeline langgraph`.
+
+**Verified offline (no API call; outbound network blocked during the check):**
+- The 30 recorded native live Agentic RAG questions (15 at top-k 5, 15 at top-k 1) were run through ChatAnthropic
+  and the graph with `ledger-wizard-rag-eval parity <report>`. Behavioural parity was 30/30: answers, statuses,
+  citation verdicts, every search (query, filter, status, hits, new, already-shown, omitted and undelivered
+  evidence), delivered evidence, termination, and model and tool call counts.
+- Requests were 0/30 byte-identical and 30/30 equal after removing the documented `caller` echo. The system prompt
+  and tool schemas were identical in every request.
+- The native replay contract is unchanged: all four live reports still replay 60/60 exact.
+- Unit tests run every graph path through both pipelines with the same script and require identical behaviour.
+- Framework-based orchestration made the control flow visible and inspectable. It added three dependencies plus 15
+  transitive packages, a second request serialization, and an adapter layer. It does not improve answer accuracy.
+
 ## Roadmap
 
 The accounting scope is frozen; the next checkpoints are about retrieval-augmented generation, not new accounting
@@ -618,7 +716,9 @@ features:
    questions (see the baseline above).
 2. **Agentic RAG, done in v0.7.0:** the model decides when and what to retrieve (retrieval as a tool); verified
    offline and with one live comparison against Standard RAG (see above).
-3. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
+3. **LangChain and LangGraph (Checkpoint 10, on `feature/langchain-langgraph`):** the same agent as a framework
+   graph, verified offline for behavioural parity; no live run.
+4. **Evals and observability (later):** including comprehensive provenance verification of replays (documents,
    inference settings, model and SDK versions), beyond today's request-and-result comparison.
 
 Deferred, not planned next: human approval in the UI, PDF ingestion, document upload, a scenario CLI.

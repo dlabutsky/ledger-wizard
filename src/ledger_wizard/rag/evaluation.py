@@ -20,7 +20,13 @@
 * Both pipelines run through the same runner and report format: ``RunConfig.pipeline`` is ``standard``
   (``pipeline.ask``: one retrieval, one model call) or ``agentic`` (``agentic.ask_agentic``: model-directed
   searches, several calls). Every call of a question is recorded, and replay feeds them back in order.
-  Reports without a ``pipeline`` field are Standard RAG reports.
+  Reports without a ``pipeline`` field are Standard RAG reports. ``langgraph`` runs the LangGraph pipeline
+  (``langgraph_agentic.ask_langgraph``) with the same prompt, tools, limits and report format; its recorded
+  requests are LangChain's serialization, and its reports replay like the others.
+* ``parity_report`` feeds the model responses recorded by a *native* agentic run through ChatAnthropic and the
+  LangGraph graph (no API) and compares behaviour (answers, statuses, citation verdicts, searches, retrieved and
+  delivered evidence, termination, counts) separately from request reproduction (LangChain serializes some
+  blocks differently, so requests are compared exactly and after a documented normalization).
 * ``run_comparison`` runs both pipelines under a normal (top-k 5) and a restricted (top-k 1) retrieval setting
   with the same model, retrieval mode, reranking and candidate depth, and saves the reports plus a summary. A
   previously recorded, compatible Standard RAG report can stand in for the normal standard run (not re-run).
@@ -86,7 +92,7 @@ class RunConfig:
     generation: Generation = "mock"
     max_calls: int = 15  # API calls for the whole run (live)
     max_cost_usd: float = 0.10
-    pipeline: str = "standard"  # "standard" (one retrieval, one call) or "agentic" (model-directed search)
+    pipeline: str = "standard"  # "standard" (one retrieval, one call), "agentic" (native loop) or "langgraph"
     max_llm_calls: int = 6  # agentic only: per-question limits (see rag/agentic.py)
     max_searches: int = 5
     token_budget: int = 30_000
@@ -165,13 +171,17 @@ def result_json(res: RagResult) -> dict[str, Any]:
 
 def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, scenario: Scenario, question: str,
          config: dict[str, Any], settings: Settings, model_client: ModelClient, generation: Generation) -> RagResult:
-    if config.get("pipeline", "standard") == "agentic":
+    pipeline = config.get("pipeline", "standard")
+    if pipeline in ("agentic", "langgraph"):
         agent = AgentConfig(config["max_llm_calls"], config["max_searches"], config["token_budget"],
                             config["context_budget"])
-        return ask_agentic(client, embedder, scenario, question, mode=config["mode"],
-                           reranker=reranker if config["rerank"] else None, top_k=config["top_k"],
-                           candidates=config["candidates"], rrf_k=config.get("rrf_k", 60), agent=agent,
-                           generation=generation, settings=settings, model_client=model_client)
+        run = ask_agentic
+        if pipeline == "langgraph":  # imported here: Standard and native Agentic RAG never load the frameworks
+            from ledger_wizard.rag.langgraph_agentic import ask_langgraph as run
+        return run(client, embedder, scenario, question, mode=config["mode"],
+                   reranker=reranker if config["rerank"] else None, top_k=config["top_k"],
+                   candidates=config["candidates"], rrf_k=config.get("rrf_k", 60), agent=agent,
+                   generation=generation, settings=settings, model_client=model_client)
     return ask(client, embedder, scenario, question, mode=config["mode"], reranker=reranker if config["rerank"]
                else None, top_k=config["top_k"], candidates=config["candidates"], rrf_k=config.get("rrf_k", 60),
                context_budget=config["context_budget"], generation=generation, settings=settings,
@@ -261,7 +271,7 @@ def run_evaluation(
 ) -> tuple[dict[str, Any], Path]:
     """Ask each question once; save the report (also when interrupted); grade only after generation."""
     cfg = dataclasses.asdict(config)
-    agentic = config.pipeline == "agentic"
+    agentic = config.pipeline in ("agentic", "langgraph")
     calls_per_question = config.max_llm_calls if agentic else 1
     # Conservative cost of one more question, checked before asking it (live only). Agentic: the token budget
     # is soft (one call may cross it), so allow one more full-context call on top of it.
@@ -437,6 +447,81 @@ def replay_report(
     counts = {s: sum(r["status"] == s for r in results) for s in ("exact", "diagnostic", "not_reproduced")}
     return {"replayed": len(results), "counts": counts, "questions": results,
             "note": "exact = identical model request and identical outcome, answer and citation verdicts"}
+
+
+def normalize_request(request: dict[str, Any]) -> dict[str, Any]:
+    """A request with LangChain's known serialization differences removed, for comparison only: the ``caller``
+    field it echoes on resent ``tool_use`` blocks, and a single text block it sends as a plain string."""
+    messages = []
+    for m in request["messages"]:
+        content = m["content"]
+        if m["role"] == "assistant":
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            content = [{k: v for k, v in b.items() if k != "caller"} for b in blocks]
+        messages.append({"role": m["role"], "content": content})
+    return {"system": request["system"], "messages": messages, "tools": request["tools"]}
+
+
+def _behaviour(res: dict[str, Any]) -> dict[str, Any]:
+    """What a pipeline did, independent of how requests were serialized."""
+    return _verdicts(res) | {
+        "termination": res.get("termination"), "llm_calls": res.get("llm_calls"), "tool_calls": res.get("tool_calls"),
+        "searches": [{k: s[k] for k in ("number", "llm_call", "query", "doc_type", "status", "repeat_of", "delivered",
+                                        "already_provided", "omitted_for_budget")}
+                     | {"undelivered": s.get("undelivered", [])}  # reports before 9.2 had none
+                     | {"hits": [(h["hit"]["doc_id"], h["hit"]["chunk_index"], h["rank"])
+                                 for h in (s["retrieval"] or {}).get("hits", [])]}
+                     for s in res.get("searches") or []],
+        "delivered": [(s["label"], s["chunk_id"], s["char_start"], s["char_end"]) for s in res["context"]["sources"]],
+        "undelivered": [s["chunk_id"] for s in res.get("undelivered") or []],
+    }
+
+
+def parity_report(
+    report: dict[str, Any], client: QdrantClient, embedder: Embedder, reranker: Reranker | None,
+    scenarios: dict[str, Scenario], settings: Settings,
+) -> dict[str, Any]:
+    """Run a native Agentic RAG report's recorded model responses through the LangGraph pipeline (offline).
+
+    Per question: ``behaviour`` is ``parity`` when answer, status, citation verdicts, every search (query, filter,
+    status, hits, new/already-shown/omitted/undelivered evidence), delivered evidence, termination and call counts
+    match the recording. ``requests`` is ``identical`` (byte-for-byte as JSON objects), ``equal_after_normalization``
+    (only LangChain's known serialization differences, see ``normalize_request``) or ``different``. Tool schemas
+    and the system prompt are compared on their own. The native replay contract (``replay_report``) is unchanged."""
+    if report["config"].get("pipeline") != "agentic":
+        raise ValueError("parity needs a native Agentic RAG report (config.pipeline == 'agentic')")
+    config = report["config"] | {"rerank": bool(report["config"].get("rerank")), "pipeline": "langgraph"}
+    results = []
+    for e in report["questions"]:
+        recorded = e["model_calls"]
+        info = e["result"].get("generation") or {}
+        recorder = RecordingClient(ReplayClient(recorded, info.get("model", "none")))
+        res = _ask(client, embedder, reranker, scenarios[e["scenario"]], e["question"], config, settings, recorder,
+                   info.get("mode", "mock"))
+        replayed = result_json(res)
+        before, after = _behaviour(e["result"]), _behaviour(replayed)
+        native = [c["request"] for c in recorded]
+        graph = [c["request"] for c in recorder.calls]
+        if graph == native:
+            requests = "identical"
+        elif [normalize_request(r) for r in graph] == [normalize_request(r) for r in native]:
+            requests = "equal_after_normalization"
+        else:
+            requests = "different"
+        results.append({
+            "id": e["id"], "behaviour": "parity" if before == after else "different",
+            "behaviour_differences": [k for k in before if before[k] != after[k]], "requests": requests,
+            "tools_identical": all(r["tools"] == native[0]["tools"] for r in graph) if native else not graph,
+            "system_identical": all(r["system"] == native[0]["system"] for r in graph) if native else not graph,
+            "model_calls": [len(native), len(graph)], "events": [ev["node"] for ev in res.events],
+        })
+    counts = {"behavioural_parity": sum(r["behaviour"] == "parity" for r in results),
+              "requests_identical": sum(r["requests"] == "identical" for r in results),
+              "requests_equal_after_normalization": sum(r["requests"] == "equal_after_normalization" for r in results),
+              "requests_different": sum(r["requests"] == "different" for r in results)}
+    return {"compared": len(results), "counts": counts, "questions": results,
+            "note": "behavioural parity is not request reproduction: LangChain serializes some request blocks "
+                    "differently (see normalize_request); no API call was made"}
 
 
 def revalidate_report(report: dict[str, Any], scenarios: dict[str, Scenario]) -> dict[str, Any]:

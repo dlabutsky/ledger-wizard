@@ -39,6 +39,11 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   the accounting agent only. RAG live calls use `RAG_TIMEOUT_S` (60) / `RAG_MAX_RETRIES` (0); the agent keeps the
   SDK defaults. Keep the RAG system prompt unchanged unless asked: the live baseline replays byte for byte (a test
   pins its hash).
+- LangChain/LangGraph live only in `rag/langchain_model.py` and `rag/langgraph_agentic.py` (beside `agentic.py`, which
+  stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
+  `finalize`; do not duplicate their rules. Application limits are checked in `check_limits`; the recursion limit is
+  only a backstop. LangSmith tracing stays off (`tracing_context(enabled=False)`, pytest `-p no:langsmith_plugin`).
+  No checkpointers, memory, human-in-the-loop, LangSmith cloud or MCP yet.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -154,6 +159,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Evaluation runner shared: `RunConfig.pipeline`, multi-call `ReplayClient`, extra grading metrics,
   `run_comparison` / `ledger-wizard-rag-eval compare` (standard vs agentic, top-k 5 and 1). Standard RAG unchanged
   (8.1 live report still replays 15/15 exact). Streamlit: pipeline selector + search timeline in the 💬 tab.
+- Checkpoint 10 (LangChain and LangGraph; branch feature/langchain-langgraph): implemented and verified offline,
+  awaiting review; no live run. Third RAG pipeline `langgraph` (`ask_langgraph`): `ChatAnthropic` (settings checked
+  on every request; transport = project `ModelClient` for mock/replay/eval, ChatAnthropic's own client for UI live),
+  LCEL chain, explicit `StateGraph` (check_limits, call_model, route_tool_calls, nudge, reject_mixed_turn,
+  accept_answer, run_searches, finalize), runtime context `GraphDeps`, node events, local Mermaid/DOT views.
+  `ledger-wizard-rag-eval run --pipeline langgraph`, `parity <native agentic report>` (behaviour vs request
+  reproduction; 30/30 parity, requests equal after removing the `caller` echo). Deps: langchain-core 1.8.5,
+  langchain-anthropic 1.7.13, langgraph 1.2.25.
 - The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

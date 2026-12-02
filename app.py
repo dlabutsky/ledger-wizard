@@ -35,6 +35,7 @@ from ledger_wizard.retrieval.search import (
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
 from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
+from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import RunResult, replay_trace, run_scenario
@@ -628,6 +629,7 @@ OUTCOME_LABEL = {"answered": "ANSWERED", "insufficient_evidence": "INSUFFICIENT 
 PIPELINE_LABELS = {
     "Standard RAG (fixed pipeline: one retrieval with the question, one model call)": "standard",
     "Agentic RAG (the model writes its own searches, then answers)": "agentic",
+    "LangGraph Agentic RAG (the same agent as an explicit LangGraph graph with ChatAnthropic)": "langgraph",
 }
 AGENT = AgentConfig()  # app-side limits for Agentic RAG (the context budget comes from the input below)
 AGENTIC_GENERATION_LABELS: dict[str, Generation] = {
@@ -760,6 +762,21 @@ def evidence_rows(result: AgenticResult) -> list[dict]:
              "Shares text with": ", ".join(s.overlaps)} for s in result.context.sources]
 
 
+def graph_event_rows(result: LangGraphResult) -> list[dict]:
+    return [{"Step": e["step"], "Graph node": e["node"], "What the node did": e["detail"]} for e in result.events]
+
+
+def _render_graph(result: LangGraphResult) -> None:
+    st.markdown("**LangGraph execution**")
+    st.caption("Graph-node execution events streamed by LangGraph: which node ran, in order, and what it did. They "
+               "are not the model's reasoning, which is not available and not shown. Nodes that ran are shaded; "
+               "dashed edges are conditional.")
+    st.graphviz_chart(graph_dot({e["node"] for e in result.events}))
+    st.dataframe(graph_event_rows(result), hide_index=True)
+    with st.expander("Mermaid source of the graph (generated locally)"):
+        st.code(graph_mermaid(), language=None)
+
+
 def _render_agentic_result(result: AgenticResult) -> None:
     st.markdown(f"**Question:** {result.question}")
     gen, cfg = result.generation, result.config
@@ -831,7 +848,10 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
         return
 
     pipeline = PIPELINE_LABELS[st.radio("Pipeline", list(PIPELINE_LABELS), key=f"rag_pipeline_{scenario.name}")]
-    agentic = pipeline == "agentic"
+    agentic = pipeline in ("agentic", "langgraph")
+    if pipeline == "langgraph":
+        st.caption("Same tools, prompt, limits and evidence rules as native Agentic RAG, orchestrated by a LangGraph "
+                   "StateGraph; ChatAnthropic builds the requests. Mock mode sends nothing.")
     if agentic:
         st.caption(f"The model may search up to {AGENT.max_searches} times (query and document-type filter of its "
                    f"choice) within {AGENT.max_llm_calls} model calls and an API token budget of "
@@ -849,7 +869,7 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     budget = int(c3.number_input("Context budget (estimated tokens)", min_value=100, max_value=20000,
                                  value=DEFAULT_CONTEXT_BUDGET, step=100, key=f"rag_budget_{scenario.name}"))
     labels = AGENTIC_GENERATION_LABELS if agentic else GENERATION_LABELS
-    suffix = "_agentic" if agentic else ""
+    suffix = f"_{pipeline}" if agentic else ""
     generation = labels[st.radio("Answer generation", list(labels), key=f"rag_generation{suffix}_{scenario.name}")]
     calls = f"up to {AGENT.max_llm_calls} live API calls" if agentic else "one live API call"
     live_allowed = generation == "mock" or st.checkbox(
@@ -874,10 +894,10 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
                 if agentic:
-                    result = ask_agentic(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
-                                         top_k=top_k, candidates=candidates,
-                                         agent=dataclasses.replace(AGENT, context_budget=budget),
-                                         generation=generation, settings=settings, chunking=chunking)
+                    run = ask_langgraph if pipeline == "langgraph" else ask_agentic
+                    result = run(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
+                                 top_k=top_k, candidates=candidates, agent=dataclasses.replace(AGENT, context_budget=budget),
+                                 generation=generation, settings=settings, chunking=chunking)
                 else:
                     result = ask(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
                                  top_k=top_k, candidates=candidates, context_budget=budget, generation=generation,
@@ -894,6 +914,8 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     result = stored["result"]
     if isinstance(result, AgenticResult):
         _render_agentic_result(result)
+        if isinstance(result, LangGraphResult):
+            _render_graph(result)
     else:
         _render_rag_result(result)
 

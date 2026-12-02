@@ -169,3 +169,27 @@ def test_agentic_rag_with_real_retrieval_and_mock_generation(env, reranker, monk
         assert {h.hit.scenario_id for h in r.retrieval.hits} == {"a_normal"} and r.retrieval.reranked
         assert r.context.estimated_tokens <= r.context.budget
         assert all(len(s.retrieval.hits) <= top_k for s in r.searches)
+
+
+def test_langgraph_rag_with_real_retrieval_and_the_offline_stand_in(env, reranker, monkeypatch):
+    import anthropic
+
+    from ledger_wizard.config import Settings
+    from ledger_wizard.rag.agentic import ask_agentic
+    from ledger_wizard.rag.evaluation import _behaviour, result_json
+    from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+
+    def no_api(*a, **k):
+        raise AssertionError("mock generation must not create an API client")
+
+    monkeypatch.setattr(anthropic, "Anthropic", no_api)
+    client, e, col = env
+    a = load_scenario("a_normal")
+    index_scenario(client, e, a, collection=col)
+    for top_k in (5, 1):
+        args = (client, e, a, "How much of invoice SI-0042 has been paid and how much is still outstanding?")
+        kw = dict(reranker=reranker, top_k=top_k, collection=col, settings=Settings())
+        lg, native = ask_langgraph(*args, **kw), ask_agentic(*args, **kw)
+        assert (lg.outcome, lg.termination, lg.generation.mode) == ("answered", "submitted", "mock") and lg.verified
+        assert _behaviour(result_json(lg)) == _behaviour(result_json(native))
+        assert [ev["node"] for ev in lg.events][-1] == "finalize" and lg.retrieval.reranked

@@ -48,10 +48,18 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   at node boundaries (`rag/graph_state.py`). Runtime services stay in `GraphDeps`, never in state. Checkpoints use the
   strict serializer (`conversation.strict_serde`, no pickle). The stateless `ask_langgraph` (no checkpointer) is the
   default and the evaluation reference; stateful mode is opt-in (`conversation.ask_in_thread` / `decide_review`).
-  Memory = last 4 published answered QA pairs (≤ 3,000 chars), context only, never evidence; each turn resets
-  per-question state; a resume never calls the model or retrieval. Threads are bound (`thread_binding`) and checked
-  before continue/resume. Human decisions come only from the host, never the model; approval cannot make a failed
-  candidate publishable. Checkpoint DBs live in `~/.ledgerwizard/memory` (`LEDGERWIZARD_MEMORY_DB`), never in Git.
+  Memory = last 4 published answered QA pairs; the rendered `history_block` (header included) is ≤ 3,000
+  characters; context only, never evidence; the stand-in mock gets the history from the host (never parses request
+  text). Each turn resets per-question state; `record_run` stores the complete candidate (result, events, backend,
+  timings, cost + prices) and results are restored from it, never recomputed; a resume never calls the model or
+  retrieval. Follow-ups check the whole binding, decisions only scenario/documents/context/state format (they use the
+  thread's recorded settings). Every mutation of an existing thread names the checkpoint the user acted on and runs
+  under `thread_lock` (per database file + thread, in-process, refuse-not-queue); `publish` is idempotent per turn;
+  recursion recovery reads the persisted state first. A retrieval backend must serve exactly the run's retrieval
+  configuration (`backend_config_error`). Human decisions come only from the host, never the model; approval cannot
+  make a failed candidate publishable. Checkpoint DBs live in `~/.ledgerwizard/memory` (`LEDGERWIZARD_MEMORY_DB`),
+  never in Git. Live paid calls (accounting, all RAG pipelines, stateful turns) need a one-use confirmation
+  (`consent_key`/`spend_consent`; RAG keys include a fingerprint of the settings and question).
 - `mcp_retrieval/` (MCP server, client, contract, CLI): the server uses only `retrieval`/`ingestion` and is bound to
   one scenario by its startup arguments (never by tool arguments); read-only; stdio only; logs to stderr; never
   reindexes a server collection or downloads models. The client validates every result (schema, scenario, filter,
@@ -226,6 +234,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   per-run live consent for the accounting agent (`consent_key`/`spend_consent`). Tests: `test_unit_conversation.py`,
   `test_unit_app_conversation.py`, demos A/B/C in `test_conversation_demos.py`, one smoke test. Docs:
   docs/MEMORY_HITL.md. Regression outputs (`*_checkpoint-12_*`) in `~/.ledgerwizard/rag_eval`.
+- Checkpoint 12.1 (consolidated review corrections; same branch): implemented, awaiting final approval. Open items
+  keyed by AP/AR control account (separate commit); per-thread locks + checkpoint-bound follow-ups, decisions and
+  deletions; idempotent publication and persisted-state recursion recovery; recorded candidate restored after pause
+  and restart (backend, MCP calls, events, timings, cost); thread management without retrieval in Streamlit,
+  authoritative status display, failed-attempt display, stale-click refusal; one-use consent for stateless RAG;
+  backend/run configuration check (also stateless); canonical history renderer bound; mock history passed
+  explicitly; host exceptions preserved across MCP cleanup. State format `ledgerwizard.conversation/2`. Outputs
+  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval`.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;

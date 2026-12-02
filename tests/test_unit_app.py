@@ -414,7 +414,8 @@ def test_main_replays_selected_trace_without_running_agent(monkeypatch, main_env
 def test_script_entry_point_calls_main(monkeypatch, scenario_unit, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
     fake = fake_streamlit()
-    fake.radio.return_value, fake.button.return_value = "unit", False
+    fake.radio.side_effect = lambda label, options, **kw: "unit" if label == "Scenario" else options[0]
+    fake.button.return_value = False
     monkeypatch.setitem(sys.modules, "streamlit", fake)
     monkeypatch.setattr(ingestion, "list_scenarios", lambda: ["unit"])
     monkeypatch.setattr(ingestion, "load_scenario", lambda name: scenario_unit)

@@ -50,7 +50,8 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   - a bounded history of published answers, which is never treated as evidence;
   - threads bound to their scenario, documents and settings;
   - an optional `interrupt()` review after the deterministic checks. Approve or reject; resuming makes no model call
-    or search.
+    or search;
+  - per-thread serialization of follow-ups, decisions and deletions, each tied to the checkpoint the user saw.
 
   The stateless pipeline stays the default and the evaluation reference.
 - **Bounded execution and evaluation.**
@@ -166,9 +167,9 @@ uv run streamlit run app.py   # demo app, mock mode by default
 - **Offline evaluation:** `uv run ledger-wizard-rag-eval run --pipeline langgraph` (also `compare`, `replay`,
   `parity`); reports are written to `~/.ledgerwizard/rag_eval`.
 - **Live mode** needs an API key in `.env` (see `.env.example`). The default mode is `mock`.
-  - **RAG** (all three pipelines): every live run needs an explicit choice, either the consent checkbox in the 💬
-    tab or `--live --authorize-live-api-calls` on the command line. In a conversation thread the confirmation
-    covers one turn only.
+  - **RAG** (all three pipelines): every live run needs an explicit choice, either a one-use confirmation in the
+    💬 tab (it covers one run of exactly the shown settings and question, or one conversation turn, and resets
+    afterwards) or `--live --authorize-live-api-calls` on the command line.
   - **Accounting agent:** with `LEDGERWIZARD_MODE=live`, **Run agent** is enabled only by a confirmation for that
     single run, which resets after the run. Mock runs and replays need none.
 
@@ -210,8 +211,8 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
   defects in the code both agentic pipelines share.
 - **MCP:** a stdio, local-only server. Only the LangGraph pipeline uses it, and it starts one server process per
   question run.
-- **Conversation memory** is a local single-user demo: trusted SQLite file, a recency window of 4 answers, no
-  live run of stateful mode yet.
+- **Conversation memory** is a local single-user, single-process demo: a trusted SQLite file (deletion is
+  logical, not forensic erasure), a recency window of 4 answers, no live run of stateful mode yet.
 - **Deferred:** provenance verification, usage-accounting reconciliation, remote MCP, PDF/OCR input, VAT, FX and
   accruals.
 

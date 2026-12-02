@@ -242,11 +242,12 @@ def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranke
                               reranker=reranker, settings=Settings())
     with open_store(db) as saver:
         paused = ask_in_thread(saver, tid, client, e, a, "How much has been paid?", config, review=True,
-                               reranker=reranker, settings=Settings())
+                               checkpoint_id=first.checkpoint_id, reranker=reranker, settings=Settings())
     assert (first.status, first.result.citation_state, paused.status, paused.turn) == (
         "completed", "verified", "paused", 2)
     with open_store(db) as saver:
-        done = decide_review(saver, tid, a, config, {"thread_id": tid, "turn": 2, "decision": "approve",
-                                                     "review_id": paused.review["review_id"]},
+        done = decide_review(saver, tid, a, {"thread_id": tid, "turn": 2, "decision": "approve",
+                                             "review_id": paused.review["review_id"]},
                              checkpoint_id=paused.checkpoint_id, settings=Settings())
     assert (done.status, done.published, [h["turn"] for h in done.history]) == ("approved", True, [1, 2])
+    assert done.result == paused.result and done.result.retrieval.reranked  # the recorded candidate, restored

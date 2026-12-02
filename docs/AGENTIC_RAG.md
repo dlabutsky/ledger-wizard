@@ -53,7 +53,8 @@ question ─► model ─► search_documents(query, doc_type) ─► new excerp
   evidence, the termination reason, the answer with its citation checks, and model calls, searches, tokens, cost and
   latency. It shows tool calls and tool results only; hidden model reasoning is not available and not shown.
   *Mock* is a deterministic stand-in (it searches with the question, then with its keywords, then answers
-  extractively); *Live* needs the consent checkbox for up to 6 calls and a button press. Reruns never call the API.
+  extractively); *Live* needs a one-use confirmation for up to 6 calls (one run of exactly the shown settings and
+  question) and a button press. Reruns never call the API.
 
 ## Comparing Standard and Agentic RAG
 

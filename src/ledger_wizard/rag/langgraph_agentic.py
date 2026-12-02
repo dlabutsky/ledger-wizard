@@ -120,10 +120,12 @@ class AgentState(TypedDict):
 
 
 class RetrievalBackend(Protocol):
-    """A non-default implementation of the retrieval boundary (e.g. MCP): search, preflight and a call log."""
+    """A non-default implementation of the retrieval boundary (e.g. MCP): search, preflight, a call log and the
+    retrieval configuration it serves (``expected``: mode, top_k, candidates, rrf_k, reranker, index)."""
 
     name: str
     calls: list[dict[str, Any]]
+    expected: Any
 
     def search(self, query: str, doc_type: str | None) -> Any: ...
     def preflight(self) -> str: ...
@@ -144,6 +146,8 @@ class GraphDeps:
     generation: Generation
     model: str
     started: float
+    backend: Any = None  # the RetrievalBackend object, if not in-process retrieval (for its name and call log)
+    events: list[dict[str, Any]] = field(default_factory=list)  # node events of this invocation, appended as streamed
 
 
 @dataclass
@@ -362,14 +366,15 @@ def build_graph():
 GRAPH = build_graph()
 
 
-def graph_mermaid() -> str:
-    """Mermaid source of the compiled graph, generated locally (no rendering service)."""
-    return GRAPH.get_graph().draw_mermaid()
+def graph_mermaid(graph: Any = None) -> str:
+    """Mermaid source of a compiled graph (default: the stateless one), generated locally (no rendering service)."""
+    return (graph or GRAPH).get_graph().draw_mermaid()
 
 
-def graph_dot(executed: set[str] = frozenset()) -> str:
-    """Graphviz DOT of the compiled graph (rendered by Streamlit in the browser); executed nodes highlighted."""
-    g = GRAPH.get_graph()
+def graph_dot(executed: set[str] = frozenset(), graph: Any = None) -> str:
+    """Graphviz DOT of a compiled graph (default: the stateless one), rendered by Streamlit in the browser; executed
+    nodes highlighted."""
+    g = (graph or GRAPH).get_graph()
     lines = ["digraph G {", "  rankdir=TB; node [shape=box, style=rounded, fontsize=10];"]
     for node_id in g.nodes:
         style = ", style=\"rounded,filled\", fillcolor=\"#cde4ff\"" if node_id in executed else ""
@@ -405,7 +410,27 @@ def make_deps(
         search = retrieval_backend.search
     return GraphDeps(question, scenario, doc_types, agent, dict(
         mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k, reranker=reranker), search,
-        agent_chain(model), settings, generation, model_client.model if model_client else settings.model, started)
+        agent_chain(model), settings, generation, model_client.model if model_client else settings.model, started,
+        retrieval_backend)
+
+
+def backend_config_error(backend: RetrievalBackend, *, mode: str, top_k: int, candidates: int, rrf_k: int,
+                         reranker: Any, chunking: ChunkingConfig, collection: str) -> str:
+    """'' when ``backend`` serves exactly the retrieval configuration this run reports; otherwise why not. Checked
+    before any model call, so a backend set up for top-k 1 can never answer a run that advertises top-k 5."""
+    served = getattr(backend, "expected", None)
+    if served is None:
+        return ("retrieval preflight failed: retrieval backend configuration differs: the backend does not "
+                "declare the configuration it serves")
+    wanted = {"mode": mode, "top_k": top_k, "candidates": candidates, "rrf_k": rrf_k,
+              "reranker": getattr(reranker, "model_name", reranker)}
+    diffs = [f"{k} {getattr(served, k)!r} (backend) vs {v!r} (this run)" for k, v in wanted.items()
+             if getattr(served, k) != v]
+    if chunking != ChunkingConfig():
+        diffs.append("custom chunking is not supported by the retrieval backend")
+    if collection != COLLECTION:
+        diffs.append(f"collection {collection!r} is not supported by the retrieval backend (it uses {COLLECTION!r})")
+    return f"retrieval preflight failed: retrieval backend configuration differs: {'; '.join(diffs)}" if diffs else ""
 
 
 def stream_graph(graph: Any, graph_input: Any, config: dict[str, Any], deps: GraphDeps, events: list[dict[str, Any]],
@@ -455,9 +480,13 @@ def ask_langgraph(
                      model_client=model_client, chunking=chunking, collection=collection,
                      retrieval_backend=retrieval_backend, started=started)
     state = turn_state(task_message(question, deps.doc_types))
-    events: list[dict[str, Any]] = []
-    error = (retrieval_backend.preflight() if retrieval_backend else
-             preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection))
+    events = deps.events
+    if retrieval_backend is not None:  # the backend must serve exactly this run's configuration, and be ready
+        error = (backend_config_error(retrieval_backend, mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k,
+                                      reranker=reranker, chunking=chunking, collection=collection)
+                 or retrieval_backend.preflight())
+    else:
+        error = preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection)
     if error:
         return _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)  # no model call
     limit = recursion_limit or recursion_backstop(agent)

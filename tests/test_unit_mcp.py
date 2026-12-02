@@ -79,6 +79,12 @@ def env(monkeypatch):
     return env
 
 
+def run_config(config):
+    """The run settings a host derives from the retrieval configuration it expects (what it reports in results)."""
+    return dict(mode=config.mode, top_k=config.top_k, candidates=config.candidates, rrf_k=config.rrf_k,
+                reranker=config.reranker)
+
+
 def run(coro_fn, *args):
     return anyio.run(coro_fn, *args)
 
@@ -407,7 +413,7 @@ def test_langgraph_routes_searches_through_mcp_and_records_them(env):
     model = Model(message(search("total due")), message(answer("insufficient_evidence", "Not stated.")))
     with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), **run_config(CONFIG))
     assert (r.retrieval_backend, [c["query"] for c in r.backend_calls]) == ("mcp (stdio)", ["total due"])
     assert [s.doc_id for s in r.context.sources] == [DOCS[0].doc_id, DOCS[2].doc_id] and r.llm_calls == 2
 
@@ -417,7 +423,7 @@ def test_a_failed_mcp_preflight_means_no_model_call(env):
     model = Model(message(answer()))
     with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), **run_config(CONFIG))
     assert (r.outcome, r.llm_calls, model.requests, r.retrieval_backend) == ("retrieval_failed", 0, [], "mcp (stdio)")
 
 
@@ -467,9 +473,9 @@ def test_module_entry_point(monkeypatch):
 def test_any_configuration_mismatch_fails_preflight_with_no_model_call(env, field, value):
     intended = CONFIG.model_copy(update={field: value})
     model = Model(message(answer()))
-    with McpRetrieval(env.server, SC, intended) as backend:
+    with McpRetrieval(env.server, SC, intended) as backend:  # the host runs (and expects) ``intended``
         r = ask_langgraph(None, None, SC, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), **run_config(intended))
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert f"configuration mismatch: {field}: server {getattr(CONFIG, field)!r}, expected {value!r}" in r.error
 
@@ -505,3 +511,42 @@ def test_an_interrupted_connection_closes_the_portal_and_propagates(monkeypatch)
         with McpRetrieval(object(), SC, CONFIG):
             pass
     assert closed == [True]
+
+
+# ------------------------------------------------- host exceptions and cleanup failures (review 12.1 F9)
+
+
+class HostError(Exception):
+    pass
+
+
+def test_a_host_exception_inside_the_connection_propagates_unchanged(env):
+    with pytest.raises(HostError) as raised:
+        with McpRetrieval(env.server, SC, CONFIG) as backend:
+            assert backend.preflight() == ""
+            raise HostError("refused by the host")
+    assert type(raised.value) is HostError and not getattr(raised.value, "__notes__", None)  # not an ExceptionGroup
+
+
+class FailingClose:
+    def __init__(self, error):
+        self.error = error
+
+    def __exit__(self, *exc):
+        raise self.error
+
+
+def test_a_cleanup_failure_is_never_lost_and_never_hides_the_host_error(env):
+    backend = McpRetrieval(env.server, SC, CONFIG).__enter__()
+    backend._client_cm.__exit__(None, None, None)  # really close the session, then simulate a failing close
+    backend._client_cm = FailingClose(RuntimeError("pipe broken"))
+    host = HostError("refused by the host")
+    backend.__exit__(HostError, host, None)  # the host error keeps propagating; the cleanup failure is attached
+    assert host.__notes__ == ["MCP cleanup also failed: RuntimeError: pipe broken"]
+    backend = McpRetrieval(env.server, SC, CONFIG).__enter__()
+    backend._client_cm.__exit__(None, None, None)
+    group = ExceptionGroup("two failures", [RuntimeError("a"), OSError("b")])
+    backend._client_cm = FailingClose(group)
+    with pytest.raises(ExceptionGroup) as raised:  # without a host error, the cleanup failure is raised as it is
+        backend.__exit__(None, None, None)
+    assert raised.value is group and len(raised.value.exceptions) == 2

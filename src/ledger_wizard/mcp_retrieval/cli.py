@@ -61,8 +61,9 @@ def ask(args: argparse.Namespace, out: Any = print) -> int:
     scenario = load_scenario(args.scenario)
     config = _config(args)
     with McpRetrieval(server_parameters(args.scenario, config), scenario, config) as backend:
-        r = ask_langgraph(None, None, scenario, args.question, mode=args.mode, top_k=args.top_k,  # type: ignore[arg-type]
-                          candidates=args.candidates, reranker=None if args.no_rerank else "server-side cross-encoder",
+        # the run reports exactly the configuration the server is launched with and checked against
+        r = ask_langgraph(None, None, scenario, args.question, mode=config.mode, top_k=config.top_k,
+                          candidates=config.candidates, rrf_k=config.rrf_k, reranker=config.reranker,
                           generation="mock", settings=Settings.from_env(), retrieval_backend=backend)
         out(f"backend {r.retrieval_backend}: {backend.connection}")
     for call in r.backend_calls:

@@ -6,6 +6,8 @@ Structure: pure row builders (tables as lists of dicts) + small render functions
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import os
 import time
 from decimal import Decimal
@@ -36,6 +38,8 @@ from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario,
 from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
 from ledger_wizard.rag.conversation import (
+    DRAWING,
+    MEMORY_CHARS,
     MEMORY_TURNS,
     ConversationError,
     ThreadConfig,
@@ -671,14 +675,17 @@ BACKEND_LABELS = {
 MEMORY_LABELS = {"Stateless (default)": False, "Conversation thread (memory, checkpoints)": True}
 NEW_THREAD = "➕ New conversation"
 THREAD_KEY = "conversation_thread"  # scenario -> selected thread id
-TURN_KEY = "conversation_turn"  # the last ThreadTurn this session produced
-TURN_BANNER = {  # status -> (streamlit element name, text)
-    "paused": ("warning", "Awaiting human review: this candidate is not published and not in memory."),
-    "approved": ("success", "Approved by the reviewer: published and added to memory (if answered)."),
-    "completed": ("success", "Published (no review requested) and added to memory (if answered)."),
-    "rejected": ("error", "Rejected by the reviewer: withheld, not in memory."),
+SHOWN_KEY = "conversation_shown"  # thread id -> what the user was shown: checkpoint and pending review (if any)
+ATTEMPT_KEY = "conversation_attempt"  # the last question refused before it ran (nothing recorded)
+TURN_BANNER = {  # latest persisted status -> (streamlit element name, text)
+    "paused": ("warning", "Awaiting human review: the candidate below is not published and not in memory."),
+    "approved": ("success", "Published after review (an answered question is also added to memory)."),
+    "completed": ("success", "Published without review (an answered question is also added to memory)."),
+    "rejected": ("error", "Rejected by the reviewer: withheld, not published, not in memory."),
     "failed": ("error", "Not publishable (failed generation, limit, retrieval or citation checks): nothing was "
                         "published or remembered."),
+    "interrupted": ("warning", "The last turn did not finish (for example, the checkpoint store failed); start a new "
+                               "conversation."),
 }
 AGENT = AgentConfig()  # app-side limits for Agentic RAG (the context budget comes from the input below)
 AGENTIC_GENERATION_LABELS: dict[str, Generation] = {
@@ -821,7 +828,9 @@ def backend_call_rows(result: LangGraphResult) -> list[dict]:
             for i, c in enumerate(result.backend_calls, 1)]
 
 
-def _render_graph(result: LangGraphResult) -> None:
+def _render_graph(result: LangGraphResult, graph=None, executed: set[str] = frozenset()) -> None:
+    """The graph and its events. ``graph`` = the stateful graph for conversation turns (``executed`` adds the
+    recording, review and publication nodes known from the persisted status)."""
     st.markdown("**LangGraph execution**")
     st.caption(f"Retrieval backend: {result.retrieval_backend}. With MCP, every search below went to the stdio server "
                "as a search_documents tool call; evidence, budgets and citation checks stayed in this app.")
@@ -830,10 +839,10 @@ def _render_graph(result: LangGraphResult) -> None:
     st.caption("Graph-node execution events streamed by LangGraph: which node ran, in order, and what it did. They "
                "are not the model's reasoning, which is not available and not shown. Nodes that ran are shaded; "
                "dashed edges are conditional.")
-    st.graphviz_chart(graph_dot({e["node"] for e in result.events}))
+    st.graphviz_chart(graph_dot({e["node"] for e in result.events} | set(executed), graph))
     st.dataframe(graph_event_rows(result), hide_index=True)
     with st.expander("Mermaid source of the graph (generated locally)"):
-        st.code(graph_mermaid(), language=None)
+        st.code(graph_mermaid(graph), language=None)
 
 
 def _render_agentic_result(result: AgenticResult) -> None:
@@ -905,6 +914,13 @@ def thread_label(info: ThreadInfo) -> str:
     return f"{info.thread_id[:8]} · {info.status} · {info.turns} turn(s) · “{info.last_question[:50]}”"
 
 
+def thread_settings(config: dict) -> str:
+    """A thread's own retrieval and model settings, as the user would set them in the controls above."""
+    r, m = config["retrieval"], config["model"]
+    return (f"{r['mode']}{' + rerank' if r['reranker'] else ''}, top-k {r['top_k']} of {r['candidates']} candidates, "
+            f"context budget {config['agent']['context_budget']}, generation {m['generation']} (`{m['model']}`)")
+
+
 def memory_rows(info: ThreadInfo) -> list[dict]:
     return [{"Turn": m["turn"], "Question": m["question"], "Published answer (context only, not evidence)": m["answer"]}
             for m in info.memory]
@@ -932,6 +948,7 @@ def _render_review(info: ThreadInfo) -> tuple[str, str] | None:
                "Approving publishes this exact candidate; rejecting withholds it. Neither calls the model or retrieval.")
     st.markdown(f"**Question:** {review['question']}  \n**Candidate ({review['candidate']['status']}):** "
                 f"{review['candidate']['answer']}")
+    st.caption(f"Produced with: {thread_settings(review['config'])}.")
     if review["verdict"]["citations"]:
         st.dataframe(review_rows(review), hide_index=True)
     with st.expander(f"Cited excerpts ({len(review['excerpts'])}) and search history ({len(review['searches'])})"):
@@ -949,23 +966,46 @@ def _render_review(info: ThreadInfo) -> tuple[str, str] | None:
     return None
 
 
+def _render_latest(info: ThreadInfo) -> None:
+    """The latest turn as persisted: its status, and its recorded result. Only a published result is shown as an
+    answer; a paused, rejected or failed candidate stays behind an explicit 'inspect' switch."""
+    kind, text = TURN_BANNER[info.status]
+    getattr(st, kind)(f"**Turn {info.turns}: {info.status}.** {text}")
+    r = info.result
+    if r is None:
+        st.caption("No result was recorded for this turn.")
+        return
+    nodes = {"record_run"} | ({"human_review"} if info.review or (info.log and info.log[-1]["turn"] == info.turns
+                                                                  and info.log[-1]["reviewed"]) else set())
+    nodes |= {"publish"} if info.status in ("approved", "completed", "rejected", "failed") else set()
+    if info.status in ("approved", "completed"):
+        _render_agentic_result(r)
+        _render_graph(r, DRAWING, nodes)
+    elif st.checkbox("Inspect the unpublished candidate (reviewer view)", value=False,
+                     key=f"inspect_{info.thread_id}_{info.checkpoint_id}"):
+        _render_agentic_result(r)
+        _render_graph(r, DRAWING, nodes)
+
+
 def _conversation_action(action: tuple[str, str], scenario: Scenario, settings: Settings, client, params: dict,
-                         config: ThreadConfig, review: bool, info: ThreadInfo | None) -> ThreadTurn | None:
+                         config: ThreadConfig, review: bool, info: ThreadInfo | None, seen: str | None,
+                         seen_review: dict | None) -> ThreadTurn | None:
+    """Run one user action against what the user saw (``seen`` checkpoint, ``seen_review``); the conversation
+    layer refuses it if the thread has moved on, is busy, or its inputs changed."""
     kind, reason = action
     with open_store() as saver:
         if kind == "delete":
-            delete_thread(saver, info.thread_id)
+            delete_thread(saver, info.thread_id, checkpoint_id=seen)
             return None
-        if kind in ("approve", "reject"):
-            decision = {"thread_id": info.thread_id, "turn": info.review["turn"],
-                        "review_id": info.review["review_id"], "decision": kind, "reason": reason}
-            return decide_review(saver, info.thread_id, scenario, config, decision, checkpoint_id=info.checkpoint_id,
-                                 settings=settings)
+        if kind in ("approve", "reject"):  # the thread's own recorded configuration; no retrieval needed
+            decision = {"thread_id": info.thread_id, "turn": seen_review["turn"],
+                        "review_id": seen_review["review_id"], "decision": kind, "reason": reason}
+            return decide_review(saver, info.thread_id, scenario, decision, checkpoint_id=seen, settings=settings)
         if params["generation"] == "live":
             spend_consent()  # one confirmation, one turn
         embedder, reranker = retrieval_models(params["backend"], params["mode"], params["rerank"])
         thread_id = info.thread_id if info else new_thread_id()
-        kw = dict(new=info is None, review=review, reranker=reranker, settings=settings)
+        kw = dict(new=info is None, checkpoint_id=seen, review=review, reranker=reranker, settings=settings)
         if params["backend"] == "mcp":  # one server process for this question; closed when the turn ends or pauses
             mcp_config = expected_config(mode=params["mode"], top_k=params["top_k"], candidates=params["candidates"],
                                          rerank=params["rerank"], index="qdrant")
@@ -977,15 +1017,18 @@ def _conversation_action(action: tuple[str, str], scenario: Scenario, settings: 
 
 
 def render_conversation(scenario: Scenario, settings: Settings, client, params: dict, chunking: ChunkingConfig,
-                        can_ask: bool) -> None:
-    """Stateful LangGraph mode: threads with bounded memory, SQLite checkpoints and optional human review. Every
-    model call and every decision needs a button press; a rerun only reads the stored state."""
+                        can_ask: bool, retrieval_problem: str = "") -> None:
+    """Stateful LangGraph mode: threads with bounded memory, SQLite checkpoints and optional human review. Listing,
+    inspecting, deciding and deleting need no retrieval; only a new question does. Every model call, decision and
+    deletion needs a button press and refers to the checkpoint the user saw; a rerun only reads stored state."""
     config = thread_config(params, chunking)
-    st.caption(f"Each conversation is a LangGraph thread bound to this scenario and these settings, checkpointed in "
-               f"SQLite (`{default_db_path()}`, outside Git). The last {MEMORY_TURNS} published answers are given to "
-               "the model as context, never as evidence: each question searches and cites anew.")
+    st.caption(f"Each conversation is a LangGraph thread bound to this scenario and its settings, checkpointed in "
+               f"SQLite (`{default_db_path()}`, outside Git; local storage only). The last {MEMORY_TURNS} published "
+               f"answers (at most {MEMORY_CHARS:,} characters) are given to the model as context, never as evidence: "
+               "each question searches and cites anew.")
     review = st.checkbox("Human review before publishing", value=False, key=f"conv_review_{scenario.name}")
     selected = st.session_state.setdefault(THREAD_KEY, {})
+    shown = st.session_state.setdefault(SHOWN_KEY, {})
     try:
         with open_store() as saver:
             threads = {t.thread_id: t for t in list_threads(saver, scenario.name)}
@@ -997,24 +1040,43 @@ def render_conversation(scenario: Scenario, settings: Settings, client, params: 
     choice = st.selectbox("Conversation", options, index=options.index(current) if current in options else 0,
                           format_func=lambda i: i if i == NEW_THREAD else thread_label(threads[i]))
     info = threads.get(choice)
+    if current and current not in threads:
+        st.info("The conversation selected earlier no longer exists (it was deleted).")
     selected[scenario.name] = info.thread_id if info else None
-    action = None
+    seen, seen_review, action = None, None, None
+    if info:  # an action pressed in this run refers to what the previous run showed, never silently to the latest
+        pending = {"turn": info.review["turn"], "review_id": info.review["review_id"]} if info.review else None
+        before = shown.get(info.thread_id, {"checkpoint": info.checkpoint_id, "review": pending})
+        seen, seen_review = before["checkpoint"], before["review"]
+        shown[info.thread_id] = {"checkpoint": info.checkpoint_id, "review": pending}
+        if seen_review and seen_review != pending:  # the review the user saw is gone: still answer their click
+            rid = seen_review["review_id"]
+            for verdict in ("approve", "reject"):
+                if st.session_state.get(f"{verdict}_{rid}"):
+                    action = (verdict, st.session_state.get(f"review_reason_{rid}", ""))
     if info:
         st.caption(f"Thread `{info.thread_id}` · status **{info.status}** · {info.turns} turn(s) · checkpoint "
                    f"`{info.checkpoint_id}` ({info.checkpoints} stored) · memory {len(info.memory)}/{MEMORY_TURNS} · "
                    f"updated {info.updated_at}")
+        st.caption(f"This conversation's settings: {thread_settings(info.config)}. A follow-up must use the same "
+                   "settings.")
         if info.memory:
             st.dataframe(memory_rows(info), hide_index=True)
         with st.expander(f"Turn log ({len(info.log)})"):
             st.dataframe(turn_log_rows(info), hide_index=True)
+        _render_latest(info)
         if info.review:
-            action = _render_review(info)
+            action = _render_review(info) or action
         if st.button("🗑 Delete this conversation and its checkpoints", key=f"delete_{info.thread_id}"):
             action = ("delete", "")
-    busy = info is not None and info.status in ("paused", "interrupted")
-    if busy and not info.review:
-        st.warning("The last turn did not finish (for example, the checkpoint store failed); start a new conversation.")
-    blocked = busy or not can_ask
+    attempt = st.session_state.get(ATTEMPT_KEY)
+    if attempt and (attempt["scenario"], attempt["thread_id"], attempt["checkpoint_id"]) == (
+            scenario.name, info.thread_id if info else None, info.checkpoint_id if info else ""):
+        st.error(f"Not run: “{attempt['question']}” — {attempt['error']}. Nothing was recorded and no turn was used.")
+    if retrieval_problem:
+        st.warning(f"New questions need retrieval: {retrieval_problem} Saved conversations, reviews and deletion "
+                   "still work.")
+    blocked = (info is not None and info.status in ("paused", "interrupted")) or not can_ask
     if st.button("Ask in this conversation" if info else "Start conversation", type="primary",
                  disabled=blocked) and not blocked:
         if not params["question"]:
@@ -1023,24 +1085,30 @@ def render_conversation(scenario: Scenario, settings: Settings, client, params: 
             st.warning("Candidate depth must be at least the final top-k.")
         else:
             action = ("ask", "")
-    if action is not None:
-        try:
-            turn = _conversation_action(action, scenario, settings, client, params, config, review, info)
-        except (ConversationError, ValueError) as exc:
-            st.error(str(exc))
-        except Exception as exc:
-            st.error(f"{type(exc).__name__}: {exc}")
-        else:
-            selected[scenario.name] = turn.thread_id if turn else None
-            st.session_state[TURN_KEY] = turn
-            st.rerun()
+    if action is None:
         return
-    turn = st.session_state.get(TURN_KEY)
-    if turn is not None and info is not None and (turn.thread_id, turn.turn) == (info.thread_id, info.turns):
-        kind, text = TURN_BANNER[turn.status]
-        getattr(st, kind)(f"**Turn {turn.turn}: {turn.status}.** {text}")
-        _render_agentic_result(turn.result)
-        _render_graph(turn.result)
+    try:
+        turn = _conversation_action(action, scenario, settings, client, params, config, review, info, seen,
+                                    seen_review)
+    except (ConversationError, ValueError) as exc:
+        st.error(str(exc))
+        return
+    except Exception as exc:
+        st.error(f"{type(exc).__name__}: {exc}")
+        return
+    if turn is not None and not turn.recorded:  # refused before it ran: keep the attempt visible after the rerun
+        st.session_state[ATTEMPT_KEY] = {"scenario": scenario.name, "thread_id": info.thread_id if info else None,
+                                         "checkpoint_id": turn.checkpoint_id, "question": params["question"],
+                                         "error": turn.result.error}
+    else:
+        st.session_state.pop(ATTEMPT_KEY, None)
+        selected[scenario.name] = turn.thread_id if turn else None
+    st.rerun()
+
+
+def consent_tag(params: dict) -> str:
+    """A short fingerprint of everything a paid run depends on: changing any of it needs a fresh confirmation."""
+    return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:10]
 
 
 def render_rag(scenario: Scenario, settings: Settings) -> None:
@@ -1048,20 +1116,6 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     st.caption("Question answering over this scenario's indexed documents: retrieve → build a budgeted context → one "
                "generation call with a structured, cited answer → deterministic citation checks. It never creates, "
                "changes or approves accounting entries.")
-    try:
-        client = get_qdrant()
-        client.get_collections()
-    except Exception as exc:
-        st.error(f"Qdrant is not reachable at {qdrant_url()} ({type(exc).__name__}). See docs/VECTOR_SEARCH_SETUP.md.")
-        return
-    status = _index_status(client, scenario, chunking)
-    if status is None:
-        return
-    if status.state != "indexed":
-        st.warning(f"`{scenario.name}` is not indexed or the index is out of date. Index it in the 🔎 Semantic search "
-                   "tab first.")
-        return
-
     pipeline = PIPELINE_LABELS[st.radio("Pipeline", list(PIPELINE_LABELS), key=f"rag_pipeline_{scenario.name}")]
     agentic = pipeline in ("agentic", "langgraph")
     backend, stateful = "local", False
@@ -1072,6 +1126,27 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                                           key=f"rag_backend_{scenario.name}")]
         stateful = MEMORY_LABELS[st.radio("Memory", list(MEMORY_LABELS), horizontal=True,
                                           key=f"rag_memory_{scenario.name}")]
+    client, problem = None, ""  # retrieval readiness: required for new questions only
+    try:
+        client = get_qdrant()
+        client.get_collections()
+    except Exception as exc:
+        problem = f"Qdrant is not reachable at {qdrant_url()} ({type(exc).__name__}). See docs/VECTOR_SEARCH_SETUP.md."
+        if not stateful:
+            st.error(problem)
+            return
+    else:
+        status = _index_status(client, scenario, chunking)
+        if status is None:
+            problem = "the index status could not be read (see the error above)."
+        elif status.state != "indexed":
+            problem = (f"`{scenario.name}` is not indexed or the index is out of date. Index it in the 🔎 Semantic "
+                       "search tab first.")
+        if problem and not stateful:
+            if status is not None:
+                st.warning(problem)
+            return
+
     if agentic:
         st.caption(f"The model may search up to {AGENT.max_searches} times (query and document-type filter of its "
                    f"choice) within {AGENT.max_llm_calls} model calls and an API token budget of "
@@ -1091,25 +1166,28 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     labels = AGENTIC_GENERATION_LABELS if agentic else GENERATION_LABELS
     suffix = f"_{pipeline}" if agentic else ""
     generation = labels[st.radio("Answer generation", list(labels), key=f"rag_generation{suffix}_{scenario.name}")]
+    params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
+              "candidates": candidates, "budget": budget, "generation": generation, "pipeline": pipeline,
+              "backend": backend}
     calls = f"up to {AGENT.max_llm_calls} live API calls" if agentic else "one live API call"
+    # One confirmation authorizes one paid run of exactly these settings: the key changes after each paid run and
+    # with any setting (or the question), so an earlier confirmation never carries over. Mock needs none.
     live_allowed = generation == "mock" or st.checkbox(
         f"I allow {calls} to `{settings.model}` (thinking {settings.thinking}, effort {settings.effort}, "
-        f"max_tokens {settings.max_tokens})", value=False,
-        key=consent_key(f"rag_live_turn_{scenario.name}") if stateful else f"rag_live{suffix}_{scenario.name}")
+        f"max_tokens {settings.max_tokens}) for {'this turn' if stateful else 'this run'}", value=False,
+        key=consent_key(f"rag_live{suffix}_{scenario.name}_{'thread' if stateful else 'run'}_{consent_tag(params)}"))
     if backend == "mcp":  # the server loads its own models (BM25 over the Qdrant index needs no embedding model)
         models_ready = not missing_models(mode, rerank, "qdrant")
     else:
         models_ready = (mode == "bm25" or is_model_cached()) and (not rerank or is_reranker_cached())
     if not models_ready:
         st.info("A required model is not in the local cache. Allow its one-time download in the 🔎 Semantic search tab.")
-    params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
-              "candidates": candidates, "budget": budget, "generation": generation, "pipeline": pipeline,
-              "backend": backend}
     if stateful:
-        render_conversation(scenario, settings, client, params, chunking, live_allowed and models_ready)
+        render_conversation(scenario, settings, client, params, chunking, live_allowed and models_ready and not problem,
+                            problem)
         return
 
-    if st.button("Ask", type="primary", disabled=not (live_allowed and models_ready)):
+    if st.button("Ask", type="primary", disabled=not (live_allowed and models_ready)) and live_allowed:
         if not params["question"]:
             st.warning("Enter a question.")
         elif candidates < top_k:
@@ -1120,6 +1198,8 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
             except Exception as exc:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
+                if generation == "live":
+                    spend_consent()  # this confirmation is used up by this run, whatever its outcome
                 if agentic:
                     kw = dict(mode=mode, reranker=reranker, top_k=top_k, candidates=candidates,
                               agent=dataclasses.replace(AGENT, context_budget=budget), generation=generation,

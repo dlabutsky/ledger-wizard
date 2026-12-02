@@ -5,6 +5,10 @@ JSON-like values and LangChain messages survive a round trip, so the LangGraph A
 records, evidence sources, ranked hits and the answer as plain dicts, and the nodes convert them to the typed
 objects the shared logic uses (``agentic.execute_search``, ``finalize``) at their boundaries. Repeated-query keys,
 which are ``(query, doc_type)`` tuples in the native loop, are stored as JSON strings.
+
+``result_to_json`` / ``result_from_json`` convert a whole agentic result, so the stateful mode can persist a turn's
+candidate (answer, citation checks, evidence, searches, usage, cost, timings, events, backend calls) and restore it
+exactly after a restart, without recomputing anything.
 """
 
 from __future__ import annotations
@@ -13,8 +17,11 @@ import dataclasses
 import json
 from typing import Any
 
-from ledger_wizard.rag.agentic import SearchRecord
-from ledger_wizard.rag.context import ContextSource
+from ledger_wizard.rag.agentic import AgenticResult, SearchRecord
+from ledger_wizard.rag.citations import CitationCheck
+from ledger_wizard.rag.context import ContextPack, ContextSource, SkippedChunk
+from ledger_wizard.rag.generation import RagAnswer
+from ledger_wizard.rag.pipeline import GenerationInfo
 from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
 from ledger_wizard.retrieval.store import SearchHit
 
@@ -67,3 +74,24 @@ def seen_to_json(seen: dict[tuple[str, str | None], int]) -> dict[str, int]:
 
 def seen_from_json(seen: dict[str, int]) -> dict[tuple[str, str | None], int]:
     return {tuple(json.loads(key)): number for key, number in seen.items()}  # type: ignore[misc]
+
+
+def result_to_json(result: AgenticResult) -> dict[str, Any]:
+    """Every field of an agentic result (or a subclass) as plain JSON."""
+    return json.loads(json.dumps(dataclasses.asdict(result), default=lambda o: o.model_dump(mode="json")))
+
+
+def result_from_json(d: dict[str, Any], cls: type[AgenticResult] = AgenticResult) -> AgenticResult:
+    """The typed result ``result_to_json`` produced, field for field."""
+    ctx, gen = d["context"], d["generation"]
+    return cls(**(d | {
+        "answer": RagAnswer.model_validate(d["answer"]) if d["answer"] else None,
+        "citations": [CitationCheck(**c) for c in d["citations"]],
+        "retrieval": retrieval_from_json(d["retrieval"]),
+        "context": None if ctx is None else ContextPack([source_from_json(s) for s in ctx["sources"]],
+                                                        [SkippedChunk(**s) for s in ctx["skipped"]], ctx["budget"],
+                                                        ctx["estimated_tokens"]),
+        "generation": None if gen is None else GenerationInfo(**gen),
+        "searches": [search_from_json(s) for s in d["searches"]],
+        "undelivered": [source_from_json(s) for s in d["undelivered"]],
+    }))

@@ -1,6 +1,6 @@
 [project]
 name = "ledger-wizard"
-version = "0.7.0"
+version = "0.8.0"
 description = "AI agent that builds an auditable, provisional accounting ledger from financial documents"
 readme = "README.md"
 license = "MIT"
@@ -8,6 +8,9 @@ requires-python = ">=3.14"
 dependencies = [
     "anthropic>=2.14.0",
     "fastembed>=0.9.1",
+    "langchain-anthropic>=1.7.13",
+    "langchain-core>=1.8.5",
+    "langgraph>=1.2.25",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
     "qdrant-client>=1.20.0",
@@ -34,7 +37,11 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "--strict-markers"
+addopts = "--strict-markers -p no:langsmith_plugin"  # langsmith ships a pytest plugin; keep it (and its tracing hooks) out
+filterwarnings = [
+    # langsmith (a langchain-core dependency) calls asyncio.iscoroutinefunction, deprecated in Python 3.14
+    "ignore:.asyncio.iscoroutinefunction. is deprecated:DeprecationWarning:langsmith",
+]
 markers = [
     "unit: isolated test of one module; in-memory data, external boundaries mocked",
     "integration: crosses modules or uses scenario files / expected answers",

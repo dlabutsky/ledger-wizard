@@ -206,6 +206,39 @@ def test_compatibility_flags_configuration_field_mismatch(scenario):
         "configuration fields differ (not supported now: -; not recorded: record_traces)"]
 
 
+def test_pre_8_2_traces_without_the_rag_only_settings_stay_compatible(scenario):
+    """Regression (10.3 F1): rag_timeout_s / rag_max_retries were added for RAG in 8.2; their absence from the
+    accounting traces recorded before made every exact replay diagnostic, although the results were identical."""
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    for name in traces.RAG_ONLY_SETTINGS:
+        del trace["settings"][name]
+    assert traces.compatibility_issues(trace, scenario) == []
+    assert traces.replay_settings(trace).rag_timeout_s == Settings().rag_timeout_s
+
+
+def test_rag_only_setting_values_do_not_affect_accounting_replay(scenario):
+    trace = traces.build_trace(scenario, Settings(rag_timeout_s=5.0, rag_max_retries=3), recorded_run())
+    assert traces.compatibility_issues(trace, scenario) == []
+
+
+def test_the_exemption_is_narrow(scenario):
+    trace = traces.build_trace(scenario, Settings(), recorded_run())
+    del trace["settings"]["rag_timeout_s"], trace["settings"]["max_tokens"]  # max_tokens shapes the run
+    trace["settings"]["rag_temperature"] = 0.0  # unknown, even with a rag_ prefix
+    assert traces.compatibility_issues(trace, scenario) == [
+        "configuration fields differ (not supported now: rag_temperature; not recorded: max_tokens)"]
+
+
+def test_the_accounting_client_ignores_the_rag_only_settings(monkeypatch):
+    import anthropic
+
+    from ledger_wizard import workflow
+    made = []
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: made.append(kw))
+    workflow.make_client("a_normal", Settings(mode="live", rag_timeout_s=1.0, rag_max_retries=7))
+    assert made == [{}]  # SDK defaults: the RAG timeout and retries never reach the accounting agent
+
+
 @pytest.mark.parametrize("compatibility, differences, status", [
     ([], [], "exact"),
     ([], ["termination: recorded completed, replayed api_error"], "not_reproduced"),

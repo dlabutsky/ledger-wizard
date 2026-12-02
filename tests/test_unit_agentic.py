@@ -79,6 +79,8 @@ def index(monkeypatch):
         return RetrievalResult(mode, reranker is not None, r, len(r), {"retrieval": 1.0, "total": 1.0})
 
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: env.preflight.append(a))  # no index in unit tests
+    env.preflight = []
     return env
 
 

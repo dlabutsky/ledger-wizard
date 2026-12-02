@@ -13,7 +13,7 @@ from test_unit_rag import ranked as rag_ranked
 
 import app
 from ledger_wizard.config import Settings
-from ledger_wizard.rag import agentic
+from ledger_wizard.rag import agentic, langgraph_agentic
 from ledger_wizard.rag.agentic import AgentConfig
 from ledger_wizard.rag.citations import CitationCheck
 from ledger_wizard.rag.context import build_context
@@ -24,7 +24,7 @@ from ledger_wizard.retrieval.store import IndexStatus, SearchHit
 
 pytestmark = pytest.mark.unit
 MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
-STANDARD, AGENTIC = list(app.PIPELINE_LABELS)
+STANDARD, AGENTIC, LANGGRAPH = list(app.PIPELINE_LABELS)
 AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
 SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
 
@@ -353,6 +353,7 @@ def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(co
         return RetrievalResult(mode, True, r, len(r), {"retrieval": 1.0, "total": 1.0})
 
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     return agentic.ask_agentic("qdrant", "embedder", RAG_SCENARIO, "What is due?", agent=agent, generation=gen,
                                settings=Settings(), model_client=model, reranker="R")
 
@@ -433,3 +434,36 @@ def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypa
     assert [r["Shown to the model"] for r in app.search_rows(result.searches[0], result)] == [
         "retrieved as S1, never delivered (the run ended first)"]
     assert app.evidence_rows(result) == []
+
+
+# ----------------------------------------------------------------------------- LangGraph Agentic RAG
+
+
+def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkeypatch):
+    agentic_result(monkeypatch, Model(), {})  # installs the stubbed retrieval
+    result = langgraph_agentic.ask_langgraph(
+        "qdrant", "embedder", RAG_SCENARIO, "What is due?", generation="mock", settings=Settings(),
+        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))))
+    asked = []
+    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.pipeline, ui.generation = LANGGRAPH, AGENTIC_MOCK
+    render(ui, click=True)
+    assert len(asked) == 1 and ui.asked_agentic == [] and asked[0]["agent"] == AgentConfig(context_budget=3000)
+    captions = texts(ui.st.caption)
+    assert "orchestrated by a LangGraph StateGraph" in captions and "The model may search up to 5 times" in captions
+    assert "They are not the model's reasoning" in captions
+    dot = ui.st.graphviz_chart.call_args.args[0]
+    assert '"run_searches" [label="run_searches", style="rounded,filled"' in dot
+    assert '"nudge" [label="nudge"];' in dot  # a node that did not run stays plain
+    assert [r["Graph node"] for r in app.graph_event_rows(result)] == [
+        "check_limits", "call_model", "run_searches", "check_limits", "call_model", "accept_answer", "finalize"]
+    assert "graph TD;" in ui.st.code.call_args.args[0]  # Mermaid source, generated locally
+
+
+def test_langgraph_live_consent_is_separate_and_reruns_never_ask(ui):
+    ui.pipeline, ui.generation = LANGGRAPH, AGENTIC_LIVE
+    render(ui)
+    consent = ui.st.checkbox.call_args_list[-1]
+    assert consent.args[0].startswith("I allow up to 6 live API calls") and consent.kwargs["key"] == (
+        "rag_live_langgraph_unit")
+    assert ask_disabled(ui) and ui.asked_agentic == [] and ui.asked == []

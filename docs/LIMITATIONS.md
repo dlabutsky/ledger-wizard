@@ -1,0 +1,52 @@
+# Limitations
+
+The full list; the README shows a summary.
+
+- Live verification is one Haiku run per scenario (see the baseline above). The first untraced runs of A, B and C
+  showed three failure patterns, now covered by offline regression tests (`tests/test_live_regressions.py`):
+  - a bank account description given instead of its code; this is now rejected when the proposal is submitted
+  - a normal receivable reported as an issue
+  - a contradiction issue linked to an independently supported entry
+
+  The deterministic guard stays: an issue that names an entry still holds that entry back from the ledger.
+- Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
+- The token budget is checked before each call, so one response can overshoot it.
+- Bank statement closing balances are recognised in exactly two formats:
+  - our synthetic one: `Closing balance <date>: <amount>`
+  - FinBalance's: `Closing Balance: $…` or `GBP …`, dated by a single `Date:` or `Document Date:` header in ISO or DD/MM/YYYY form, and checked against `Statement Currency:`
+
+  Anything else, or anything ambiguous, is `unverified`.
+- Input is plain text only; PDF and OCR are deferred. Number matching expects `1,200.00`-style formatting.
+- There is no per-counterparty detail in opening balances, so settling a prior-period invoice is flagged for review.
+- Retrieval: BM25 statistics are rebuilt from the scenario's indexed chunks on every query (fine for a few chunks,
+  not for large corpora); the tokenizer is English-only with no stemming beyond plurals; the reranker refuses
+  query + passage pairs above 512 tokens instead of truncating; evaluation is document-level on a small set.
+- RAG: one small live baseline (15 questions, one run each, mostly whole-scenario contexts); the token budget is a
+  rough character-based estimate; citation checks are structural, not semantic; partially overlapping chunks are
+  sent whole, so shared text is paid for twice; Standard RAG makes one retrieval pass per question; answer
+  correctness is graded by hand.
+- Agentic RAG: one live comparison only (15 questions, one run per configuration); the offline stand-in is scripted
+  and does not reason, so offline results show the mechanics, not answer quality. A strict schema still allows an
+  empty citation list (seen once live); the citation check catches it. The API token budget is soft (one call can cross it). Every call resends the
+  whole conversation, so tokens grow with each search (no prompt caching). Repeated-search detection is exact
+  after normalising case and whitespace, not semantic. The model sees only excerpts, so a fact spread over chunks
+  that were never retrieved stays unknown to it.
+- LangGraph pipeline:
+  - The adapter overrides the non-public `ChatAnthropic._create()`, so it is tied to the installed
+    langchain-anthropic version. The lock and the adapter tests catch a break but do not remove the dependency.
+  - Live mode in the app records nothing.
+  - One live run per question so far (Checkpoint 10.2).
+- **Prompt injection:** delimiting and "untrusted data" labels do not prevent it. The controls limit what injected
+  text can achieve; they do not make the system immune. See
+  [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do).
+- **Parity:** native/LangGraph parity cannot detect a defect in the code both pipelines share (`execute_search`,
+  `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
+- **Usage accounting:** if an API response succeeds but LangChain's conversion of it fails, the report's total cost
+  includes that response, but `grade()` takes per-question tokens and cost from the result, which lacks it.
+- **Deferred to later checkpoints:**
+  - Evals and Observability: comprehensive provenance verification of replays, usage-accounting reconciliation,
+    restructuring the evaluation module, final-result snapshot comparison in accounting replay.
+  - Memory and Human-in-the-loop: checkpoint-friendly graph state, persistence, interrupt/resume, per-run consent
+    for the accounting agent.
+  - MCP design: separating the retrieval tool from agent-owned state, with no generic search framework.
+- Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.

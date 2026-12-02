@@ -1,6 +1,6 @@
 """``ledger-wizard-rag-eval``: run, compare, replay or revalidate the RAG question-answering evaluation.
 
-    ledger-wizard-rag-eval run [--pipeline standard|agentic] [--top-k 5] [--candidates 20] [--mode hybrid]
+    ledger-wizard-rag-eval run [--pipeline standard|agentic|langgraph] [--top-k 5] [--candidates 20] [--mode hybrid]
                                [--no-rerank] [--budget 3000] [--ids ID,ID] [--max-calls 15] [--max-cost 0.10]
                                [--max-llm-calls 6] [--max-searches 5] [--token-budget 30000] [--out-dir DIR]
     ledger-wizard-rag-eval compare [same options, without --pipeline/--top-k] [--baseline REPORT.json]
@@ -9,10 +9,12 @@
     ledger-wizard-rag-eval run|compare --live --authorize-live-api-calls ...   (real Claude calls; costs apply)
     ledger-wizard-rag-eval replay REPORT.json [--save]                       (recorded responses, no API call)
     ledger-wizard-rag-eval revalidate REPORT.json                            (citations only, no models)
+    ledger-wizard-rag-eval parity AGENTIC_REPORT.json [--save]  (native recorded responses through LangGraph, no API)
 
 Mock generation is the default (Standard RAG: ``ExtractiveMockClient``; Agentic RAG: ``AgenticMockClient``).
 Retrieval uses the real embedding model and reranker over an in-memory Qdrant (never the server's
-collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``); the cost limit
+collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``) and are checked
+before each question, not before each API call; the cost limit
 is checked against an estimate from the configured prices, not a provider billing limit. Live calls are never
 retried automatically (SDK retries 0, RAG timeout). An API error stops the run (``compare``: all of it).
 Reports are written outside Git (default ~/.ledgerwizard/rag_eval).
@@ -21,6 +23,7 @@ Reports are written outside Git (default ~/.ledgerwizard/rag_eval).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -34,6 +37,7 @@ from ledger_wizard.rag.evaluation import (
     RunConfig,
     default_out_dir,
     load_questions,
+    parity_report,
     replay_report,
     revalidate_report,
     run_comparison,
@@ -85,15 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     shared.add_argument("--dataset", type=Path, default=DATASET)
     shared.add_argument("--out-dir", type=Path, default=None)
     run = sub.add_parser("run", parents=[shared], help="ask every dataset question once (mock by default)")
-    run.add_argument("--pipeline", choices=["standard", "agentic"], default="standard")
+    run.add_argument("--pipeline", choices=["standard", "agentic", "langgraph"], default="standard")
     run.add_argument("--top-k", type=int, default=5)
     compare = sub.add_parser("compare", parents=[shared], help="Standard vs Agentic RAG at top-k 5 and top-k 1")
     compare.add_argument("--baseline", type=Path, default=None,
                          help="recorded Standard RAG report (top-k 5) to reuse instead of running it again")
-    for name in ("replay", "revalidate"):
+    for name in ("replay", "revalidate", "parity"):
         p = sub.add_parser(name, help=f"{name} a saved report offline")
         p.add_argument("report", type=Path)
-        if name == "replay":
+        if name in ("replay", "parity"):
             p.add_argument("--save", action="store_true", help="write the replay result next to the report")
     args = parser.parse_args(argv)
     settings = Settings.from_env()
@@ -103,6 +107,30 @@ def main(argv: list[str] | None = None) -> int:
         out = revalidate_report(report, {n: load_scenario(n) for n in {e["scenario"] for e in report["questions"]}})
         print(f"revalidated {out['revalidated']} answer(s); verdicts changed: {', '.join(out['changed']) or 'none'}")
         return 1 if out["changed"] else 0
+
+    if args.command == "parity":
+        report = _load_report(args.report)
+        client, embedder, scenarios = _index({e["scenario"] for e in report["questions"]})
+        try:
+            out = parity_report(report, client, embedder,
+                                load_reranker() if report["config"].get("rerank") else None, scenarios, settings)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        for q in out["questions"]:
+            print(f"{q['id']}: behaviour {q['behaviour']}, requests {q['requests']}"
+                  + (f" ({', '.join(q['behaviour_differences'])})" if q["behaviour_differences"] else ""))
+        c = out["counts"]
+        print(f"behavioural parity {c['behavioural_parity']}/{out['compared']} | request payloads structurally "
+              f"identical {c['requests_structurally_identical']}, equal after documented normalization "
+              f"{c['requests_equal_after_documented_normalization']}, "
+              f"different {c['requests_different']}")
+        if args.save:
+            stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S")  # never overwrite an earlier result
+            target = args.report.with_name(f"{args.report.stem}.langgraph-parity-{stamp}.json")
+            target.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(f"saved {target}")
+        return 0 if c["behavioural_parity"] == out["compared"] else 1
 
     if args.command == "replay":
         report = _load_report(args.report)
@@ -137,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     def make_model_client(pipeline: str = config.pipeline):
         if config.generation == "live":
             return LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=config.sdk_max_retries)
-        return AgenticMockClient() if pipeline == "agentic" else ExtractiveMockClient()
+        return AgenticMockClient() if pipeline in ("agentic", "langgraph") else ExtractiveMockClient()
 
     reranker = load_reranker() if config.rerank else None
     out_dir = args.out_dir or default_out_dir()

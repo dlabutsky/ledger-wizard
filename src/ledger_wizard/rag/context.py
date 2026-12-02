@@ -99,7 +99,10 @@ def build_context(hits: list[RankedHit], scenario: Scenario, budget: int = DEFAU
 
 
 def render_sources(pack: ContextPack) -> str:
-    """The sources as a JSON array: unambiguous delimiting, so document text can never pose as instructions."""
+    """The sources as a JSON array labelled as untrusted data. The delimiting keeps document text structurally
+    apart from the instructions, but it does not prevent prompt injection: a model can still act on text it reads.
+    The actual boundaries are elsewhere: read-only tools, scenario isolation, deterministic validation, citation
+    checks against the supplied sources, and bounded execution. None of them guarantees immunity."""
     return json.dumps([
         {"chunk_id": s.chunk_id, "doc_id": s.doc_id, "doc_type": s.doc_type,
          "chars": [s.char_start, s.char_end], "text": s.text}

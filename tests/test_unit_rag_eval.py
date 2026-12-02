@@ -56,6 +56,7 @@ def stubbed(monkeypatch):
 
     monkeypatch.setattr(pipeline, "retrieve", fake_retrieve)
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     monkeypatch.setattr(evaluation, "git_commit", lambda: "abc1234")
     return env
 
@@ -492,7 +493,7 @@ def test_an_api_error_stops_the_whole_comparison(tmp_path, dataset, stubbed):
         lambda p: FakeLiveClient(error=PermissionError("billing disabled")), dataset, tmp_path / "out")
     first, *rest = summary["runs"]
     assert first["stopped"].startswith("API error on q-total: PermissionError") and first["questions"] == 1
-    assert summary["stopped"] == "comparison stopped after an API error in normal/standard"
+    assert summary["stopped"].startswith("comparison stopped after a failure in normal/standard: API error on q-total")
     assert [r["not_run"] for r in rest] == [summary["stopped"]] * 3 and len(list((tmp_path / "out").glob("*"))) == 2
 
 
@@ -576,3 +577,193 @@ def test_citation_state_is_derived_for_reports_saved_before_the_field_existed(de
     old = {"decided_by": decided_by, "citation_problems": problems, "citations": citations}
     assert evaluation.citation_state(old) == state
     assert evaluation.citation_state(old | {"citation_state": "verified"}) == "verified"
+
+
+# ------------------------------------------------------------------ LangGraph pipeline and parity
+
+
+LANGGRAPH = RunConfig(pipeline="langgraph")
+
+
+def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dataset, stubbed):
+    report, _ = run(tmp_path, dataset, LANGGRAPH, factory=agentic.AgenticMockClient)
+    assert report["config"]["pipeline"] == "langgraph" and report["prompt_sha256"] == evaluation.sha256(
+        agentic.AGENT_SYSTEM_PROMPT)
+    first = report["questions"][0]
+    assert first["result"]["pipeline"] == "langgraph" and first["result"]["events"][-1]["node"] == "finalize"
+    assert len(first["model_calls"]) == 3 and report["grading"]["per_question"]["q-total"]["retrieval_calls"] == 2
+    assert replay(report)["counts"]["exact"] == 2
+
+
+def test_normalize_request_removes_only_langchain_serialization_differences():
+    request = {"system": "s", "tools": [1], "messages": [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "plain text"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "caller": {"type": "direct"}}]}]}
+    assert evaluation.normalize_request(request) == {"system": "s", "tools": [1], "messages": [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": [{"type": "text", "text": "plain text"}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t"}]}]}
+
+
+@pytest.mark.parametrize("block", [
+    {"type": "tool_use", "id": "t", "caller": {"type": "code_execution_20250825"}},  # unexpected caller value
+    {"type": "tool_use", "id": "t", "caller": {"type": "direct", "tool_id": "x"}},  # extra field inside it
+    {"type": "text", "text": "x", "caller": {"type": "direct"}},  # caller on a block that is not tool use
+    {"type": "tool_use", "id": "t", "caller": {"type": "direct"}, "extra": 1},  # another unexpected field
+])
+def test_unexpected_caller_values_and_fields_stay_visible(block):
+    normalized = evaluation.normalize_request({"system": "s", "tools": [], "messages": [
+        {"role": "assistant", "content": [block]}]})["messages"][0]["content"][0]
+    assert normalized != {k: v for k, v in block.items() if k not in ("caller", "extra")}
+    assert ("caller" in normalized) == (block.get("caller") != {"type": "direct"} or block["type"] != "tool_use")
+
+
+def parity(report):
+    return evaluation.parity_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
+
+
+def test_parity_separates_behaviour_from_request_reproduction(tmp_path, dataset, stubbed):
+    native, _ = run(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
+    out = parity(json.loads(json.dumps(native)))
+    assert out["counts"] == {"behavioural_parity": 2, "requests_structurally_identical": 2,
+                             "requests_equal_after_documented_normalization": 0, "requests_different": 0}
+    q = out["questions"][0]
+    assert (q["tools_identical"], q["system_identical"], q["model_calls"]) == (True, True, [3, 3])
+    assert q["events"][:3] == ["check_limits", "call_model", "run_searches"]
+    echoed = json.loads(json.dumps(native))  # as if the native requests lacked LangChain's echoed `caller` field
+    for call in echoed["questions"][0]["model_calls"]:
+        for m in call["request"]["messages"]:
+            if m["role"] == "assistant":
+                m["content"][0]["caller"] = {"type": "direct"}
+    assert parity(echoed)["questions"][0]["requests"] == "equal_after_documented_normalization"
+    changed = json.loads(json.dumps(native))
+    changed["questions"][0]["model_calls"][0]["request"]["system"] = "another prompt"
+    changed["questions"][1]["result"]["answer"]["answer"] = "something else"
+    first, second = parity(changed)["questions"]
+    assert (first["requests"], first["system_identical"]) == ("different", False)
+    assert (second["behaviour"], second["behaviour_differences"]) == ("different", ["answer"])
+
+
+def test_parity_needs_a_native_agentic_report(tmp_path, dataset, stubbed):
+    standard, _ = run(tmp_path, dataset)
+    with pytest.raises(ValueError, match="native Agentic RAG report"):
+        parity(standard)
+    none, _ = run(tmp_path, dataset, RunConfig(pipeline="agentic", max_llm_calls=0), factory=agentic.AgenticMockClient)
+    q = parity(none)["questions"][0]  # no model call on either side
+    assert (q["model_calls"], q["tools_identical"], q["behaviour"]) == ([0, 0], True, "parity")
+
+
+def test_cli_parity(cli_env, capsys, monkeypatch):
+    out = {"compared": 2, "counts": {"behavioural_parity": 2, "requests_structurally_identical": 0,
+                                     "requests_equal_after_documented_normalization": 2, "requests_different": 0},
+           "questions": [{"id": "a", "behaviour": "parity", "behaviour_differences": [],
+                          "requests": "equal_after_documented_normalization"},
+                         {"id": "b", "behaviour": "different", "behaviour_differences": ["answer"],
+                          "requests": "different"}]}
+    seen = []
+    monkeypatch.setattr(cli, "parity_report", lambda report, client, emb, reranker, scenarios, settings:
+                        seen.append(reranker) or out)
+    assert cli.main(["parity", str(cli_env.report), "--save"]) == 0
+    text = capsys.readouterr().out
+    assert "a: behaviour parity, requests equal_after_documented_normalization" in text
+    assert "behavioural parity 2/2 | request payloads structurally identical 0, equal after documented " \
+           "normalization 2" in text and "b: behaviour different" in text
+    assert seen == [RERANKER] and len(list(cli_env.report.parent.glob("saved.langgraph-parity-*.json"))) == 1
+    out["counts"]["behavioural_parity"] = 1
+    assert cli.main(["parity", str(cli_env.report)]) == 1
+
+    def refuse(*a):
+        raise ValueError("parity needs a native Agentic RAG report")
+
+    monkeypatch.setattr(cli, "parity_report", refuse)
+    assert cli.main(["parity", str(cli_env.report)]) == 2
+    assert "native Agentic RAG report" in capsys.readouterr().err
+
+
+def test_cli_langgraph_runs_use_the_offline_stand_in(cli_env):
+    cli.main(["run", "--pipeline", "langgraph"])
+    assert cli_env.runs[0][3].pipeline == "langgraph" and isinstance(cli_env.runs[0][4], agentic.AgenticMockClient)
+
+
+# --------------------------------------------- model-integration failures stop the run (review F3)
+
+
+def test_a_request_construction_failure_stops_a_langgraph_run(tmp_path, dataset, stubbed, monkeypatch):
+    from ledger_wizard.rag import langchain_model
+    monkeypatch.setattr(langchain_model, "inference_options", lambda settings: {"max_tokens": -1})  # never matches
+    report, path = run(tmp_path, dataset, RunConfig(pipeline="langgraph", generation="live", max_cost_usd=1.0),
+                       factory=FakeLiveClient)
+    assert len(report["questions"]) == 1 and report["questions"][0]["model_calls"] == []  # failed before the recorder
+    assert report["stopped"].startswith("model integration error on q-total: generation failed: ValueError: "
+                                        "request options changed") and path.exists()
+
+
+def test_a_response_conversion_failure_keeps_the_recorded_response_and_its_cost(tmp_path, dataset, stubbed,
+                                                                                monkeypatch):
+    from ledger_wizard.rag.langchain_model import ProjectChatAnthropic
+
+    def broken(self, data, **kwargs):
+        raise TypeError("unexpected response shape")
+
+    monkeypatch.setattr(ProjectChatAnthropic, "_format_output", broken)
+    report, _ = run(tmp_path, dataset, RunConfig(pipeline="langgraph", generation="live", max_cost_usd=1.0),
+                    factory=FakeLiveClient)
+    (q,) = report["questions"]
+    assert "response" in q["model_calls"][0] and "error" not in q["model_calls"][0]  # the API call itself succeeded
+    assert report["stopped"] == ("model integration error on q-total: generation failed: TypeError: unexpected "
+                                 "response shape")
+    assert report["api_calls"] == 1 and report["total_estimated_cost_usd"] == pytest.approx(
+        Settings().estimate_cost(1200, 80))  # usage of the recorded response, not lost with the conversion
+
+
+# ------------------------------------------ infrastructure failures stop everything (review 10.3 F5)
+
+
+def test_retrieval_infrastructure_failures_are_told_apart_from_normal_outcomes():
+    def res(outcome, error=""):
+        return SimpleNamespace(outcome=outcome, error=error)
+
+    assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval failed: StaleIndexError: reindex"))
+    assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval preflight failed: LookupError: x"))
+    assert not evaluation.infrastructure_failure(  # a BM25-only question without searchable terms
+        res("retrieval_failed", "retrieval failed: NoSearchableTermsError: query has no searchable terms"))
+    assert not evaluation.infrastructure_failure(res("insufficient_evidence"))  # empty results / abstention
+
+
+@pytest.mark.parametrize("config", [RunConfig(), AGENTIC, LANGGRAPH])
+def test_a_retrieval_failure_stops_the_run_and_the_whole_comparison(tmp_path, dataset, stubbed, monkeypatch, config):
+    def down(*a, **k):
+        raise ConnectionError("qdrant unreachable")
+
+    monkeypatch.setattr(pipeline, "retrieve", down)
+    monkeypatch.setattr(agentic, "preflight", down)
+    report, path = run(tmp_path, dataset, config, factory=agentic.AgenticMockClient)
+    assert len(report["questions"]) == 1 and report["fatal"] is True and path.exists()  # partial report kept
+    assert report["stopped"].startswith("retrieval failure on q-total: retrieval") and "ConnectionError" in report[
+        "stopped"]
+    assert report["questions"][0]["model_calls"] == []  # no model call after a failed retrieval
+    summary, _ = evaluation.run_comparison(
+        "qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
+        lambda p: agentic.AgenticMockClient() if p == "agentic" else ExtractiveMockClient(), dataset, tmp_path / "c")
+    assert [r.get("not_run", "") != "" for r in summary["runs"]] == [False, True, True, True]
+    assert "retrieval failure on q-total" in summary["stopped"]
+
+
+def test_empty_results_do_not_stop_a_run(tmp_path, dataset, stubbed):
+    stubbed.hits = []
+    report, _ = run(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
+    assert report["stopped"] == "" and "fatal" not in report and len(report["questions"]) == 2
+
+
+def test_a_model_integration_failure_stops_the_whole_comparison(tmp_path, dataset, stubbed, monkeypatch):
+    from ledger_wizard.rag import langchain_model
+    monkeypatch.setattr(langchain_model, "inference_options", lambda settings: {"max_tokens": -1})
+    report, _ = run(tmp_path, dataset, LANGGRAPH, factory=agentic.AgenticMockClient)
+    assert report["fatal"] and report["stopped"].startswith("model integration error on q-total")
+    monkeypatch.setattr(evaluation, "COMPARISON", {"normal": 5})  # one setting: standard, then agentic
+    monkeypatch.setattr(evaluation, "run_evaluation", lambda *a, **k: (dict(
+        report, questions=[]), tmp_path / "r.json") if k["label"].endswith("standard") else pytest.fail("ran on"))
+    summary, _ = evaluation.run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset),
+                                           RunConfig(), Settings(), lambda p: None, dataset, tmp_path / "c")
+    assert summary["runs"][1]["not_run"].startswith("comparison stopped after a failure in normal/standard: model "
+                                                    "integration error")

@@ -39,6 +39,11 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   the accounting agent only. RAG live calls use `RAG_TIMEOUT_S` (60) / `RAG_MAX_RETRIES` (0); the agent keeps the
   SDK defaults. Keep the RAG system prompt unchanged unless asked: the live baseline replays byte for byte (a test
   pins its hash).
+- LangChain/LangGraph live only in `rag/langchain_model.py` and `rag/langgraph_agentic.py` (beside `agentic.py`, which
+  stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
+  `finalize`; do not duplicate their rules. Application limits are checked in `check_limits`; the recursion limit is
+  only a backstop. LangSmith tracing stays off (`tracing_context(enabled=False)`, pytest `-p no:langsmith_plugin`).
+  No checkpointers, memory, human-in-the-loop, LangSmith cloud or MCP yet.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -154,6 +159,36 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   Evaluation runner shared: `RunConfig.pipeline`, multi-call `ReplayClient`, extra grading metrics,
   `run_comparison` / `ledger-wizard-rag-eval compare` (standard vs agentic, top-k 5 and 1). Standard RAG unchanged
   (8.1 live report still replays 15/15 exact). Streamlit: pipeline selector + search timeline in the 💬 tab.
-- The accounting scope is frozen.
+- Checkpoint 10 incl. 10.1, 10.2 and 10.3 (LangChain and LangGraph; branch feature/langchain-langgraph): approved,
+  merged into main, tagged v0.8.0. Complete. Third RAG pipeline `langgraph` (`ask_langgraph`): `ChatAnthropic` (settings checked
+  on every request; transport = project `ModelClient` for mock/replay/eval, ChatAnthropic's own client for UI live),
+  LCEL chain, explicit `StateGraph` (check_limits, call_model, route_tool_calls, nudge, reject_mixed_turn,
+  accept_answer, run_searches, finalize), runtime context `GraphDeps`, node events, local Mermaid/DOT views.
+  `ledger-wizard-rag-eval run --pipeline langgraph`, `parity <native agentic report>` (behaviour vs request
+  reproduction; 30/30 parity, requests equal after removing the `caller` echo). Deps: langchain-core 1.8.5,
+  langchain-anthropic 1.7.13, langgraph 1.2.25.
+  10.1 review fixes: offline SDK-transport test (`tests/test_langgraph_transport.py`, httpx2 MockTransport inside the
+  SDK's DefaultHttpxClient); `invalid_tool_calls` end the run (`invalid_tool_call`, no call of that turn runs); the
+  eval runner also stops on model-integration failures the recorder does not see (and counts recorded usage);
+  `normalize_request` removes only `caller == {"type": "direct"}` on tool_use blocks; terms: structurally identical
+  JSON payloads / equal after documented normalization / behavioural parity. `ProjectChatAnthropic` overrides the
+  non-public `ChatAnthropic._create()` (version-coupled adapter).
+  10.2 authorized live verification (once each; reports in `~/.ledgerwizard/rag_eval`, keep them): NW-118 (top-k 5)
+  and Cedar Plaza (top-k 1) via ChatAnthropic's own SDK transport, SI-0042 (top-k 5) via the recorded eval path;
+  7 attempts, 7 responses, ~$0.0024; all answers correct, all citations verified, resent `caller` accepted by the
+  API; the SI-0042 report replays exact. Known gap: a conversion failure after a successful response is in the
+  report total cost but not in `grade()` per-question usage (deferred to Evals and Observability).
+  No further live calls without approval.
+  10.3 review fixes: accounting replay exempts only the RAG-only settings (`traces.RAG_ONLY_SETTINGS`; all 7 traces
+  replay exact; the 2026-11-30 healthcare rerun is documented apart from the six-run baseline); `ProjectChatAnthropic`
+  refuses payload fields beyond system/messages/tools + expected options; retrieval preflight
+  (`search.preflight` via `agentic.preflight_error`) before the first model call in both agentic pipelines;
+  evaluation marks API, model-integration and retrieval-infrastructure stops `fatal` and `run_comparison` stops on
+  them; prompt-injection wording corrected (labels do not prevent injection); `.env` mode back to mock. README is a
+  concise landing page; details live in docs/ (ACCOUNTING_AGENT, RETRIEVAL, RAG, AGENTIC_RAG, LANGCHAIN_LANGGRAPH,
+  EVALUATION_METHODOLOGY, LIMITATIONS). Deferred: F3 (checkpointable state; Memory/HITL), F4 (search executor split;
+  MCP design), provenance, usage reconciliation, evaluation-module restructuring.
+- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
+  Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

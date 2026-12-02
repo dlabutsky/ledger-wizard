@@ -167,6 +167,12 @@ def _context_problem(trace: dict[str, Any], scenario: Scenario) -> str | None:
     return None
 
 
+# Settings added in Checkpoint 8.2 for the RAG pipelines only. The accounting agent never reads them (its
+# ``LiveClient`` keeps the SDK's timeout and retries), so traces recorded before they existed, or with other values,
+# replay the accounting run identically. Only these two are exempt; any other missing or unknown field still counts.
+RAG_ONLY_SETTINGS = frozenset({"rag_timeout_s", "rag_max_retries"})
+
+
 def compatibility_issues(trace: dict[str, Any], scenario: Scenario) -> list[str]:
     """Differences between the recorded inputs/configuration and the current ones (empty = compatible).
 
@@ -187,7 +193,8 @@ def compatibility_issues(trace: dict[str, Any], scenario: Scenario) -> list[str]
     if problem:
         issues.append(problem)
     known = {f.name for f in fields(Settings)}
-    unknown, missing = sorted(trace["settings"].keys() - known), sorted(known - trace["settings"].keys())
+    unknown = sorted(trace["settings"].keys() - known)
+    missing = sorted(known - trace["settings"].keys() - RAG_ONLY_SETTINGS)
     if unknown or missing:
         issues.append(f"configuration fields differ (not supported now: {', '.join(unknown) or '-'}; "
                       f"not recorded: {', '.join(missing) or '-'})")

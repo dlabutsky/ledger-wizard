@@ -35,6 +35,7 @@ from ledger_wizard.retrieval.search import (
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
 from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
+from ledger_wizard.mcp_retrieval.client import McpRetrieval, server_parameters
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.traces import default_trace_dir, list_traces
@@ -631,6 +632,10 @@ PIPELINE_LABELS = {
     "Agentic RAG (the model writes its own searches, then answers)": "agentic",
     "LangGraph Agentic RAG (the same agent as an explicit LangGraph graph with ChatAnthropic)": "langgraph",
 }
+BACKEND_LABELS = {
+    "Local (in-process retrieval)": "local",
+    "MCP server (stdio subprocess, same retrieval behind the Model Context Protocol)": "mcp",
+}
 AGENT = AgentConfig()  # app-side limits for Agentic RAG (the context budget comes from the input below)
 AGENTIC_GENERATION_LABELS: dict[str, Generation] = {
     "Mock (offline, scripted stand-in: two searches, then an extractive answer; no API call)": "mock",
@@ -766,8 +771,18 @@ def graph_event_rows(result: LangGraphResult) -> list[dict]:
     return [{"Step": e["step"], "Graph node": e["node"], "What the node did": e["detail"]} for e in result.events]
 
 
+def backend_call_rows(result: LangGraphResult) -> list[dict]:
+    return [{"Call": i, "MCP tool": c["tool"], "Query": c["query"], "Filter": c["doc_type"] or "",
+             "Status": c.get("status", ""), "Chunks returned": len(c.get("hits", [])), "ms": c.get("ms")}
+            for i, c in enumerate(result.backend_calls, 1)]
+
+
 def _render_graph(result: LangGraphResult) -> None:
     st.markdown("**LangGraph execution**")
+    st.caption(f"Retrieval backend: {result.retrieval_backend}. With MCP, every search below went to the stdio server "
+               "as a search_documents tool call; evidence, budgets and citation checks stayed in this app.")
+    if result.backend_calls:
+        st.dataframe(backend_call_rows(result), hide_index=True)
     st.caption("Graph-node execution events streamed by LangGraph: which node ran, in order, and what it did. They "
                "are not the model's reasoning, which is not available and not shown. Nodes that ran are shaded; "
                "dashed edges are conditional.")
@@ -849,9 +864,12 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
 
     pipeline = PIPELINE_LABELS[st.radio("Pipeline", list(PIPELINE_LABELS), key=f"rag_pipeline_{scenario.name}")]
     agentic = pipeline in ("agentic", "langgraph")
+    backend = "local"
     if pipeline == "langgraph":
         st.caption("Same tools, prompt, limits and evidence rules as native Agentic RAG, orchestrated by a LangGraph "
                    "StateGraph; ChatAnthropic builds the requests. Mock mode sends nothing.")
+        backend = BACKEND_LABELS[st.radio("Retrieval backend", list(BACKEND_LABELS), horizontal=True,
+                                          key=f"rag_backend_{scenario.name}")]
     if agentic:
         st.caption(f"The model may search up to {AGENT.max_searches} times (query and document-type filter of its "
                    f"choice) within {AGENT.max_llm_calls} model calls and an API token budget of "
@@ -879,7 +897,8 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
     if not models_ready:
         st.info("A required model is not in the local cache. Allow its one-time download in the 🔎 Semantic search tab.")
     params = {"scenario": scenario.name, "question": question.strip(), "mode": mode, "rerank": rerank, "top_k": top_k,
-              "candidates": candidates, "budget": budget, "generation": generation, "pipeline": pipeline}
+              "candidates": candidates, "budget": budget, "generation": generation, "pipeline": pipeline,
+              "backend": backend}
 
     if st.button("Ask", type="primary", disabled=not (live_allowed and models_ready)):
         if not params["question"]:
@@ -894,10 +913,18 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
                 if agentic:
-                    run = ask_langgraph if pipeline == "langgraph" else ask_agentic
-                    result = run(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
-                                 top_k=top_k, candidates=candidates, agent=dataclasses.replace(AGENT, context_budget=budget),
-                                 generation=generation, settings=settings, chunking=chunking)
+                    kw = dict(mode=mode, reranker=reranker, top_k=top_k, candidates=candidates,
+                              agent=dataclasses.replace(AGENT, context_budget=budget), generation=generation,
+                              settings=settings, chunking=chunking)
+                    if backend == "mcp":  # the server uses the same Qdrant collection; launched for this run only
+                        target = server_parameters(scenario.name, mode=mode, top_k=top_k, candidates=candidates,
+                                                   rerank=rerank, index="qdrant", qdrant_url=qdrant_url())
+                        with McpRetrieval(target, scenario) as mcp_backend:
+                            result = ask_langgraph(client, embedder, scenario, params["question"],
+                                                   retrieval_backend=mcp_backend, **kw)
+                    else:
+                        run = ask_langgraph if pipeline == "langgraph" else ask_agentic
+                        result = run(client, embedder, scenario, params["question"], **kw)
                 else:
                     result = ask(client, embedder, scenario, params["question"], mode=mode, reranker=reranker,
                                  top_k=top_k, candidates=candidates, context_budget=budget, generation=generation,

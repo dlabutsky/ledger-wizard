@@ -26,6 +26,7 @@ pytestmark = pytest.mark.unit
 MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
 STANDARD, AGENTIC, LANGGRAPH = list(app.PIPELINE_LABELS)
 AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
+LOCAL_BACKEND, MCP_BACKEND = list(app.BACKEND_LABELS)
 SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
 
 
@@ -67,13 +68,13 @@ def ui(monkeypatch):
     st.columns.side_effect = lambda spec: [col] * spec
     env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
                           result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
-                          pipeline=STANDARD, asked_agentic=[],
+                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND,
                           boxes={"Rerank": True, "I": False}, question="What is due?",
                           numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
                           model_cached=True, reranker_cached=True, load_error=None)
     st.text_input.side_effect = lambda label, **kw: env.question
-    st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline}.get(
-        label, env.generation)
+    st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline,
+                                                         "Retrieval backend": env.backend}.get(label, env.generation)
     st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
     st.button.side_effect = lambda label, **kw: env.clicks
     col.number_input.side_effect = lambda label, **kw: env.numbers[label]
@@ -467,3 +468,38 @@ def test_langgraph_live_consent_is_separate_and_reruns_never_ask(ui):
     assert consent.args[0].startswith("I allow up to 6 live API calls") and consent.kwargs["key"] == (
         "rag_live_langgraph_unit")
     assert ask_disabled(ui) and ui.asked_agentic == [] and ui.asked == []
+
+
+def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
+    """The MCP choice launches the server for this run with the tab's retrieval settings and the app's Qdrant."""
+    agentic_result(monkeypatch, Model(), {})
+    result = langgraph_agentic.ask_langgraph(
+        "qdrant", "embedder", RAG_SCENARIO, "What is due?", generation="mock", settings=Settings(),
+        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))))
+    result.retrieval_backend = "mcp (stdio)"
+    result.backend_calls = [{"tool": "search_documents", "query": "rows", "doc_type": None, "status": "ok",
+                             "hits": ["c1"], "ms": 12.5}]
+    launched, asked = [], []
+
+    class FakeMcp:
+        def __init__(self, target, scenario):
+            launched.append((target, scenario.name))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            launched.append("closed")
+
+    monkeypatch.setattr(app, "McpRetrieval", FakeMcp)
+    monkeypatch.setattr(app, "server_parameters", lambda name, **kw: ("params", name, kw))
+    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
+    render(ui, click=True)
+    (target, scenario), closed = launched
+    assert target == ("params", "unit", {"mode": "hybrid", "top_k": 5, "candidates": 20, "rerank": True,
+                                         "index": "qdrant", "qdrant_url": app.qdrant_url()})
+    assert closed == "closed" and isinstance(asked[0]["retrieval_backend"], FakeMcp)
+    assert "Retrieval backend: mcp (stdio)" in texts(ui.st.caption)
+    assert app.backend_call_rows(result) == [{"Call": 1, "MCP tool": "search_documents", "Query": "rows", "Filter": "",
+                                              "Status": "ok", "Chunks returned": 1, "ms": 12.5}]

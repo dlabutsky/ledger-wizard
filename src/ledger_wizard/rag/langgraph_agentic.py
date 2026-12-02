@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Protocol, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langchain_core.runnables import Runnable
@@ -64,8 +64,10 @@ from ledger_wizard.rag.agentic import (
     AgenticMockClient,
     AgenticResult,
     SearchRecord,
+    Search,
     execute_search,
     finalize,
+    local_search,
     preflight_error,
     record_search,
     task_message,
@@ -105,6 +107,16 @@ class AgentState(TypedDict):
     result: AgenticResult | None
 
 
+class RetrievalBackend(Protocol):
+    """A non-default implementation of the retrieval boundary (e.g. MCP): search, preflight and a call log."""
+
+    name: str
+    calls: list[dict[str, Any]]
+
+    def search(self, query: str, doc_type: str | None) -> Any: ...
+    def preflight(self) -> str: ...
+
+
 @dataclass(frozen=True)
 class GraphDeps:
     """Runtime context: configuration and services, read by nodes, never part of the mutable state."""
@@ -113,7 +125,8 @@ class GraphDeps:
     scenario: Scenario
     doc_types: list[str]
     agent: AgentConfig
-    retrieval: dict[str, Any]
+    retrieval: dict[str, Any]  # the configuration (mode, top_k, candidates, rrf_k, reranker), for the result
+    search: Search  # the retrieval boundary: local retrieval or an MCP client
     chain: Runnable
     settings: Settings
     generation: Generation
@@ -127,6 +140,8 @@ class LangGraphResult(AgenticResult):
 
     pipeline: str = "langgraph"
     events: list[dict[str, Any]] = field(default_factory=list)
+    retrieval_backend: str = "local"  # "local" (in-process) or "mcp (stdio)"
+    backend_calls: list[dict[str, Any]] = field(default_factory=list)  # MCP tool invocations, when MCP is used
 
 
 def _scratch(state: AgentState, deps: GraphDeps) -> AgenticResult:
@@ -244,7 +259,7 @@ def run_searches(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, An
             results.append(tool_message(c["id"], unknown_tool(c["name"]), True))
             continue
         content, is_error = execute_search(c["args"], run, seen, deps.scenario, deps.doc_types, pack, hits,
-                                           deps.agent, deps.retrieval)
+                                           deps.agent, deps.search)
         if content is None:  # retrieval failed: stop without sending the results
             break
         results.append(tool_message(c["id"], content, is_error))
@@ -335,20 +350,27 @@ def ask_langgraph(
     mode: str = "hybrid", reranker: Reranker | None = None, top_k: int = 5, candidates: int = 20, rrf_k: int = 60,
     agent: AgentConfig = AgentConfig(), generation: Generation = "mock", settings: Settings | None = None,
     model_client: ModelClient | None = None, chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
-    recursion_limit: int | None = None,
+    recursion_limit: int | None = None, retrieval_backend: RetrievalBackend | None = None,
 ) -> LangGraphResult:
     """Answer one question with the LangGraph pipeline. ``generation="mock"`` routes ChatAnthropic's transport to
     ``AgenticMockClient`` (offline); ``model_client`` replaces the transport (replay, recording); ``"live"``
-    without one uses ChatAnthropic's own Anthropic client (RAG timeout, ``RAG_MAX_RETRIES``)."""
+    without one uses ChatAnthropic's own Anthropic client (RAG timeout, ``RAG_MAX_RETRIES``).
+
+    ``retrieval_backend`` replaces in-process retrieval (the default) with another implementation of the retrieval
+    boundary, such as ``mcp_retrieval.client.McpRetrieval``. Its preflight runs before the first model call; a
+    failure is never silently replaced by local retrieval."""
     started = time.perf_counter()
     settings = settings or Settings.from_env()
     if model_client is None and generation == "mock":
         model_client = AgenticMockClient()
     model = chat_model(settings, transport=model_client)
     doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
+    if retrieval_backend is None:
+        search = local_search(client, embedder, scenario, mode, top_k, candidates, reranker, rrf_k, chunking, collection)
+    else:
+        search = retrieval_backend.search
     deps = GraphDeps(question, scenario, doc_types, agent, dict(
-        client=client, embedder=embedder, mode=mode, top_k=top_k, candidates=candidates, reranker=reranker,
-        rrf_k=rrf_k, chunking=chunking, collection=collection),
+        mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k, reranker=reranker), search,
         agent_chain(model), settings, generation, model_client.model if model_client else settings.model, started)
     state: AgentState = {
         "messages": [HumanMessage(task_message(question, doc_types))], "searches": [], "delivered": [],
@@ -356,8 +378,10 @@ def ask_langgraph(
         "output_tokens": 0, "latency_ms": 0.0, "retrieval_ms": 0.0, "stop_reason": None, "nudged": False,
         "termination": "", "error": "", "note": "", "result": None}
     events: list[dict[str, Any]] = []
-    if error := preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection):
-        return _result(state, deps, "retrieval_failed", error)  # before the graph: no node ran, no model call
+    error = (retrieval_backend.preflight() if retrieval_backend else
+             preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection))
+    if error:
+        return _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)  # no model call
     limit = recursion_limit or 4 * agent.max_llm_calls + 10  # backstop only; AgentConfig limits decide
     with tracing_context(enabled=False):
         try:
@@ -374,4 +398,10 @@ def ask_langgraph(
             state = state | {"result": _result(state, deps, "recursion_limit", error)}
     result = state["result"]
     result.events = events
+    return _with_backend(result, retrieval_backend)
+
+
+def _with_backend(result: LangGraphResult, backend: RetrievalBackend | None) -> LangGraphResult:
+    if backend is not None:
+        result.retrieval_backend, result.backend_calls = backend.name, list(backend.calls)
     return result

@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -275,8 +276,8 @@ def ask_agentic(
                 t = time.perf_counter()
                 content, is_error = execute_search(
                     b.input, result, seen, scenario, doc_types, pack, all_hits, agent,
-                    dict(client=client, embedder=embedder, mode=mode, top_k=top_k, candidates=candidates,
-                         reranker=reranker, rrf_k=rrf_k, chunking=chunking, collection=collection))
+                    local_search(client, embedder, scenario, mode, top_k, candidates, reranker, rrf_k, chunking,
+                                 collection))
                 retrieval_ms += _ms(t)
                 if content is None:  # retrieval itself failed: stop, do not loop on a broken index
                     break
@@ -357,9 +358,23 @@ def record_search(args: Any, result: AgenticResult, status: str, note: str = "")
     return record
 
 
+# The retrieval boundary: (query, doc_type) -> ranked chunks of the one configured scenario. Everything agent-owned
+# (history, limits, pending/delivered evidence, budgets, citations) stays with the caller of ``execute_search``.
+Search = Callable[[str, str | None], RetrievalResult]
+
+
+def local_search(client: QdrantClient, embedder: Embedder, scenario: Scenario, mode: str, top_k: int, candidates: int,
+                 reranker: Reranker | None, rrf_k: int, chunking: ChunkingConfig, collection: str) -> Search:
+    """In-process retrieval (``search.retrieve``) behind the boundary; an MCP client can stand in for it."""
+    def search(query: str, doc_type: str | None) -> RetrievalResult:
+        return retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k,  # type: ignore[arg-type]
+                        chunking, collection)
+    return search
+
+
 def execute_search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, doc_types: list[str],
                    pack: ContextPack, all_hits: list[RankedHit], agent: AgentConfig,
-                   retrieval: dict[str, Any]) -> tuple[str | None, bool]:
+                   search: Search) -> tuple[str | None, bool]:
     """Run (or refuse) one search_documents call; returns (tool result text, is_error), or (None, True) if
     retrieval failed and the run must stop. Shared by the native loop and the LangGraph tools node.
 
@@ -394,9 +409,7 @@ def execute_search(args: Any, result: AgenticResult, seen: dict, scenario: Scena
         return record.note, True
     seen[key] = number
     try:
-        r = retrieve(retrieval["client"], retrieval["embedder"], scenario, parsed.query, retrieval["mode"],
-                     retrieval["top_k"], retrieval["candidates"], parsed.doc_type, retrieval["reranker"],
-                     retrieval["rrf_k"], retrieval["chunking"], retrieval["collection"])
+        r = search(parsed.query, parsed.doc_type)
     except NoSearchableTermsError:
         record.status, record.note = "no_terms", "the query has no searchable terms; use specific words"
         return record.note, True

@@ -36,6 +36,13 @@ The full list; the README shows a summary.
     langchain-anthropic version. The lock and the adapter tests catch a break but do not remove the dependency.
   - Live mode in the app records nothing.
   - One live run per question so far (Checkpoint 10.2).
+- MCP (see [MCP.md](MCP.md#limitations)):
+  - stdio only;
+  - only LangGraph uses it, with one server process per question run;
+  - unknown tool arguments are ignored rather than rejected;
+  - the client verifies excerpt text against the documents but cannot detect a server returning other genuine
+    chunks;
+  - external hosts get raw search without LedgerWizard's evidence checks.
 - **Prompt injection:** delimiting and "untrusted data" labels do not prevent it. The controls limit what injected
   text can achieve; they do not make the system immune. See
   [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do).
@@ -48,5 +55,6 @@ The full list; the README shows a summary.
     restructuring the evaluation module, final-result snapshot comparison in accounting replay.
   - Memory and Human-in-the-loop: checkpoint-friendly graph state, persistence, interrupt/resume, per-run consent
     for the accounting agent.
-  - MCP design: separating the retrieval tool from agent-owned state, with no generic search framework.
+  - (Done in Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state;
+    see MCP.md.)
 - Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.

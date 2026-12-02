@@ -353,6 +353,7 @@ def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(co
         return RetrievalResult(mode, True, r, len(r), {"retrieval": 1.0, "total": 1.0})
 
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     return agentic.ask_agentic("qdrant", "embedder", RAG_SCENARIO, "What is due?", agent=agent, generation=gen,
                                settings=Settings(), model_client=model, reranker="R")
 

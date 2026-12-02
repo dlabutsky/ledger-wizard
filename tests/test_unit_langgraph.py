@@ -260,3 +260,57 @@ def test_the_valid_part_of_a_malformed_turn_is_not_executed(index, monkeypatch):
     assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == []  # call 2 carried S1: delivered
     assert (r.termination, r.llm_calls, r.generation.input_tokens) == ("invalid_tool_call", 2, 20)
     assert r.error.endswith("None: unparsable arguments")
+
+
+# ------------------------------------------------------- request payload contract (review 10.3 F2)
+
+
+@pytest.mark.parametrize("extra", [{"temperature": 0.0}, {"metadata": {"user_id": "u"}},
+                                   {"tool_choice": {"type": "any"}}, {"stop": ["END"]}])
+def test_unexpected_request_options_are_refused_on_both_transports(monkeypatch, extra):
+    sent = []
+    monkeypatch.setattr(ChatAnthropic, "_create", lambda self, payload: sent.append(payload))  # SDK path
+    transport = Model(message(answer()))  # project ModelClient path
+    for model in (chat_model(Settings()), chat_model(Settings(), transport=transport)):
+        payload = model._get_request_payload([HumanMessage("q")], tools=TOOLS, **extra)  # what ChatAnthropic builds
+        assert set(payload) - set(inference_options(Settings())) - {"system", "messages", "tools"}  # an extra field
+        with pytest.raises(ValueError, match="unexpected request option"):
+            model._create(payload)
+    assert sent == [] and transport.requests == []  # refused before either transport sent anything
+    with pytest.raises(ValueError, match="unexpected request option"):  # also through the public API
+        chat_model(Settings(), transport=transport).bind_tools(TOOLS, strict=True, temperature=0.0).invoke("q")
+
+
+def test_the_supported_payload_still_passes(monkeypatch):
+    sent = []
+    monkeypatch.setattr(ChatAnthropic, "_create",
+                        lambda self, payload: sent.append(sorted(payload)) or _Parsed(message(answer())))
+    agent_chain(chat_model(Settings())).invoke({"messages": [HumanMessage("q")]})
+    assert sent == [["max_tokens", "messages", "model", "output_config", "system", "thinking", "tools"]]
+
+
+# -------------------------------------------------------------- retrieval preflight (review 10.3 F5)
+
+
+@pytest.mark.parametrize("error", [LookupError("scenario 's1' is not indexed"), RuntimeError("connection refused"),
+                                   ValueError("require 1 <= top_k <= candidates <= 100")])
+def test_a_failed_preflight_makes_no_model_call_on_either_pipeline(index, monkeypatch, error):
+    from ledger_wizard.rag import agentic
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(agentic, "preflight", fail)
+    for pipeline in (native_run, graph):
+        model = Model(message(answer()))
+        r = pipeline(model, AgentConfig())
+        assert (r.outcome, r.termination, r.llm_calls, model.requests, r.searches) == (
+            "retrieval_failed", "retrieval_failed", 0, [], [])
+        assert r.error == f"retrieval preflight failed: {type(error).__name__}: {error}" and r.retrieval is None
+    assert graph(Model()).events == []  # the graph was not started
+
+
+def test_the_preflight_checks_the_configured_retrieval(index):
+    graph(Model(message(answer("insufficient_evidence", "Not stated."))), top_k=3, candidates=7)
+    ((client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection),) = index.preflight
+    assert (client, scenario.name, mode, top_k, candidates, rrf_k) == ("qdrant", "s1", "hybrid", 3, 7, 60)

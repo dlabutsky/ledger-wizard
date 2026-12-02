@@ -121,7 +121,7 @@ This is standalone retrieval, not RAG: nothing generates an answer from the retr
 - `store.load_chunks` returns every indexed chunk of one scenario. It runs the same scope, compatibility and
   freshness checks as `search_documents` (both call `require_current_index`) and re-checks each chunk's hash.
 - `lexical.bm25_search` ranks those chunks with `rank-bm25` (Okapi scoring, Lucene IDF, k1 = 1.2, b = 0.75)
-  and the accounting tokenizer described in the README. The document-type filter is applied after scoring, so it
+  and the accounting tokenizer described in [RETRIEVAL.md](RETRIEVAL.md). The document-type filter is applied after scoring, so it
   never changes a score. Chunks sharing no term with the query are not returned.
 - `search.retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k)` is the
   single entry point for `dense`, `bm25` and `hybrid`. Hybrid fuses the two rankings with Reciprocal Rank Fusion
@@ -154,7 +154,7 @@ uv run ledger-wizard-retrieval eval
 
 `eval` indexes the scenarios into an in-memory Qdrant by default, so it is reproducible and never touches the
 server's collections; `--server` uses the running server and `--json PATH` saves the raw results. The results
-are in the README.
+are in [RETRIEVAL.md](RETRIEVAL.md).
 
 ## Verification results (5.2, real model and real server)
 

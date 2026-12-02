@@ -298,3 +298,28 @@ def test_is_reranker_cached(tmp_path):
 def test_is_reranker_cached_uses_default_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_MODEL_CACHE", str(tmp_path))
     assert rerank.is_reranker_cached() is False
+
+
+# ------------------------------------------------------------------ retrieval preflight (review 10.3 F5)
+
+
+@pytest.mark.parametrize("mode, top_k, candidates, rrf_k, message", [
+    ("semantic", 5, 20, 60, "mode must be one of"), ("hybrid", 0, 20, 60, "require 1 <= top_k"),
+    ("hybrid", 6, 5, 60, "require 1 <= top_k"), ("hybrid", 5, 500, 60, "require 1 <= top_k"),
+    ("hybrid", 5, 20, 0, "RRF constant k must be at least 1")])
+def test_invalid_retrieval_settings_are_rejected_before_any_search(mode, top_k, candidates, rrf_k, message):
+    with pytest.raises(ValueError, match=message):
+        search.validate_settings(mode, top_k, candidates, rrf_k)
+    search.validate_settings("dense", 5, 20, 0)  # the RRF constant only matters for hybrid
+
+
+def test_preflight_checks_the_index_without_running_a_query(monkeypatch):
+    checked = []
+    embedder = SimpleNamespace(embed_query=lambda q: pytest.fail("preflight must not embed or search"))
+    monkeypatch.setattr(search, "require_current_index", lambda *a: checked.append(a))
+    search.preflight("qdrant", embedder, "scenario", "hybrid", 5, 20, 60, "chunking", "col")
+    assert checked == [("qdrant", embedder, "scenario", "chunking", "col")]
+
+    monkeypatch.setattr(search, "require_current_index", lambda *a: (_ for _ in ()).throw(LookupError("not indexed")))
+    with pytest.raises(LookupError, match="not indexed"):
+        search.preflight("qdrant", embedder, "scenario")

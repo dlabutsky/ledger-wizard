@@ -179,6 +179,15 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   API; the SI-0042 report replays exact. Known gap: a conversion failure after a successful response is in the
   report total cost but not in `grade()` per-question usage (deferred to Evals and Observability).
   No further live calls without approval.
+  10.3 review fixes: accounting replay exempts only the RAG-only settings (`traces.RAG_ONLY_SETTINGS`; all 7 traces
+  replay exact; the 2026-11-30 healthcare rerun is documented apart from the six-run baseline); `ProjectChatAnthropic`
+  refuses payload fields beyond system/messages/tools + expected options; retrieval preflight
+  (`search.preflight` via `agentic.preflight_error`) before the first model call in both agentic pipelines;
+  evaluation marks API, model-integration and retrieval-infrastructure stops `fatal` and `run_comparison` stops on
+  them; prompt-injection wording corrected (labels do not prevent injection); `.env` mode back to mock. README is a
+  concise landing page; details live in docs/ (ACCOUNTING_AGENT, RETRIEVAL, RAG, AGENTIC_RAG, LANGCHAIN_LANGGRAPH,
+  EVALUATION_METHODOLOGY, LIMITATIONS). Deferred: F3 (checkpointable state; Memory/HITL), F4 (search executor split;
+  MCP design), provenance, usage reconciliation, evaluation-module restructuring.
 - The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

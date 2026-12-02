@@ -53,7 +53,7 @@ from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import Embedder
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError, tokenize
 from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult, retrieve
+from ledger_wizard.retrieval.search import RankedHit, RetrievalResult, preflight, retrieve
 from ledger_wizard.retrieval.store import COLLECTION
 
 SEARCH_TOOL_NAME = "search_documents"
@@ -218,6 +218,9 @@ def ask_agentic(
         model_client = AgenticMockClient() if generation == "mock" else LiveClient(
             settings, timeout_s=settings.rag_timeout_s, max_retries=settings.rag_max_retries)
     info = result.generation = GenerationInfo(mode=generation, model=model_client.model)
+    if error := preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection):
+        result.termination, result.error = "retrieval_failed", error  # no model call
+        return finalize(result, scenario, settings, all_hits, retrieval_ms, started)
 
     while True:
         if result.llm_calls >= agent.max_llm_calls:
@@ -320,6 +323,17 @@ def finalize(result: AgenticResult, scenario: Scenario, settings: Settings, all_
 
 def _tool_result(tool_use_id: str, content: str, is_error: bool) -> dict[str, Any]:
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error}
+
+
+def preflight_error(client: QdrantClient, embedder: Embedder, scenario: Scenario, mode: str, top_k: int,
+                    candidates: int, rrf_k: int, chunking: ChunkingConfig, collection: str) -> str:
+    """'' when retrieval can run; otherwise why not. Checked before the first model call (settings, index presence,
+    compatibility and freshness; no query, no reindexing, no model download). Shared with the LangGraph pipeline."""
+    try:
+        preflight(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection)
+    except Exception as exc:
+        return f"retrieval preflight failed: {type(exc).__name__}: {exc}"
+    return ""
 
 
 def unknown_tool(name: str) -> str:

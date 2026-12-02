@@ -1,6 +1,8 @@
 """Agentic RAG as an explicit LangGraph ``StateGraph`` (framework-based alternative to ``rag/agentic.py``).
 
-The native loop in ``agentic.py`` stays the reference. This module expresses the same algorithm as a graph:
+The native loop in ``agentic.py`` stays the reference. This module expresses the same algorithm as a graph. Before
+the graph starts, ``ask_langgraph`` runs the shared retrieval preflight (settings, index presence, compatibility,
+freshness); if it fails, the result is ``retrieval_failed`` with no model call and no node run.
 
     START → check_limits ─(limit hit)──────────────────────────────────────────────→ finalize → END
                  │ (ok)
@@ -14,8 +16,9 @@ The native loop in ``agentic.py`` stays the reference. This module expresses the
                                         (otherwise, and after an invalid answer) → check_limits
 
 * **State** (``AgentState``): the conversation as LangChain messages, the search timeline, delivered and pending
-  evidence, counters, usage and the termination reason. Nodes return partial updates; ``messages`` uses
-  ``add_messages`` and ``events`` appends.
+  evidence, counters, usage, the termination reason and the last node's ``note``. Nodes return partial updates;
+  ``messages`` uses the ``add_messages`` reducer, every other key is replaced. The event log is not part of the
+  state: ``ask_langgraph`` builds it from the stream.
 * **Runtime context** (``GraphDeps``): the scenario, limits, retrieval services and the LCEL model chain. They are
   configuration, passed with ``context=`` and never written by nodes.
 * **Reused, not re-implemented:** one ``search_documents`` call is executed by ``agentic.execute_search`` (argument
@@ -25,14 +28,16 @@ The native loop in ``agentic.py`` stays the reference. This module expresses the
 * **Limits** are the application's (``AgentConfig``) and are checked in ``check_limits``; LangGraph's
   ``recursion_limit`` is only a backstop. Tool calls of one turn run sequentially inside one node (no fan-out),
   so the cumulative evidence is never mutated in parallel.
-* **Events** are LangGraph's own per-node updates (``stream_mode="updates"``). They show which node ran and what
-  it did; they are not the model's reasoning, which is neither available nor shown.
+* **Events** come from LangGraph's own per-node update stream (``stream_mode="updates"``): the node name as
+  LangGraph reports it, plus that node's ``note``. They show which node ran and what it did; they are not the
+  model's reasoning, which is neither available nor shown.
+* A response with ``invalid_tool_calls`` (arguments LangChain could not parse) ends the run as ``invalid_tool_call``;
+  none of that turn's calls run.
 * LangSmith tracing is switched off for every run (``tracing_context(enabled=False)``).
 """
 
 from __future__ import annotations
 
-import operator
 import time
 from dataclasses import dataclass, field
 from typing import Annotated, Any, TypedDict
@@ -61,6 +66,7 @@ from ledger_wizard.rag.agentic import (
     SearchRecord,
     execute_search,
     finalize,
+    preflight_error,
     record_search,
     task_message,
     unknown_tool,
@@ -350,6 +356,8 @@ def ask_langgraph(
         "output_tokens": 0, "latency_ms": 0.0, "retrieval_ms": 0.0, "stop_reason": None, "nudged": False,
         "termination": "", "error": "", "note": "", "result": None}
     events: list[dict[str, Any]] = []
+    if error := preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection):
+        return _result(state, deps, "retrieval_failed", error)  # before the graph: no node ran, no model call
     limit = recursion_limit or 4 * agent.max_llm_calls + 10  # backstop only; AgentConfig limits decide
     with tracing_context(enabled=False):
         try:

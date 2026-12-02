@@ -13,7 +13,8 @@
 
 Mock generation is the default (Standard RAG: ``ExtractiveMockClient``; Agentic RAG: ``AgenticMockClient``).
 Retrieval uses the real embedding model and reranker over an in-memory Qdrant (never the server's
-collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``); the cost limit
+collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``) and are checked
+before each question, not before each API call; the cost limit
 is checked against an estimate from the configured prices, not a provider billing limit. Live calls are never
 retried automatically (SDK retries 0, RAG timeout). An API error stops the run (``compare``: all of it).
 Reports are written outside Git (default ~/.ledgerwizard/rag_eval).

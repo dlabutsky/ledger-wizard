@@ -28,7 +28,14 @@ from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import Embedder
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError, bm25_search
 from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, SearchHit, load_chunks, search_documents
+from ledger_wizard.retrieval.store import (
+    COLLECTION,
+    MAX_TOP_K,
+    SearchHit,
+    load_chunks,
+    require_current_index,
+    search_documents,
+)
 
 Mode = Literal["dense", "bm25", "hybrid"]
 MODES: tuple[Mode, ...] = ("dense", "bm25", "hybrid")
@@ -79,6 +86,28 @@ def _ms(start: float) -> float:
     return round(1000 * (time.perf_counter() - start), 2)
 
 
+def validate_settings(mode: str, top_k: int, candidates: int, rrf_k: int = DEFAULT_RRF_K) -> None:
+    """Raise ValueError for a retrieval configuration ``retrieve`` cannot run (checked before any search)."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    if not 1 <= top_k <= candidates <= MAX_TOP_K:
+        raise ValueError(f"require 1 <= top_k <= candidates <= {MAX_TOP_K}")
+    if mode == "hybrid" and rrf_k < 1:
+        raise ValueError("the RRF constant k must be at least 1")
+
+
+def preflight(
+    client: QdrantClient, embedder: Embedder, scenario: Scenario, mode: Mode = "hybrid", top_k: int = 5,
+    candidates: int = DEFAULT_CANDIDATES, rrf_k: int = DEFAULT_RRF_K, chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
+) -> None:
+    """Check that retrieval can run, without running a query: the settings, and the scenario's index (present,
+    compatible, fresh; ``require_current_index``). Never reindexes or loads a model. Every search still repeats the
+    index checks, because the index can change after a successful preflight."""
+    validate_settings(mode, top_k, candidates, rrf_k)
+    require_current_index(client, embedder, scenario, chunking, collection)
+
+
 def retrieve(
     client: QdrantClient, embedder: Embedder, scenario: Scenario, query: str, mode: Mode = "hybrid",
     top_k: int = 5, candidates: int = DEFAULT_CANDIDATES, doc_type: str | None = None,
@@ -87,10 +116,7 @@ def retrieve(
 ) -> RetrievalResult:
     """Scenario-scoped retrieval. ``embedder`` is only asked to embed the query in dense/hybrid mode
     (BM25 needs just its ``model_name`` and ``dim`` for the index checks)."""
-    if mode not in MODES:
-        raise ValueError(f"mode must be one of {', '.join(MODES)}")
-    if not 1 <= top_k <= candidates <= MAX_TOP_K:
-        raise ValueError(f"require 1 <= top_k <= candidates <= {MAX_TOP_K}")
+    validate_settings(mode, top_k, candidates, rrf_k)
     if not query.strip():
         raise ValueError("query is empty")
     started = time.perf_counter()

@@ -56,6 +56,7 @@ def stubbed(monkeypatch):
 
     monkeypatch.setattr(pipeline, "retrieve", fake_retrieve)
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
+    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     monkeypatch.setattr(evaluation, "git_commit", lambda: "abc1234")
     return env
 
@@ -492,7 +493,7 @@ def test_an_api_error_stops_the_whole_comparison(tmp_path, dataset, stubbed):
         lambda p: FakeLiveClient(error=PermissionError("billing disabled")), dataset, tmp_path / "out")
     first, *rest = summary["runs"]
     assert first["stopped"].startswith("API error on q-total: PermissionError") and first["questions"] == 1
-    assert summary["stopped"] == "comparison stopped after an API error in normal/standard"
+    assert summary["stopped"].startswith("comparison stopped after a failure in normal/standard: API error on q-total")
     assert [r["not_run"] for r in rest] == [summary["stopped"]] * 3 and len(list((tmp_path / "out").glob("*"))) == 2
 
 
@@ -713,3 +714,56 @@ def test_a_response_conversion_failure_keeps_the_recorded_response_and_its_cost(
                                  "response shape")
     assert report["api_calls"] == 1 and report["total_estimated_cost_usd"] == pytest.approx(
         Settings().estimate_cost(1200, 80))  # usage of the recorded response, not lost with the conversion
+
+
+# ------------------------------------------ infrastructure failures stop everything (review 10.3 F5)
+
+
+def test_retrieval_infrastructure_failures_are_told_apart_from_normal_outcomes():
+    def res(outcome, error=""):
+        return SimpleNamespace(outcome=outcome, error=error)
+
+    assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval failed: StaleIndexError: reindex"))
+    assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval preflight failed: LookupError: x"))
+    assert not evaluation.infrastructure_failure(  # a BM25-only question without searchable terms
+        res("retrieval_failed", "retrieval failed: NoSearchableTermsError: query has no searchable terms"))
+    assert not evaluation.infrastructure_failure(res("insufficient_evidence"))  # empty results / abstention
+
+
+@pytest.mark.parametrize("config", [RunConfig(), AGENTIC, LANGGRAPH])
+def test_a_retrieval_failure_stops_the_run_and_the_whole_comparison(tmp_path, dataset, stubbed, monkeypatch, config):
+    def down(*a, **k):
+        raise ConnectionError("qdrant unreachable")
+
+    monkeypatch.setattr(pipeline, "retrieve", down)
+    monkeypatch.setattr(agentic, "preflight", down)
+    report, path = run(tmp_path, dataset, config, factory=agentic.AgenticMockClient)
+    assert len(report["questions"]) == 1 and report["fatal"] is True and path.exists()  # partial report kept
+    assert report["stopped"].startswith("retrieval failure on q-total: retrieval") and "ConnectionError" in report[
+        "stopped"]
+    assert report["questions"][0]["model_calls"] == []  # no model call after a failed retrieval
+    summary, _ = evaluation.run_comparison(
+        "qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
+        lambda p: agentic.AgenticMockClient() if p == "agentic" else ExtractiveMockClient(), dataset, tmp_path / "c")
+    assert [r.get("not_run", "") != "" for r in summary["runs"]] == [False, True, True, True]
+    assert "retrieval failure on q-total" in summary["stopped"]
+
+
+def test_empty_results_do_not_stop_a_run(tmp_path, dataset, stubbed):
+    stubbed.hits = []
+    report, _ = run(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
+    assert report["stopped"] == "" and "fatal" not in report and len(report["questions"]) == 2
+
+
+def test_a_model_integration_failure_stops_the_whole_comparison(tmp_path, dataset, stubbed, monkeypatch):
+    from ledger_wizard.rag import langchain_model
+    monkeypatch.setattr(langchain_model, "inference_options", lambda settings: {"max_tokens": -1})
+    report, _ = run(tmp_path, dataset, LANGGRAPH, factory=agentic.AgenticMockClient)
+    assert report["fatal"] and report["stopped"].startswith("model integration error on q-total")
+    monkeypatch.setattr(evaluation, "COMPARISON", {"normal": 5})  # one setting: standard, then agentic
+    monkeypatch.setattr(evaluation, "run_evaluation", lambda *a, **k: (dict(
+        report, questions=[]), tmp_path / "r.json") if k["label"].endswith("standard") else pytest.fail("ran on"))
+    summary, _ = evaluation.run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset),
+                                           RunConfig(), Settings(), lambda p: None, dataset, tmp_path / "c")
+    assert summary["runs"][1]["not_run"].startswith("comparison stopped after a failure in normal/standard: model "
+                                                    "integration error")

@@ -9,7 +9,9 @@ What LangChain does here, and what it does not:
   reach the request unchanged (verified in tests).
 * The inference options are the project's: Haiku from ``Settings``, thinking disabled, effort low (``output_config``),
   ``max_tokens``, the RAG timeout and no automatic retries in evaluation. ``ProjectChatAnthropic`` checks every
-  request against them, so a framework change that dropped or altered one would fail loudly instead of silently.
+  request against them, so a framework change that dropped or altered one would fail loudly instead of silently,
+  and it refuses any other payload field (e.g. ``temperature``, ``metadata``), which one transport would send and
+  the other drop.
 * The HTTP step (``_create``) can be handed to a project ``ModelClient``: the offline stand-in, a recorded-response
   replay, or a recorder. Without one, ChatAnthropic's own Anthropic client sends the request (live).
 * Adapter dependency: ``_create`` is a non-public ChatAnthropic method. Overriding it ties this adapter to the
@@ -68,6 +70,12 @@ class ProjectChatAnthropic(ChatAnthropic):
         sent = {k: payload.get(k) for k in self.expected_options}
         if sent != self.expected_options:
             raise ValueError(f"request options changed by the framework: sent {sent}, expected {self.expected_options}")
+        # Payload contract: exactly our options plus system, messages and tools. Anything else (temperature,
+        # metadata, tool_choice, stop_sequences, ...) would reach the API on ChatAnthropic's own transport but be
+        # dropped by a project ModelClient, so the two paths could behave differently: refuse it on both.
+        unexpected = sorted(payload.keys() - self.expected_options.keys() - set(PAYLOAD_PARTS))
+        if unexpected:
+            raise ValueError(f"unexpected request option(s) {unexpected}: not part of the supported request")
         if self.transport is None:
             return super()._create(payload)
         return _Parsed(self.transport.create(**{k: payload.get(k) for k in PAYLOAD_PARTS}))

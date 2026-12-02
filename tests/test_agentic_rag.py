@@ -103,8 +103,8 @@ def test_stale_index_stops_with_a_retrieval_failure(indexed):
     changed = s.model_copy(update={"documents": [d.model_copy(update={"text": d.text + " Amended."})
                                                  if d.doc_id == "D002" else d for d in s.documents]})
     r = ask_agentic(client, embedder, changed, "How much was paid for BM-552?", settings=Settings())
-    assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 1)
-    assert "StaleIndexError" in r.error
+    assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 0)  # preflight: no call
+    assert r.error.startswith("retrieval preflight failed: StaleIndexError") and r.searches == []
 
 
 def test_runner_compares_both_pipelines_offline_and_agentic_reports_replay_exactly(indexed, tmp_path):

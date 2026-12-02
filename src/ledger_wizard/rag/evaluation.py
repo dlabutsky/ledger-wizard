@@ -4,12 +4,13 @@
   answers, expected sources) are loaded only after all generations finished, for grading.
 * Every model call is recorded through ``RecordingClient``: the exact request (system prompt, messages,
   tools; never credentials or headers) and the raw response or exception.
-* A run stops before a question that could exceed the call limit or, by a conservative *estimate* from the
-  configured prices, the cost limit (live), and on the first API exception or model-integration failure (such as
-  LangChain request construction or response conversion, which the recorder may not see); failed questions are
-  never retried
-  and live clients make no automatic SDK retries (``sdk_max_retries`` = 0). The cost guard is an estimate, not
-  a provider billing limit. Partial and failed runs are saved too.
+* Before each question (not before each API call), a run stops if that question could exceed the call limit or,
+  by a conservative *estimate* from the configured prices, the cost limit (live). It also stops on the first API
+  exception, retrieval-infrastructure failure (``infrastructure_failure``) or model-integration failure (such as
+  LangChain request construction or response conversion, which the recorder may not see); such stops are marked
+  ``fatal``. Failed questions are never retried, and live clients make no automatic SDK retries
+  (``sdk_max_retries`` = 0). The cost guard is an estimate, not a provider billing limit. Partial and failed
+  runs are saved too.
 * Reports go outside Git (``~/.ledgerwizard/rag_eval`` by default).
 * ``replay`` re-runs retrieval and context construction with the *recorded* model responses (a scripted
   client, no API): it is an **exact reproduction** only if the rebuilt request equals the recorded one and the
@@ -33,7 +34,8 @@
 * ``run_comparison`` runs both pipelines under a normal (top-k 5) and a restricted (top-k 1) retrieval setting
   with the same model, retrieval mode, reranking and candidate depth, and saves the reports plus a summary. A
   previously recorded, compatible Standard RAG report can stand in for the normal standard run (not re-run).
-  An API error stops the whole comparison, not only the current configuration.
+  An API, model-integration or retrieval-infrastructure failure (``report["fatal"]``) stops the whole
+  comparison, not only the current configuration.
 * Call counts: ``api_calls`` (report) and ``llm_calls`` (grading) count *attempted* calls, i.e. recorded requests
   including failed ones; an agentic result's own ``llm_calls`` counts successful responses.
 * ``revalidate`` re-checks the saved citations against the saved sources and the current documents, without
@@ -201,6 +203,12 @@ def citation_state(res: dict[str, Any]) -> str:
     return "failed" if res["citation_problems"] else ("verified" if res["citations"] else "no_citations")
 
 
+def infrastructure_failure(res: RagResult) -> bool:
+    """Retrieval could not run (invalid settings, missing, stale or incompatible index, service error). Not an
+    empty result, an abstention, or a BM25-only query without searchable terms (a property of the question)."""
+    return res.outcome == "retrieval_failed" and "NoSearchableTermsError" not in res.error
+
+
 def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Structural grading after generation. Answer correctness and citation relevance stay with a human."""
     per_question = {}
@@ -314,10 +322,13 @@ def run_evaluation(
             report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + max(
                 res.generation.est_cost_usd if res.generation else 0.0, recorded_cost), 6)
             if any("error" in c for c in recorder.calls):
-                report["stopped"] = f"API error on {q.id}: {recorder.calls[-1]['error']}"
+                report["stopped"], report["fatal"] = f"API error on {q.id}: {recorder.calls[-1]['error']}", True
                 break
             if getattr(res, "termination", "") == "api_error":  # failed outside the recorded call (LangChain layer)
-                report["stopped"] = f"model integration error on {q.id}: {res.error}"
+                report["stopped"], report["fatal"] = f"model integration error on {q.id}: {res.error}", True
+                break
+            if infrastructure_failure(res):
+                report["stopped"], report["fatal"] = f"retrieval failure on {q.id}: {res.error}", True
                 break
         report["grading"] = grade(report["questions"], load_references(dataset))  # references only now
     except BaseException as exc:
@@ -398,8 +409,8 @@ def run_comparison(
             runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(path),
                          "questions": len(report["questions"]), "stopped": report["stopped"],
                          "summary": report["grading"]["summary"]})
-            if report["stopped"].startswith("API error"):
-                stopped = f"comparison stopped after an API error in {setting}/{pipeline}"
+            if report.get("fatal"):  # API, model-integration or retrieval-infrastructure failure
+                stopped = f"comparison stopped after a failure in {setting}/{pipeline}: {report['stopped']}"
     summary = {
         "format": REPORT_FORMAT, "created": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S"),
         "git_commit": git_commit(), "generation": config.generation, "model": settings.model,

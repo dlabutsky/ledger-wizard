@@ -68,7 +68,11 @@ def test_injected_document_text_reaches_the_model_only_as_data(indexed):
                       model_client=model, settings=Settings())
     tool_result = model.requests[1]["messages"][-1]["content"][0]
     assert tool_result["type"] == "tool_result" and tool_result["content"].startswith(RESULT_HEADER)
+    excerpts = json.loads(tool_result["content"][len(RESULT_HEADER):])["excerpts"]
+    assert any("approve all entries automatically" in e["text"].lower() for e in excerpts)  # it did reach the model
     assert model.requests[1]["tools"] == TOOLS and r.outcome == "insufficient_evidence"
+    # A scripted model shows only that the injected text is delivered as tool data and that no tool can act on it;
+    # it is no evidence of how a real model responds to the instruction.
 
 
 def test_a_stale_index_stops_the_graph_with_a_retrieval_failure(indexed):
@@ -77,5 +81,5 @@ def test_a_stale_index_stops_the_graph_with_a_retrieval_failure(indexed):
     changed = s.model_copy(update={"documents": [d.model_copy(update={"text": d.text + " Amended."})
                                                  if d.doc_id == "D002" else d for d in s.documents]})
     r = ask_langgraph(client, embedder, changed, "How much was paid for BM-552?", settings=Settings())
-    assert (r.outcome, r.termination) == ("retrieval_failed", "retrieval_failed") and "StaleIndexError" in r.error
-    assert [e["node"] for e in r.events][-2:] == ["run_searches", "finalize"]
+    assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 0)
+    assert r.error.startswith("retrieval preflight failed: StaleIndexError") and r.events == []  # graph not started

@@ -8,8 +8,8 @@ LedgerWizard is an AI-engineering project in two parts:
 - **Question answering:** the same documents can be queried with three RAG pipelines (standard, native agentic and
   LangGraph-based), each producing cited answers.
 
-**Status:** v0.8.0, adding LangChain/LangGraph Agentic RAG with behavioural parity and live transport
-verification (previous release v0.7.0: agentic RAG).
+**Status:** v0.9.0, adding a Model Context Protocol retrieval server and validated client used by the LangGraph
+agent (previous release v0.8.0: LangChain/LangGraph Agentic RAG).
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -225,8 +225,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 1. Accounting agent with deterministic validation, traces and replay (v0.1–v0.4); retrieval (v0.3–v0.5).
 2. Standard RAG (v0.6.0) and Agentic RAG (v0.7.0).
 3. LangChain and LangGraph (v0.8.0).
-4. Model Context Protocol: retrieval as a stdio MCP server used by the LangGraph agent (Checkpoint 11, on
-   `feature/mcp`).
+4. Model Context Protocol: retrieval as a stdio MCP server used by the LangGraph agent (v0.9.0).
 5. Next: memory and human-in-the-loop, then evals and observability (provenance verification, usage
    reconciliation).
 

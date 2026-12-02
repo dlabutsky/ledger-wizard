@@ -194,7 +194,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   concise landing page; details live in docs/ (ACCOUNTING_AGENT, RETRIEVAL, RAG, AGENTIC_RAG, LANGCHAIN_LANGGRAPH,
   EVALUATION_METHODOLOGY, LIMITATIONS). Deferred: F3 (checkpointable state; Memory/HITL), F4 (search executor split;
   MCP design), provenance, usage reconciliation, evaluation-module restructuring.
-- Checkpoint 11 (MCP; branch feature/mcp): implemented and verified offline, awaiting review. SDK `mcp` 2.3.0,
+- Checkpoint 11 incl. 11.1 (MCP; branch feature/mcp): approved, merged into main, tagged v0.9.0. Complete.
+  SDK `mcp` 2.3.0,
   protocol 2026-07-28 (`server/discover`), stdio. Server `ledger-wizard-mcp serve` / `python -m
   ledger_wizard.mcp_retrieval serve`: tool `search_documents(query, doc_type?) -> SearchResult` (structured),
   resources `ledgerwizard://scenario` and `ledgerwizard://retrieval/readiness`. Client `McpRetrieval` (anyio

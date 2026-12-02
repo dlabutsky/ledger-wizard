@@ -193,3 +193,32 @@ def test_langgraph_rag_with_real_retrieval_and_the_offline_stand_in(env, reranke
         assert (lg.outcome, lg.termination, lg.generation.mode) == ("answered", "submitted", "mock") and lg.verified
         assert _behaviour(result_json(lg)) == _behaviour(result_json(native))
         assert [ev["node"] for ev in lg.events][-1] == "finalize" and lg.retrieval.reranked
+
+
+def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypatch):
+    """The real `python -m ledger_wizard.mcp_retrieval serve` over stdio (cached BGE + cross-encoder, in-memory
+    index) returns exactly the local retrieval results, and a LangGraph run behaves the same through it."""
+    import anthropic
+    from qdrant_client import QdrantClient
+
+    from ledger_wizard.config import Settings
+    from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
+    from ledger_wizard.rag.evaluation import _behaviour, result_json
+    from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+    from ledger_wizard.retrieval.search import retrieve
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: pytest.fail("no API client"))
+    s = load_scenario("fb_cov_pro_q1_0080")
+    client, embedder = QdrantClient(":memory:"), BgeEmbedder()
+    index_scenario(client, embedder, s, payload_index=False)
+    question = "Which rent rolls are for Cedar Plaza, and what is the total rent across them?"
+    config = expected_config(top_k=1)  # the host's intended configuration; the server must report exactly this
+    with McpRetrieval(server_parameters(s.name, config), s, config) as backend:
+        assert backend.preflight() == ""
+        remote = backend.search("Cedar Plaza rent roll", "rent_roll")
+        here = retrieve(client, embedder, s, "Cedar Plaza rent roll", "hybrid", 1, 20, "rent_roll", reranker)
+        assert [(h.hit, h.rank, h.score) for h in remote.hits] == [(h.hit, h.rank, h.score) for h in here.hits]
+        via_mcp = ask_langgraph(None, None, s, question, top_k=1, reranker=reranker, settings=Settings(),
+                                retrieval_backend=backend)
+    local = ask_langgraph(client, embedder, s, question, top_k=1, reranker=reranker, settings=Settings())
+    assert _behaviour(result_json(via_mcp)) == _behaviour(result_json(local)) and via_mcp.verified

@@ -8,8 +8,8 @@ LedgerWizard is an AI-engineering project in two parts:
 - **Question answering:** the same documents can be queried with three RAG pipelines (standard, native agentic and
   LangGraph-based), each producing cited answers.
 
-**Status:** v0.8.0, adding LangChain/LangGraph Agentic RAG with behavioural parity and live transport
-verification (previous release v0.7.0: agentic RAG).
+**Status:** v0.9.0, adding a Model Context Protocol retrieval server and validated client used by the LangGraph
+agent (previous release v0.8.0: LangChain/LangGraph Agentic RAG).
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -40,6 +40,11 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
 
   All three produce a status (answered, insufficient or conflicting evidence) and citations, which are checked
   deterministically against the evidence actually delivered to the model.
+- **Model Context Protocol (MCP).** The same retrieval also runs as a read-only stdio MCP server bound to one
+  scenario, built with the official Python SDK 2.x (protocol 2026-07-28). It exposes a typed `search_documents` tool
+  and two resources. The LangGraph agent can use it in place of in-process retrieval while keeping evidence,
+  budgets and citation checks in the host. A configuration example for external MCP hosts is included (not
+  tested with one).
 - **Bounded execution and evaluation.**
   - Call, retrieval, token and evidence budgets are enforced in code.
   - An evaluation runner with recording, structural grading, exact/diagnostic replay, native-vs-LangGraph
@@ -79,7 +84,7 @@ Layering:
 
 - **Core:** Python 3.14, uv, Pydantic, the Anthropic Python SDK (`claude-haiku-5-5`, thinking disabled, effort low).
 - **Retrieval:** Qdrant, FastEmbed (BGE-small, CPU), rank-bm25, an ONNX cross-encoder reranker.
-- **Frameworks:** LangChain Core, langchain-anthropic, LangGraph.
+- **Frameworks:** LangChain Core, langchain-anthropic, LangGraph; the MCP Python SDK (stdio).
 - **App and testing:** Streamlit, pytest with coverage, GitHub Actions.
 
 ## RAG pipelines compared
@@ -145,6 +150,9 @@ uv run streamlit run app.py   # demo app, mock mode by default
 - **Retrieval and RAG tabs:** these need a local Qdrant server and the embedding and reranker models in the local
   cache ([docs/VECTOR_SEARCH_SETUP.md](docs/VECTOR_SEARCH_SETUP.md)). Index the scenario in the 🔎 tab, then ask
   questions in the 💬 tab with the Standard, Agentic or LangGraph pipeline.
+- **MCP:** `uv run ledger-wizard-mcp demo --scenario a_normal --query "invoice NW-118"` launches the server over
+  stdio and shows discovery, resources and structured tool calls. `ask` runs a mock LangGraph question through it.
+  See [docs/MCP.md](docs/MCP.md).
 - **Offline evaluation:** `uv run ledger-wizard-rag-eval run --pipeline langgraph` (also `compare`, `replay`,
   `parity`); reports are written to `~/.ledgerwizard/rag_eval`.
 - **Live mode** needs an API key in `.env` (see `.env.example`). The default mode is `mock`.
@@ -190,8 +198,10 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
 - **Citation checks are structural.** A verified quote does not prove the answer is correct or complete.
 - **The LangGraph adapter overrides a non-public LangChain method**, so it is version-coupled. Parity cannot detect
   defects in the code both agentic pipelines share.
-- **Deferred:** provenance verification, usage-accounting reconciliation, persistence and human-in-the-loop, MCP,
-  PDF/OCR input, VAT, FX and accruals.
+- **MCP:** a stdio, local-only server. Only the LangGraph pipeline uses it, and it starts one server process per
+  question run.
+- **Deferred:** provenance verification, usage-accounting reconciliation, persistence and human-in-the-loop,
+  remote MCP, PDF/OCR input, VAT, FX and accruals.
 
 Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -205,6 +215,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 | [docs/RAG.md](docs/RAG.md) | Standard RAG, context budget, citation contract, evaluation runner, 8.1 live baseline |
 | [docs/AGENTIC_RAG.md](docs/AGENTIC_RAG.md) | native agentic loop, limits, evidence rules, the Standard vs Agentic live comparison and its review |
 | [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md) | framework implementation, transport paths, parity and live verification |
+| [docs/MCP.md](docs/MCP.md) | MCP server and client, roles, trust boundaries, local vs MCP retrieval, host configuration, verification |
 | [docs/EVALUATION_METHODOLOGY.md](docs/EVALUATION_METHODOLOGY.md) | replay verdicts, parity terms, scripted vs real evidence, prompt-injection boundaries, cost accounting |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | all known limitations and deferred work |
 | [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md), [CLAUDE.md](CLAUDE.md) | product brief and development rules |
@@ -214,7 +225,8 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 1. Accounting agent with deterministic validation, traces and replay (v0.1–v0.4); retrieval (v0.3–v0.5).
 2. Standard RAG (v0.6.0) and Agentic RAG (v0.7.0).
 3. LangChain and LangGraph (v0.8.0).
-4. Next: MCP, memory and human-in-the-loop, then evals and observability (provenance verification, usage
+4. Model Context Protocol: retrieval as a stdio MCP server used by the LangGraph agent (v0.9.0).
+5. Next: memory and human-in-the-loop, then evals and observability (provenance verification, usage
    reconciliation).
 
 ## License

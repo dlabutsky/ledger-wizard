@@ -44,6 +44,12 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `finalize`; do not duplicate their rules. Application limits are checked in `check_limits`; the recursion limit is
   only a backstop. LangSmith tracing stays off (`tracing_context(enabled=False)`, pytest `-p no:langsmith_plugin`).
   No checkpointers, memory, human-in-the-loop, LangSmith cloud or MCP yet.
+- `mcp_retrieval/` (MCP server, client, contract, CLI): the server uses only `retrieval`/`ingestion` and is bound to
+  one scenario by its startup arguments (never by tool arguments); read-only; stdio only; logs to stderr; never
+  reindexes a server collection or downloads models. The client validates every result (schema, scenario, filter,
+  chunk identity, text at offsets) before it can become evidence; MCP failures end the run as `retrieval_failed`,
+  never a fallback to local retrieval. The agent's retrieval boundary is `agentic.Search` (`local_search` default);
+  agent state (evidence, budgets, citations) stays in the host. Never modify the user's Claude configuration.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -188,6 +194,23 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   concise landing page; details live in docs/ (ACCOUNTING_AGENT, RETRIEVAL, RAG, AGENTIC_RAG, LANGCHAIN_LANGGRAPH,
   EVALUATION_METHODOLOGY, LIMITATIONS). Deferred: F3 (checkpointable state; Memory/HITL), F4 (search executor split;
   MCP design), provenance, usage reconciliation, evaluation-module restructuring.
+- Checkpoint 11 incl. 11.1 (MCP; branch feature/mcp): approved, merged into main, tagged v0.9.0. Complete.
+  SDK `mcp` 2.3.0,
+  protocol 2026-07-28 (`server/discover`), stdio. Server `ledger-wizard-mcp serve` / `python -m
+  ledger_wizard.mcp_retrieval serve`: tool `search_documents(query, doc_type?) -> SearchResult` (structured),
+  resources `ledgerwizard://scenario` and `ledgerwizard://retrieval/readiness`. Client `McpRetrieval` (anyio
+  blocking portal, one connection per question run) plugs into `ask_langgraph(retrieval_backend=...)`; Streamlit
+  LangGraph view has a Local/MCP selector. Tests: in-memory (`tests/test_unit_mcp.py`), genuine stdio with a
+  fake-embedding launcher (`tests/test_mcp_stdio.py`, `tests/mcp_stdio_server.py`), real-model smoke. Local vs MCP
+  on 4 recorded questions: identical behaviour and model requests. Docs: docs/MCP.md.
+  11.1 review corrections: the host's `expected_config` (from its own settings; `server_parameters` launches from it)
+  must match the server's scenario/config field by field, the readiness scenario must match, and tool schemas are
+  compared structurally (`contract.schema_structure`) before the first model call; results also reject NaN/inf,
+  invalid config values, duplicate chunks and reranking inconsistent with the expected reranker; the only recoverable
+  tool error is the exact `NO_SEARCHABLE_TERMS` marker text; the server loads the embedding model only when needed
+  (in-memory index, dense/hybrid), BM25 over Qdrant uses class metadata, `HF_HUB_OFFLINE` is set before model code,
+  `server.missing_models` drives Streamlit MCP readiness; stdio tests prove no server process outlives failed
+  discovery, timeouts or failed runs. External hosts (Claude Desktop/Code) are not verified, config examples only.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
   Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;

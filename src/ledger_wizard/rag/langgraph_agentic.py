@@ -16,7 +16,8 @@ freshness); if it fails, the result is ``retrieval_failed`` with no model call a
                                         (otherwise, and after an invalid answer) → check_limits
 
 * **State** (``AgentState``): the conversation as LangChain messages, the search timeline, delivered and pending
-  evidence, counters, usage, the termination reason and the last node's ``note``. Nodes return partial updates;
+  evidence, counters, usage, the termination reason and the last node's ``note``, all as JSON-compatible values
+  (``graph_state``), so the stateful mode (``conversation.py``) can checkpoint it. Nodes return partial updates;
   ``messages`` uses the ``add_messages`` reducer, every other key is replaced. The event log is not part of the
   state: ``ask_langgraph`` builds it from the stream.
 * **Runtime context** (``GraphDeps``): the scenario, limits, retrieval services and the LCEL model chain. They are
@@ -38,6 +39,7 @@ freshness); if it fails, the result is ``retrieval_failed`` with no model call a
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Protocol, TypedDict
@@ -63,7 +65,6 @@ from ledger_wizard.rag.agentic import (
     AgentConfig,
     AgenticMockClient,
     AgenticResult,
-    SearchRecord,
     Search,
     execute_search,
     finalize,
@@ -74,25 +75,36 @@ from ledger_wizard.rag.agentic import (
     unknown_tool,
     validate_answer,
 )
-from ledger_wizard.rag.context import ContextPack, ContextSource
+from ledger_wizard.rag.context import ContextPack
 from ledger_wizard.rag.generation import TOOL_NAME, RagAnswer
+from ledger_wizard.rag.graph_state import (
+    hit_from_json,
+    hit_to_json,
+    search_from_json,
+    search_to_json,
+    seen_from_json,
+    seen_to_json,
+    source_from_json,
+    source_to_json,
+)
 from ledger_wizard.rag.langchain_model import agent_chain, chat_model, tool_message
 from ledger_wizard.rag.pipeline import Generation, GenerationInfo
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import Embedder
 from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.search import RankedHit
 from ledger_wizard.retrieval.store import COLLECTION
 
 
 class AgentState(TypedDict):
+    """Checkpointable state: LangChain messages plus JSON-compatible values only (see ``graph_state``)."""
+
     messages: Annotated[list[AnyMessage], add_messages]
-    searches: list[SearchRecord]
-    delivered: list[ContextSource]  # evidence the model has received (citable)
-    pending: list[ContextSource]  # in tool results not yet sent
-    seen: dict[tuple[str, str | None], int]  # normalized (query, doc_type) -> search number
-    hits: list[RankedHit]
-    answer: RagAnswer | None
+    searches: list[dict[str, Any]]  # SearchRecord as JSON
+    delivered: list[dict[str, Any]]  # ContextSource as JSON: evidence the model has received (citable)
+    pending: list[dict[str, Any]]  # ContextSource as JSON: in tool results not yet sent
+    seen: dict[str, int]  # JSON-encoded normalized [query, doc_type] -> search number
+    hits: list[dict[str, Any]]  # RankedHit as JSON
+    answer: dict[str, Any] | None  # RagAnswer as JSON
     llm_calls: int
     tool_calls: int
     input_tokens: int
@@ -104,7 +116,7 @@ class AgentState(TypedDict):
     termination: str
     error: str
     note: str  # what the last node did (for the event log)
-    result: AgenticResult | None
+    verdict: dict[str, Any] | None  # set by finalize: outcome and citation checks, as JSON
 
 
 class RetrievalBackend(Protocol):
@@ -148,8 +160,8 @@ def _scratch(state: AgentState, deps: GraphDeps) -> AgenticResult:
     """A short-lived view of the state in the shape the shared search executor reads and updates."""
     return AgenticResult(
         question="", scenario=deps.scenario.name, mode=deps.retrieval["mode"], reranked=False, outcome="",
-        decided_by="error", searches=list(state["searches"]), llm_calls=state["llm_calls"],
-        undelivered=list(state["pending"]),
+        decided_by="error", searches=[search_from_json(s) for s in state["searches"]], llm_calls=state["llm_calls"],
+        undelivered=[source_from_json(s) for s in state["pending"]],
         generation=GenerationInfo(mode=deps.generation, model=deps.model, input_tokens=state["input_tokens"],
                                   output_tokens=state["output_tokens"]))
 
@@ -226,7 +238,8 @@ def reject_mixed_turn(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[st
         if c["name"] == SEARCH_TOOL_NAME:
             record_search(c["args"], run, "rejected", MIXED_TURN)
     messages = _with_last_turn([tool_message(c["id"], MIXED_TURN, True) for c in calls], state, deps)
-    return {"messages": messages, "searches": run.searches, "tool_calls": state["tool_calls"] + len(calls),
+    return {"messages": messages, "searches": [search_to_json(s) for s in run.searches],
+            "tool_calls": state["tool_calls"] + len(calls),
             "note": f"rejected a turn combining search and submit ({len(calls)} call(s)); nothing ran"}
 
 
@@ -240,7 +253,8 @@ def accept_answer(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, A
             results.append(tool_message(c["id"], text, answer is None))
         else:
             results.append(tool_message(c["id"], unknown_tool(c["name"]), True))
-    update: dict[str, Any] = {"tool_calls": state["tool_calls"] + len(calls), "answer": answer}
+    update: dict[str, Any] = {"tool_calls": state["tool_calls"] + len(calls),
+                              "answer": answer.model_dump() if answer else None}
     if answer is not None:
         return update | {"termination": "submitted", "note": f"answer accepted: {answer.status}"}
     return update | {"messages": _with_last_turn(results, state, runtime.context),
@@ -249,9 +263,11 @@ def accept_answer(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, A
 
 def run_searches(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]:
     deps, calls = runtime.context, state["messages"][-1].tool_calls
-    run, seen, hits, results = _scratch(state, deps), dict(state["seen"]), list(state["hits"]), []
-    pack = ContextPack(sources=list(state["delivered"]), budget=deps.agent.context_budget,
-                       estimated_tokens=sum(s.estimated_tokens for s in state["delivered"]))
+    run, seen, results = _scratch(state, deps), seen_from_json(state["seen"]), []
+    hits = [hit_from_json(h) for h in state["hits"]]
+    delivered = [source_from_json(s) for s in state["delivered"]]
+    pack = ContextPack(sources=delivered, budget=deps.agent.context_budget,
+                       estimated_tokens=sum(s.estimated_tokens for s in delivered))
     started, processed = time.perf_counter(), 0
     for c in calls:
         processed += 1  # as in the native loop, calls after a retrieval failure are not counted
@@ -265,7 +281,8 @@ def run_searches(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, An
         results.append(tool_message(c["id"], content, is_error))
     new = run.searches[len(state["searches"]):]
     update: dict[str, Any] = {
-        "searches": run.searches, "pending": run.undelivered, "seen": seen, "hits": hits,
+        "searches": [search_to_json(s) for s in run.searches], "pending": [source_to_json(s) for s in run.undelivered],
+        "seen": seen_to_json(seen), "hits": [hit_to_json(h) for h in hits],
         "tool_calls": state["tool_calls"] + processed,
         "retrieval_ms": round(state["retrieval_ms"] + 1000 * (time.perf_counter() - started), 2),
         "note": "; ".join(f"#{s.number} {s.status} {s.query!r} (filter {s.doc_type}): new {s.delivered}, "
@@ -277,23 +294,32 @@ def run_searches(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, An
 
 
 def finish(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]:
-    """Termination and citation validation: build the result from the state with the shared finalizer."""
-    return {"result": _result(state, runtime.context, state["termination"], state["error"]), "note": "finalized"}
+    """Termination and citation validation with the shared finalizer; the verdict is stored as JSON."""
+    r = _result(state, runtime.context, state["termination"], state["error"])
+    verdict = {"outcome": r.outcome, "decided_by": r.decided_by, "citation_state": r.citation_state,
+               "citations": [dataclasses.asdict(c) for c in r.citations], "citation_problems": r.citation_problems,
+               "error": r.error}
+    return {"verdict": verdict, "note": f"finalized: {r.outcome}, citations {r.citation_state}"}
 
 
 def _result(state: AgentState, deps: GraphDeps, termination: str, error: str) -> LangGraphResult:
-    pack = ContextPack(sources=list(state["delivered"]), budget=deps.agent.context_budget,
-                       estimated_tokens=sum(s.estimated_tokens for s in state["delivered"]))
+    """The typed result, rebuilt from the JSON state (pure: the same state gives the same result)."""
+    delivered = [source_from_json(s) for s in state["delivered"]]
+    pack = ContextPack(sources=delivered, budget=deps.agent.context_budget,
+                       estimated_tokens=sum(s.estimated_tokens for s in delivered))
     result = LangGraphResult(
         question=deps.question, scenario=deps.scenario.name, mode=deps.retrieval["mode"],
         reranked=deps.retrieval["reranker"] is not None, outcome="generation_failed", decided_by="error",
-        context=pack, answer=state["answer"], error=error, termination=termination, searches=state["searches"],
-        llm_calls=state["llm_calls"], tool_calls=state["tool_calls"], undelivered=list(state["pending"]),
+        context=pack, answer=RagAnswer.model_validate(state["answer"]) if state["answer"] else None, error=error,
+        termination=termination, searches=[search_from_json(s) for s in state["searches"]],
+        llm_calls=state["llm_calls"], tool_calls=state["tool_calls"],
+        undelivered=[source_from_json(s) for s in state["pending"]],
         config={k: deps.retrieval[k] for k in ("mode", "top_k", "candidates", "rrf_k")} | deps.agent.__dict__,
         generation=GenerationInfo(mode=deps.generation, model=deps.model, input_tokens=state["input_tokens"],
                                   output_tokens=state["output_tokens"], latency_ms=state["latency_ms"],
                                   stop_reason=state["stop_reason"]))
-    return finalize(result, deps.scenario, deps.settings, state["hits"], state["retrieval_ms"], deps.started)
+    return finalize(result, deps.scenario, deps.settings, [hit_from_json(h) for h in state["hits"]],
+                    state["retrieval_ms"], deps.started)
 
 
 # ----------------------------------------------------------------------------------------------- graph
@@ -306,8 +332,10 @@ def _after(target: str):
     return route
 
 
-def build_graph():
-    g = StateGraph(AgentState, context_schema=GraphDeps)
+def graph_builder(state_schema: type = AgentState) -> StateGraph:
+    """The agent's nodes and edges up to ``finalize``; ``build_graph`` ends there, the conversation graph
+    (``rag/conversation.py``) continues with human review and publication."""
+    g = StateGraph(state_schema, context_schema=GraphDeps)
     g.add_node("check_limits", check_limits)
     g.add_node("call_model", call_model)
     g.add_node("nudge", nudge)
@@ -321,6 +349,12 @@ def build_graph():
                             ["finalize", "nudge", "reject_mixed_turn", "accept_answer", "run_searches"])
     for node in ("nudge", "reject_mixed_turn", "accept_answer", "run_searches"):
         g.add_conditional_edges(node, _after("check_limits"), ["check_limits", "finalize"])
+    return g
+
+
+def build_graph():
+    """The stateless graph: no checkpointer, one question per invocation."""
+    g = graph_builder()
     g.add_edge("finalize", END)
     return g.compile()
 
@@ -345,22 +379,22 @@ def graph_dot(executed: set[str] = frozenset()) -> str:
     return "\n".join(lines + ["}"])
 
 
-def ask_langgraph(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
-    mode: str = "hybrid", reranker: Reranker | None = None, top_k: int = 5, candidates: int = 20, rrf_k: int = 60,
-    agent: AgentConfig = AgentConfig(), generation: Generation = "mock", settings: Settings | None = None,
-    model_client: ModelClient | None = None, chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
-    recursion_limit: int | None = None, retrieval_backend: RetrievalBackend | None = None,
-) -> LangGraphResult:
-    """Answer one question with the LangGraph pipeline. ``generation="mock"`` routes ChatAnthropic's transport to
-    ``AgenticMockClient`` (offline); ``model_client`` replaces the transport (replay, recording); ``"live"``
-    without one uses ChatAnthropic's own Anthropic client (RAG timeout, ``RAG_MAX_RETRIES``).
+def turn_state(task: str) -> dict[str, Any]:
+    """Everything that belongs to one question: its messages, trajectory, evidence, counters and verdict."""
+    return {
+        "messages": [HumanMessage(task)], "searches": [], "delivered": [], "pending": [], "seen": {}, "hits": [],
+        "answer": None, "llm_calls": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "latency_ms": 0.0,
+        "retrieval_ms": 0.0, "stop_reason": None, "nudged": False, "termination": "", "error": "", "note": "",
+        "verdict": None}
 
-    ``retrieval_backend`` replaces in-process retrieval (the default) with another implementation of the retrieval
-    boundary, such as ``mcp_retrieval.client.McpRetrieval``. Its preflight runs before the first model call; a
-    failure is never silently replaced by local retrieval."""
-    started = time.perf_counter()
-    settings = settings or Settings.from_env()
+
+def make_deps(
+    client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *, mode: str,
+    reranker: Reranker | None, top_k: int, candidates: int, rrf_k: int, agent: AgentConfig, generation: Generation,
+    settings: Settings, model_client: ModelClient | None, chunking: ChunkingConfig, collection: str,
+    retrieval_backend: RetrievalBackend | None, started: float,
+) -> GraphDeps:
+    """The runtime context of one invocation: services are built here and never enter the (checkpointed) state."""
     if model_client is None and generation == "mock":
         model_client = AgenticMockClient()
     model = chat_model(settings, transport=model_client)
@@ -369,34 +403,68 @@ def ask_langgraph(
         search = local_search(client, embedder, scenario, mode, top_k, candidates, reranker, rrf_k, chunking, collection)
     else:
         search = retrieval_backend.search
-    deps = GraphDeps(question, scenario, doc_types, agent, dict(
+    return GraphDeps(question, scenario, doc_types, agent, dict(
         mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k, reranker=reranker), search,
         agent_chain(model), settings, generation, model_client.model if model_client else settings.model, started)
-    state: AgentState = {
-        "messages": [HumanMessage(task_message(question, doc_types))], "searches": [], "delivered": [],
-        "pending": [], "seen": {}, "hits": [], "answer": None, "llm_calls": 0, "tool_calls": 0, "input_tokens": 0,
-        "output_tokens": 0, "latency_ms": 0.0, "retrieval_ms": 0.0, "stop_reason": None, "nudged": False,
-        "termination": "", "error": "", "note": "", "result": None}
+
+
+def stream_graph(graph: Any, graph_input: Any, config: dict[str, Any], deps: GraphDeps, events: list[dict[str, Any]],
+                 state: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Run ``graph`` and log one event per node update; returns the last state values and a recursion-limit
+    error ('' if none). A pause for human review is logged as ``__interrupt__``."""
+    with tracing_context(enabled=False):
+        try:
+            for mode_, chunk in graph.stream(graph_input, config, context=deps, stream_mode=["updates", "values"]):
+                if mode_ == "values":
+                    state = chunk
+                else:
+                    for node, update in chunk.items():
+                        detail = (update.get("note", "") if isinstance(update, dict)
+                                  else "paused: waiting for a human decision")
+                        events.append({"step": len(events) + 1, "node": node, "detail": detail})
+        except GraphRecursionError:
+            error = f"generation failed: graph recursion limit {config['recursion_limit']} reached"
+            events.append({"step": len(events) + 1, "node": "recursion_limit", "detail": error})
+            return state, error
+    return state, ""
+
+
+def recursion_backstop(agent: AgentConfig) -> int:
+    return 4 * agent.max_llm_calls + 10  # backstop only; AgentConfig limits decide
+
+
+def ask_langgraph(
+    client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
+    mode: str = "hybrid", reranker: Reranker | None = None, top_k: int = 5, candidates: int = 20, rrf_k: int = 60,
+    agent: AgentConfig = AgentConfig(), generation: Generation = "mock", settings: Settings | None = None,
+    model_client: ModelClient | None = None, chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    recursion_limit: int | None = None, retrieval_backend: RetrievalBackend | None = None,
+) -> LangGraphResult:
+    """Answer one question with the LangGraph pipeline (stateless: no checkpointer, no memory). ``generation="mock"``
+    routes ChatAnthropic's transport to ``AgenticMockClient`` (offline); ``model_client`` replaces the transport
+    (replay, recording); ``"live"`` without one uses ChatAnthropic's own Anthropic client (RAG timeout,
+    ``RAG_MAX_RETRIES``).
+
+    ``retrieval_backend`` replaces in-process retrieval (the default) with another implementation of the retrieval
+    boundary, such as ``mcp_retrieval.client.McpRetrieval``. Its preflight runs before the first model call; a
+    failure is never silently replaced by local retrieval."""
+    started = time.perf_counter()
+    settings = settings or Settings.from_env()
+    deps = make_deps(client, embedder, scenario, question, mode=mode, reranker=reranker, top_k=top_k,
+                     candidates=candidates, rrf_k=rrf_k, agent=agent, generation=generation, settings=settings,
+                     model_client=model_client, chunking=chunking, collection=collection,
+                     retrieval_backend=retrieval_backend, started=started)
+    state = turn_state(task_message(question, deps.doc_types))
     events: list[dict[str, Any]] = []
     error = (retrieval_backend.preflight() if retrieval_backend else
              preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection))
     if error:
         return _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)  # no model call
-    limit = recursion_limit or 4 * agent.max_llm_calls + 10  # backstop only; AgentConfig limits decide
-    with tracing_context(enabled=False):
-        try:
-            for mode_, chunk in GRAPH.stream(state, {"recursion_limit": limit}, context=deps,
-                                             stream_mode=["updates", "values"]):
-                if mode_ == "values":
-                    state = chunk
-                else:
-                    for node, update in chunk.items():
-                        events.append({"step": len(events) + 1, "node": node, "detail": update.get("note", "")})
-        except GraphRecursionError:
-            error = f"generation failed: graph recursion limit {limit} reached"
-            events.append({"step": len(events) + 1, "node": "recursion_limit", "detail": error})
-            state = state | {"result": _result(state, deps, "recursion_limit", error)}
-    result = state["result"]
+    limit = recursion_limit or recursion_backstop(agent)
+    state, error = stream_graph(GRAPH, state, {"recursion_limit": limit}, deps, events, state)
+    if error:
+        state = state | {"termination": "recursion_limit", "error": error}
+    result = _result(state, deps, state["termination"], state["error"])
     result.events = events
     return _with_backend(result, retrieval_backend)
 

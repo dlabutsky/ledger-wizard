@@ -222,3 +222,31 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
                                 retrieval_backend=backend)
     local = ask_langgraph(client, embedder, s, question, top_k=1, reranker=reranker, settings=Settings())
     assert _behaviour(result_json(via_mcp)) == _behaviour(result_json(local)) and via_mcp.verified
+
+
+def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranker, monkeypatch, tmp_path):
+    """Checkpoint 12: two turns and a review pause over the real Qdrant server, real BGE vectors and the real
+    cross-encoder, checkpointed in a temporary SQLite file that is closed and reopened between steps."""
+    import anthropic
+
+    from ledger_wizard.config import Settings
+    from ledger_wizard.rag.conversation import ThreadConfig, ask_in_thread, decide_review, new_thread_id, open_store
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: pytest.fail("no API client"))
+    client, e, col = env
+    a = load_scenario("a_normal")
+    index_scenario(client, e, a, collection=col)
+    config, db, tid = ThreadConfig(reranker=reranker.model_name, collection=col), tmp_path / "c.sqlite", new_thread_id()
+    with open_store(db) as saver:
+        first = ask_in_thread(saver, tid, client, e, a, "What is the total of invoice SI-0042?", config, new=True,
+                              reranker=reranker, settings=Settings())
+    with open_store(db) as saver:
+        paused = ask_in_thread(saver, tid, client, e, a, "How much has been paid?", config, review=True,
+                               reranker=reranker, settings=Settings())
+    assert (first.status, first.result.citation_state, paused.status, paused.turn) == (
+        "completed", "verified", "paused", 2)
+    with open_store(db) as saver:
+        done = decide_review(saver, tid, a, config, {"thread_id": tid, "turn": 2, "decision": "approve",
+                                                     "review_id": paused.review["review_id"]},
+                             checkpoint_id=paused.checkpoint_id, settings=Settings())
+    assert (done.status, done.published, [h["turn"] for h in done.history]) == ("approved", True, [1, 2])

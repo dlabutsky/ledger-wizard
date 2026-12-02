@@ -27,6 +27,7 @@ MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
 STANDARD, AGENTIC, LANGGRAPH = list(app.PIPELINE_LABELS)
 AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
 LOCAL_BACKEND, MCP_BACKEND = list(app.BACKEND_LABELS)
+STATELESS, STATEFUL = list(app.MEMORY_LABELS)
 SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
 
 
@@ -68,13 +69,14 @@ def ui(monkeypatch):
     st.columns.side_effect = lambda spec: [col] * spec
     env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
                           result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
-                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND,
+                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND, memory=STATELESS,
                           boxes={"Rerank": True, "I": False}, question="What is due?",
                           numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
                           model_cached=True, reranker_cached=True, load_error=None)
     st.text_input.side_effect = lambda label, **kw: env.question
     st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline,
-                                                         "Retrieval backend": env.backend}.get(label, env.generation)
+                                                         "Retrieval backend": env.backend,
+                                                         "Memory": env.memory}.get(label, env.generation)
     st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
     st.button.side_effect = lambda label, **kw: env.clicks
     col.number_input.side_effect = lambda label, **kw: env.numbers[label]

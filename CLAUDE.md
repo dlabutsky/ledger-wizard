@@ -39,11 +39,19 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   the accounting agent only. RAG live calls use `RAG_TIMEOUT_S` (60) / `RAG_MAX_RETRIES` (0); the agent keeps the
   SDK defaults. Keep the RAG system prompt unchanged unless asked: the live baseline replays byte for byte (a test
   pins its hash).
-- LangChain/LangGraph live only in `rag/langchain_model.py` and `rag/langgraph_agentic.py` (beside `agentic.py`, which
-  stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
+- LangChain/LangGraph live only in `rag/langchain_model.py`, `rag/langgraph_agentic.py` and `rag/conversation.py`
+  (beside `agentic.py`, which stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
   `finalize`; do not duplicate their rules. Application limits are checked in `check_limits`; the recursion limit is
   only a backstop. LangSmith tracing stays off (`tracing_context(enabled=False)`, pytest `-p no:langsmith_plugin`).
-  No checkpointers, memory, human-in-the-loop, LangSmith cloud or MCP yet.
+  No LangSmith cloud, cross-thread store, vector memory or LLM summarization.
+- Graph state (`AgentState`, `ConversationState`) holds only JSON-compatible values plus LangChain messages; convert
+  at node boundaries (`rag/graph_state.py`). Runtime services stay in `GraphDeps`, never in state. Checkpoints use the
+  strict serializer (`conversation.strict_serde`, no pickle). The stateless `ask_langgraph` (no checkpointer) is the
+  default and the evaluation reference; stateful mode is opt-in (`conversation.ask_in_thread` / `decide_review`).
+  Memory = last 4 published answered QA pairs (≤ 3,000 chars), context only, never evidence; each turn resets
+  per-question state; a resume never calls the model or retrieval. Threads are bound (`thread_binding`) and checked
+  before continue/resume. Human decisions come only from the host, never the model; approval cannot make a failed
+  candidate publishable. Checkpoint DBs live in `~/.ledgerwizard/memory` (`LEDGERWIZARD_MEMORY_DB`), never in Git.
 - `mcp_retrieval/` (MCP server, client, contract, CLI): the server uses only `retrieval`/`ingestion` and is bound to
   one scenario by its startup arguments (never by tool arguments); read-only; stdio only; logs to stderr; never
   reindexes a server collection or downloads models. The client validates every result (schema, scenario, filter,
@@ -211,7 +219,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   (in-memory index, dense/hybrid), BM25 over Qdrant uses class metadata, `HF_HUB_OFFLINE` is set before model code,
   `server.missing_models` drives Streamlit MCP readiness; stdio tests prove no server process outlives failed
   discovery, timeouts or failed runs. External hosts (Claude Desktop/Code) are not verified, config examples only.
-- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
-  Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
-- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
+- Checkpoint 12 (Memory, Persistence and Human-in-the-loop; branch feature/memory-hitl): implemented, awaiting
+  review (not merged, not tagged). JSON-compatible graph state (`rag/graph_state.py`); `rag/conversation.py`: SQLite
+  checkpointer (langgraph-checkpoint-sqlite 3.1.3, strict serializer), threads with binding, bounded memory,
+  `human_review` interrupt + `publish`, typed `HumanDecision`; Streamlit stateful view (LangGraph, Memory selector);
+  per-run live consent for the accounting agent (`consent_key`/`spend_consent`). Tests: `test_unit_conversation.py`,
+  `test_unit_app_conversation.py`, demos A/B/C in `test_conversation_demos.py`, one smoke test. Docs:
+  docs/MEMORY_HITL.md. Regression outputs (`*_checkpoint-12_*`) in `~/.ledgerwizard/rag_eval`.
+- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
+  one-run confirmation in the sidebar.
+- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

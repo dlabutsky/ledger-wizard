@@ -12,6 +12,9 @@ What LangChain does here, and what it does not:
   request against them, so a framework change that dropped or altered one would fail loudly instead of silently.
 * The HTTP step (``_create``) can be handed to a project ``ModelClient``: the offline stand-in, a recorded-response
   replay, or a recorder. Without one, ChatAnthropic's own Anthropic client sends the request (live).
+* Adapter dependency: ``_create`` is a non-public ChatAnthropic method. Overriding it ties this adapter to the
+  installed ``langchain-anthropic`` implementation; the locked versions and the adapter tests (including an
+  SDK-level transport test) detect a breaking change but do not remove the dependency.
 
 Known request differences from the native loop: a resent ``tool_use`` block carries the ``caller`` field the API
 returned (``{"type": "direct"}``); key order inside blocks differs. Message order and content are otherwise the same

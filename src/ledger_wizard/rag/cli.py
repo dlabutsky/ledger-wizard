@@ -22,6 +22,7 @@ Reports are written outside Git (default ~/.ledgerwizard/rag_eval).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -119,11 +120,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{q['id']}: behaviour {q['behaviour']}, requests {q['requests']}"
                   + (f" ({', '.join(q['behaviour_differences'])})" if q["behaviour_differences"] else ""))
         c = out["counts"]
-        print(f"behavioural parity {c['behavioural_parity']}/{out['compared']} | requests identical "
-              f"{c['requests_identical']}, equal after normalization {c['requests_equal_after_normalization']}, "
+        print(f"behavioural parity {c['behavioural_parity']}/{out['compared']} | request payloads structurally "
+              f"identical {c['requests_structurally_identical']}, equal after documented normalization "
+              f"{c['requests_equal_after_documented_normalization']}, "
               f"different {c['requests_different']}")
         if args.save:
-            target = args.report.with_name(args.report.stem + ".langgraph-parity.json")
+            stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S")  # never overwrite an earlier result
+            target = args.report.with_name(f"{args.report.stem}.langgraph-parity-{stamp}.json")
             target.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"saved {target}")
         return 0 if c["behavioural_parity"] == out["compared"] else 1

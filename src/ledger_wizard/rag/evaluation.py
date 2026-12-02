@@ -5,7 +5,9 @@
 * Every model call is recorded through ``RecordingClient``: the exact request (system prompt, messages,
   tools; never credentials or headers) and the raw response or exception.
 * A run stops before a question that could exceed the call limit or, by a conservative *estimate* from the
-  configured prices, the cost limit (live), and on the first API exception; failed questions are never retried
+  configured prices, the cost limit (live), and on the first API exception or model-integration failure (such as
+  LangChain request construction or response conversion, which the recorder may not see); failed questions are
+  never retried
   and live clients make no automatic SDK retries (``sdk_max_retries`` = 0). The cost guard is an estimate, not
   a provider billing limit. Partial and failed runs are saved too.
 * Reports go outside Git (``~/.ledgerwizard/rag_eval`` by default).
@@ -26,7 +28,8 @@
 * ``parity_report`` feeds the model responses recorded by a *native* agentic run through ChatAnthropic and the
   LangGraph graph (no API) and compares behaviour (answers, statuses, citation verdicts, searches, retrieved and
   delivered evidence, termination, counts) separately from request reproduction (LangChain serializes some
-  blocks differently, so requests are compared exactly and after a documented normalization).
+  blocks differently, so request payloads are compared as structurally identical JSON and, failing that, after
+  the documented normalization; neither is a byte-identical HTTP request).
 * ``run_comparison`` runs both pipelines under a normal (top-k 5) and a restricted (top-k 1) retrieval setting
   with the same model, retrieval mode, reranking and candidate depth, and saves the reports plus a summary. A
   previously recorded, compatible Standard RAG report can stand in for the normal standard run (not re-run).
@@ -304,10 +307,17 @@ def run_evaluation(
             report["questions"].append(dataclasses.asdict(q) | {"result": result_json(res),
                                                                 "model_calls": recorder.calls})
             report["api_calls"] += len(recorder.calls) if config.generation == "live" else 0
-            report["total_estimated_cost_usd"] = round(
-                report["total_estimated_cost_usd"] + (res.generation.est_cost_usd if res.generation else 0.0), 6)
+            # Usage of every recorded response counts, also one the pipeline failed to convert afterwards.
+            recorded = [c["response"]["usage"] for c in recorder.calls if "response" in c]
+            recorded_cost = settings.estimate_cost(sum(u["input_tokens"] for u in recorded),
+                                                   sum(u["output_tokens"] for u in recorded))
+            report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + max(
+                res.generation.est_cost_usd if res.generation else 0.0, recorded_cost), 6)
             if any("error" in c for c in recorder.calls):
                 report["stopped"] = f"API error on {q.id}: {recorder.calls[-1]['error']}"
+                break
+            if getattr(res, "termination", "") == "api_error":  # failed outside the recorded call (LangChain layer)
+                report["stopped"] = f"model integration error on {q.id}: {res.error}"
                 break
         report["grading"] = grade(report["questions"], load_references(dataset))  # references only now
     except BaseException as exc:
@@ -449,15 +459,21 @@ def replay_report(
             "note": "exact = identical model request and identical outcome, answer and citation verdicts"}
 
 
+DIRECT_CALLER = {"type": "direct"}
+
+
 def normalize_request(request: dict[str, Any]) -> dict[str, Any]:
-    """A request with LangChain's known serialization differences removed, for comparison only: the ``caller``
-    field it echoes on resent ``tool_use`` blocks, and a single text block it sends as a plain string."""
+    """A request payload with exactly LangChain's two documented serialization differences removed, for comparison
+    only: the ``caller: {"type": "direct"}`` field it echoes on a resent assistant ``tool_use`` block, and an
+    assistant turn of a single text block sent as a plain string. Any other ``caller`` value or extra field stays,
+    so it shows up as a request difference."""
     messages = []
     for m in request["messages"]:
         content = m["content"]
         if m["role"] == "assistant":
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-            content = [{k: v for k, v in b.items() if k != "caller"} for b in blocks]
+            content = [{k: v for k, v in b.items() if not (k == "caller" and b.get("type") == "tool_use"
+                                                           and v == DIRECT_CALLER)} for b in blocks]
         messages.append({"role": m["role"], "content": content})
     return {"system": request["system"], "messages": messages, "tools": request["tools"]}
 
@@ -485,8 +501,9 @@ def parity_report(
 
     Per question: ``behaviour`` is ``parity`` when answer, status, citation verdicts, every search (query, filter,
     status, hits, new/already-shown/omitted/undelivered evidence), delivered evidence, termination and call counts
-    match the recording. ``requests`` is ``identical`` (byte-for-byte as JSON objects), ``equal_after_normalization``
-    (only LangChain's known serialization differences, see ``normalize_request``) or ``different``. Tool schemas
+    match the recording. ``requests`` compares the recorded request payloads (system, messages, tools) as parsed
+    JSON: ``structurally_identical`` (equal JSON values; key order and HTTP bytes are not compared),
+    ``equal_after_documented_normalization`` (only the differences ``normalize_request`` removes) or ``different``. Tool schemas
     and the system prompt are compared on their own. The native replay contract (``replay_report``) is unchanged."""
     if report["config"].get("pipeline") != "agentic":
         raise ValueError("parity needs a native Agentic RAG report (config.pipeline == 'agentic')")
@@ -503,9 +520,9 @@ def parity_report(
         native = [c["request"] for c in recorded]
         graph = [c["request"] for c in recorder.calls]
         if graph == native:
-            requests = "identical"
+            requests = "structurally_identical"
         elif [normalize_request(r) for r in graph] == [normalize_request(r) for r in native]:
-            requests = "equal_after_normalization"
+            requests = "equal_after_documented_normalization"
         else:
             requests = "different"
         results.append({
@@ -516,8 +533,9 @@ def parity_report(
             "model_calls": [len(native), len(graph)], "events": [ev["node"] for ev in res.events],
         })
     counts = {"behavioural_parity": sum(r["behaviour"] == "parity" for r in results),
-              "requests_identical": sum(r["requests"] == "identical" for r in results),
-              "requests_equal_after_normalization": sum(r["requests"] == "equal_after_normalization" for r in results),
+              "requests_structurally_identical": sum(r["requests"] == "structurally_identical" for r in results),
+              "requests_equal_after_documented_normalization": sum(
+                  r["requests"] == "equal_after_documented_normalization" for r in results),
               "requests_different": sum(r["requests"] == "different" for r in results)}
     return {"compared": len(results), "counts": counts, "questions": results,
             "note": "behavioural parity is not request reproduction: LangChain serializes some request blocks "

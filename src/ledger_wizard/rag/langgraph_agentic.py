@@ -5,7 +5,7 @@ The native loop in ``agentic.py`` stays the reference. This module expresses the
     START → check_limits ─(limit hit)──────────────────────────────────────────────→ finalize → END
                  │ (ok)
                  ▼
-            call_model ─(API error / cut off)──────────────────────────────────────→ finalize
+            call_model ─(API error / cut off / malformed tool call)─────────────────→ finalize
                  │ route_tool_calls (conditional edge)
                  ├─ no tool call ──→ nudge ──(second time)───────────────────────→ finalize
                  ├─ search + submit in one turn → reject_mixed_turn ───→ check_limits
@@ -173,6 +173,9 @@ def call_model(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]
     }
     if stop == "max_tokens":
         update |= {"termination": "max_tokens", "error": "generation failed: a response was cut off at max_tokens"}
+    elif ai.invalid_tool_calls:  # LangChain could not parse a tool call: run none of the turn's calls
+        bad = "; ".join(f"{c.get('name')!r}: {c.get('error') or 'unparsable arguments'}" for c in ai.invalid_tool_calls)
+        update |= {"termination": "invalid_tool_call", "error": f"generation failed: malformed tool call(s): {bad}"}
     return update
 
 

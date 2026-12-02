@@ -640,7 +640,7 @@ TERMINATION_LABEL = {
     "submitted": "the model submitted an answer", "max_llm_calls": "model call limit reached",
     "token_budget": "API token budget reached", "max_tokens": "a response was cut off at max_tokens",
     "no_tool_call": "the model stopped without answering", "api_error": "API error",
-    "retrieval_failed": "retrieval failed",
+    "retrieval_failed": "retrieval failed", "invalid_tool_call": "the model returned a malformed tool call",
 }
 
 

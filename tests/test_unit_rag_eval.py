@@ -604,6 +604,19 @@ def test_normalize_request_removes_only_langchain_serialization_differences():
         {"role": "assistant", "content": [{"type": "tool_use", "id": "t"}]}]}
 
 
+@pytest.mark.parametrize("block", [
+    {"type": "tool_use", "id": "t", "caller": {"type": "code_execution_20250825"}},  # unexpected caller value
+    {"type": "tool_use", "id": "t", "caller": {"type": "direct", "tool_id": "x"}},  # extra field inside it
+    {"type": "text", "text": "x", "caller": {"type": "direct"}},  # caller on a block that is not tool use
+    {"type": "tool_use", "id": "t", "caller": {"type": "direct"}, "extra": 1},  # another unexpected field
+])
+def test_unexpected_caller_values_and_fields_stay_visible(block):
+    normalized = evaluation.normalize_request({"system": "s", "tools": [], "messages": [
+        {"role": "assistant", "content": [block]}]})["messages"][0]["content"][0]
+    assert normalized != {k: v for k, v in block.items() if k not in ("caller", "extra")}
+    assert ("caller" in normalized) == (block.get("caller") != {"type": "direct"} or block["type"] != "tool_use")
+
+
 def parity(report):
     return evaluation.parity_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
 
@@ -611,8 +624,8 @@ def parity(report):
 def test_parity_separates_behaviour_from_request_reproduction(tmp_path, dataset, stubbed):
     native, _ = run(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
     out = parity(json.loads(json.dumps(native)))
-    assert out["counts"] == {"behavioural_parity": 2, "requests_identical": 2, "requests_equal_after_normalization": 0,
-                             "requests_different": 0}
+    assert out["counts"] == {"behavioural_parity": 2, "requests_structurally_identical": 2,
+                             "requests_equal_after_documented_normalization": 0, "requests_different": 0}
     q = out["questions"][0]
     assert (q["tools_identical"], q["system_identical"], q["model_calls"]) == (True, True, [3, 3])
     assert q["events"][:3] == ["check_limits", "call_model", "run_searches"]
@@ -621,7 +634,7 @@ def test_parity_separates_behaviour_from_request_reproduction(tmp_path, dataset,
         for m in call["request"]["messages"]:
             if m["role"] == "assistant":
                 m["content"][0]["caller"] = {"type": "direct"}
-    assert parity(echoed)["questions"][0]["requests"] == "equal_after_normalization"
+    assert parity(echoed)["questions"][0]["requests"] == "equal_after_documented_normalization"
     changed = json.loads(json.dumps(native))
     changed["questions"][0]["model_calls"][0]["request"]["system"] = "another prompt"
     changed["questions"][1]["result"]["answer"]["answer"] = "something else"
@@ -640,10 +653,10 @@ def test_parity_needs_a_native_agentic_report(tmp_path, dataset, stubbed):
 
 
 def test_cli_parity(cli_env, capsys, monkeypatch):
-    out = {"compared": 2, "counts": {"behavioural_parity": 2, "requests_identical": 0,
-                                     "requests_equal_after_normalization": 2, "requests_different": 0},
+    out = {"compared": 2, "counts": {"behavioural_parity": 2, "requests_structurally_identical": 0,
+                                     "requests_equal_after_documented_normalization": 2, "requests_different": 0},
            "questions": [{"id": "a", "behaviour": "parity", "behaviour_differences": [],
-                          "requests": "equal_after_normalization"},
+                          "requests": "equal_after_documented_normalization"},
                          {"id": "b", "behaviour": "different", "behaviour_differences": ["answer"],
                           "requests": "different"}]}
     seen = []
@@ -651,9 +664,10 @@ def test_cli_parity(cli_env, capsys, monkeypatch):
                         seen.append(reranker) or out)
     assert cli.main(["parity", str(cli_env.report), "--save"]) == 0
     text = capsys.readouterr().out
-    assert "a: behaviour parity, requests equal_after_normalization" in text and "b: behaviour different" in text
-    assert "behavioural parity 2/2 | requests identical 0, equal after normalization 2" in text
-    assert seen == [RERANKER] and (cli_env.report.parent / "saved.langgraph-parity.json").exists()
+    assert "a: behaviour parity, requests equal_after_documented_normalization" in text
+    assert "behavioural parity 2/2 | request payloads structurally identical 0, equal after documented " \
+           "normalization 2" in text and "b: behaviour different" in text
+    assert seen == [RERANKER] and len(list(cli_env.report.parent.glob("saved.langgraph-parity-*.json"))) == 1
     out["counts"]["behavioural_parity"] = 1
     assert cli.main(["parity", str(cli_env.report)]) == 1
 
@@ -668,3 +682,34 @@ def test_cli_parity(cli_env, capsys, monkeypatch):
 def test_cli_langgraph_runs_use_the_offline_stand_in(cli_env):
     cli.main(["run", "--pipeline", "langgraph"])
     assert cli_env.runs[0][3].pipeline == "langgraph" and isinstance(cli_env.runs[0][4], agentic.AgenticMockClient)
+
+
+# --------------------------------------------- model-integration failures stop the run (review F3)
+
+
+def test_a_request_construction_failure_stops_a_langgraph_run(tmp_path, dataset, stubbed, monkeypatch):
+    from ledger_wizard.rag import langchain_model
+    monkeypatch.setattr(langchain_model, "inference_options", lambda settings: {"max_tokens": -1})  # never matches
+    report, path = run(tmp_path, dataset, RunConfig(pipeline="langgraph", generation="live", max_cost_usd=1.0),
+                       factory=FakeLiveClient)
+    assert len(report["questions"]) == 1 and report["questions"][0]["model_calls"] == []  # failed before the recorder
+    assert report["stopped"].startswith("model integration error on q-total: generation failed: ValueError: "
+                                        "request options changed") and path.exists()
+
+
+def test_a_response_conversion_failure_keeps_the_recorded_response_and_its_cost(tmp_path, dataset, stubbed,
+                                                                                monkeypatch):
+    from ledger_wizard.rag.langchain_model import ProjectChatAnthropic
+
+    def broken(self, data, **kwargs):
+        raise TypeError("unexpected response shape")
+
+    monkeypatch.setattr(ProjectChatAnthropic, "_format_output", broken)
+    report, _ = run(tmp_path, dataset, RunConfig(pipeline="langgraph", generation="live", max_cost_usd=1.0),
+                    factory=FakeLiveClient)
+    (q,) = report["questions"]
+    assert "response" in q["model_calls"][0] and "error" not in q["model_calls"][0]  # the API call itself succeeded
+    assert report["stopped"] == ("model integration error on q-total: generation failed: TypeError: unexpected "
+                                 "response shape")
+    assert report["api_calls"] == 1 and report["total_estimated_cost_usd"] == pytest.approx(
+        Settings().estimate_cost(1200, 80))  # usage of the recorded response, not lost with the conversion

@@ -9,7 +9,8 @@ from contextlib import contextmanager
 
 import pytest
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableLambda
 from test_unit_agentic import INV, QUESTION, STMT, Model, answer, index, search, tool_results, use  # noqa: F401
 from test_unit_agentic import run as native_run
 from test_unit_rag import INVOICE, SCENARIO, message
@@ -216,3 +217,46 @@ def test_graph_views_are_generated_locally():
     assert '"call_model" [label="call_model", style="rounded,filled"' in dot
     assert '"__start__" -> "check_limits";' in dot and '"call_model" -> "nudge" [style=dashed];' in dot
     assert '"nudge" [label="nudge"];' in graph_dot()
+
+
+# ------------------------------------------------------------- malformed tool calls (review F2)
+
+
+def scripted_chain(monkeypatch, *replies):
+    """Replace the LCEL chain with one that returns prepared AIMessages (LangChain-level malformed tool calls cannot
+    come out of a non-streamed Anthropic response, so they are built directly)."""
+    queue = list(replies)
+    monkeypatch.setattr(langgraph_agentic, "agent_chain", lambda model: RunnableLambda(lambda inputs: queue.pop(0)))
+
+
+def ai(tool_calls=(), invalid=(), usage=(10, 5)):
+    return AIMessage(content="", tool_calls=list(tool_calls), invalid_tool_calls=list(invalid),
+                     usage_metadata={"input_tokens": usage[0], "output_tokens": usage[1],
+                                     "total_tokens": sum(usage)},
+                     response_metadata={"stop_reason": "tool_use"})
+
+
+BROKEN = {"type": "invalid_tool_call", "name": "search_documents", "args": '{"query": ', "id": "t9",
+          "error": "Unterminated string"}
+
+
+def test_malformed_tool_calls_end_the_run_as_a_generation_failure(index, monkeypatch):
+    scripted_chain(monkeypatch, ai(invalid=[BROKEN]))
+    r = graph(Model())
+    assert (r.outcome, r.termination, r.answer) == ("generation_failed", "invalid_tool_call", None)
+    assert r.error == "generation failed: malformed tool call(s): 'search_documents': Unterminated string"
+    assert (r.llm_calls, r.generation.input_tokens, r.generation.output_tokens) == (1, 10, 5)  # usage still counted
+    assert nodes(r) == ["check_limits", "call_model", "finalize"]  # not treated as a text-only turn (no nudge)
+
+
+def test_the_valid_part_of_a_malformed_turn_is_not_executed(index, monkeypatch):
+    index.results = {"a": [INV], "b": [STMT]}
+    scripted_chain(monkeypatch, ai([{"name": "search_documents", "args": {"query": "a", "doc_type": None},
+                                     "id": "t1", "type": "tool_call"}]),
+                   ai([{"name": "search_documents", "args": {"query": "b", "doc_type": None}, "id": "t2",
+                        "type": "tool_call"}], invalid=[BROKEN | {"name": None, "error": None}]))
+    r = graph(Model())
+    assert [c.query for c in index.calls] == ["a"] and [s.query for s in r.searches] == ["a"]
+    assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == []  # call 2 carried S1: delivered
+    assert (r.termination, r.llm_calls, r.generation.input_tokens) == ("invalid_tool_call", 2, 20)
+    assert r.error.endswith("None: unparsable arguments")

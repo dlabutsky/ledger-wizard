@@ -674,12 +674,21 @@ graph TD
   (`output_config`), `max_tokens` 2048, 60 s timeout, `RAG_MAX_RETRIES` (0). The tool schemas and system prompt reach
   the request unchanged. Every request is checked against the expected options, so a dropped or changed option
   fails loudly.
-- **Transport:**
-  - Mock, replay and evaluation route ChatAnthropic's HTTP step to a project `ModelClient`, so requests can be
-    recorded and replayed.
-  - In the UI's live mode ChatAnthropic's own Anthropic client sends the request.
+- **Transport:** there are two paths, both kept.
+  - **Project client path:** mock, replay and evaluation route ChatAnthropic's request step to a project
+    `ModelClient`, so requests can be recorded and replayed. Live evaluation uses the native `LiveClient`
+    (60 s timeout, no retries).
+  - **ChatAnthropic SDK path:** in the UI's live mode, ChatAnthropic's own Anthropic SDK client sends the request.
   - LangSmith tracing is switched off for every run, and the LangSmith pytest plugin is disabled. Nothing is sent
     to LangChain services.
+- **Adapter dependency:** `ProjectChatAnthropic` overrides `ChatAnthropic._create()`, a non-public method, to check
+  the inference options and to swap the transport. This ties the adapter to the installed `langchain-anthropic`
+  implementation. The locked versions and the adapter tests catch a breaking change, but they do not remove the
+  dependency.
+- **Malformed tool calls:** if LangChain reports `invalid_tool_calls`, the run ends as a generation failure
+  (`invalid_tool_call`). No call of that turn runs, including any valid ones. The response's usage is still
+  counted, and evidence its request carried still counts as delivered. The native loop is unchanged; it reads the
+  SDK's tool-use blocks directly.
 - **Request differences (unavoidable):**
   - A resent `tool_use` block carries the `caller` field the API returned (`{"type": "direct"}`).
   - An assistant turn consisting of a single text block is resent as a plain string.
@@ -700,12 +709,48 @@ graph TD
   and the graph with `ledger-wizard-rag-eval parity <report>`. Behavioural parity was 30/30: answers, statuses,
   citation verdicts, every search (query, filter, status, hits, new, already-shown, omitted and undelivered
   evidence), delivered evidence, termination, and model and tool call counts.
-- Requests were 0/30 byte-identical and 30/30 equal after removing the documented `caller` echo. The system prompt
-  and tool schemas were identical in every request.
+- Request payloads (system, messages, tools, compared as parsed JSON, not as HTTP bytes): 0/30 structurally
+  identical, 30/30 equal after documented normalization. The normalization removes only `caller: {"type":
+  "direct"}` on resent `tool_use` blocks; any other `caller` value or extra field stays visible as a difference.
+  The system prompt and tool schemas were structurally identical in every request.
+- **Both transport paths were tested offline:**
+  - The project client path is covered by the 30-question parity check, evaluation replay and the unit tests.
+  - The ChatAnthropic SDK path is covered by an integration test (`tests/test_langgraph_transport.py`). It runs a
+    full search-then-answer sequence through ChatAnthropic, the real Anthropic SDK client and its HTTP library
+    (`httpx2`); only the network is replaced, by a mock transport inside the SDK's own HTTP client. It checks:
+    - the system prompt, strict tool schemas and inference options;
+    - the resent `tool_use` block with its `caller` field, and the tool result;
+    - usage and stop reason;
+    - the 60 s timeout and that a failure is not retried;
+    - delivered evidence and citation checks.
+  - **Not yet verified live:** neither path has been run against the real API with LangGraph (TLS, authentication,
+    real model responses, server-side validation of the resent `caller` field).
 - The native replay contract is unchanged: all four live reports still replay 60/60 exact.
 - Unit tests run every graph path through both pipelines with the same script and require identical behaviour.
 - Framework-based orchestration made the control flow visible and inspectable. It added three dependencies plus 15
   transitive packages, a second request serialization, and an adapter layer. It does not improve answer accuracy.
+
+**Live verification plan (prepared, not run; needs separate authorization).** All three steps use the existing
+Haiku settings and limits (at most 6 model calls and 5 retrievals per question):
+1. **ChatAnthropic SDK path, one simple question.** In the 💬 tab, choose LangGraph, scenario A, live with consent,
+   and ask "What is the total due on invoice NW-118?".
+2. **ChatAnthropic SDK path, one multi-document question that needs searches and evidence delivery.** Same
+   setup, scenario FinBalance COV_PRO_Q1_0080, question "Which rent rolls are for Cedar Plaza, and what is the
+   total rent across them?".
+3. **Recorded evaluation path.** Run:
+   ```
+   uv run ledger-wizard-rag-eval run --pipeline langgraph --live --authorize-live-api-calls --ids a-outstanding-si0042 --max-calls 6 --max-cost 0.02
+   ```
+   then `replay` that report offline.
+
+At most 18 API calls. The runner's preflight bound is about $0.01 per question, so at most about $0.03; the 9.1
+agentic runs averaged about $0.0008 per question, so about $0.003 is expected.
+
+To inspect requests and responses without credentials:
+- Step 3 records each request payload and raw response in the report; headers and keys are never recorded.
+- For steps 1–2, the tab shows the searches, tool results, graph events and usage. For raw payloads, pass
+  ChatAnthropic a `http_client` with response event hooks that write only the request body and the response body
+  to `~/.ledgerwizard/rag_eval`. The API key travels only in request headers, so headers are never written.
 
 ## Roadmap
 

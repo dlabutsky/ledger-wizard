@@ -167,6 +167,12 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `ledger-wizard-rag-eval run --pipeline langgraph`, `parity <native agentic report>` (behaviour vs request
   reproduction; 30/30 parity, requests equal after removing the `caller` echo). Deps: langchain-core 1.8.5,
   langchain-anthropic 1.7.13, langgraph 1.2.25.
+  10.1 review fixes: offline SDK-transport test (`tests/test_langgraph_transport.py`, httpx2 MockTransport inside the
+  SDK's DefaultHttpxClient); `invalid_tool_calls` end the run (`invalid_tool_call`, no call of that turn runs); the
+  eval runner also stops on model-integration failures the recorder does not see (and counts recorded usage);
+  `normalize_request` removes only `caller == {"type": "direct"}` on tool_use blocks; terms: structurally identical
+  JSON payloads / equal after documented normalization / behavioural parity. `ProjectChatAnthropic` overrides the
+  non-public `ChatAnthropic._create()` (version-coupled adapter). Live verification planned, not run.
 - The accounting scope is frozen.
 - Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

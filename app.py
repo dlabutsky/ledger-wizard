@@ -56,6 +56,8 @@ from ledger_wizard.rag.conversation import (
 from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
 from ledger_wizard.mcp_retrieval.server import missing_models
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
+from ledger_wizard.rag.multi_agent import WORKFLOW, MultiAgentResult, ask_multi_agent, workflow_mermaid
+from ledger_wizard.rag.multi_agent_demos import DEMOS
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.observability import default_dir as default_telemetry_dir
 from ledger_wizard.observability import review_phases, span_rows, traces
@@ -683,6 +685,8 @@ PIPELINE_LABELS = {
     "Standard RAG (fixed pipeline: one retrieval with the question, one model call)": "standard",
     "Agentic RAG (the model writes its own searches, then answers)": "agentic",
     "LangGraph Agentic RAG (the same agent as an explicit LangGraph graph with ChatAnthropic)": "langgraph",
+    "Multi-agent review (opt-in, offline demonstration: researcher, reviewer and a deterministic supervisor)":
+        "multi_agent",
 }
 BACKEND_LABELS = {
     "Local (in-process retrieval)": "local",
@@ -1163,6 +1167,9 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
                 st.warning(problem)
             return
 
+    if pipeline == "multi_agent":
+        render_multi_agent(scenario, settings, client, chunking)
+        return
     if agentic:
         st.caption(f"The model may search up to {AGENT.max_searches} times (query and document-type filter of its "
                    f"choice) within {AGENT.max_llm_calls} model calls and an API token budget of "
@@ -1250,6 +1257,98 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
             _render_graph(result)
     else:
         _render_rag_result(result)
+
+
+# ------------------------------------------------------------------ multi-agent review (offline demonstration)
+
+MULTI_AGENT_KEY = "multi_agent_result"
+OWN_QUESTION = "Your question (offline stand-ins: mock researcher and mock reviewer)"
+PUBLISH_NOTE = "Reviewer approval is not proof of correctness and not a human approval."
+
+
+def multi_agent_usage_rows(result: MultiAgentResult) -> list[dict]:
+    return [{"Role": role, "Model calls": u["model_calls"], "Searches": u.get("searches", ""),
+             "Input tokens": u["input_tokens"], "Output tokens": u["output_tokens"], "Est. cost (USD)": u["est_cost_usd"]}
+            for role, u in result.usage_by_role.items()]
+
+
+def multi_agent_review_rows(result: MultiAgentResult) -> list[dict]:
+    return [{"Round": r["round"], "Decision": r.get("decision", "invalid"), "Explanation": r.get("explanation", ""),
+             "Missing evidence": "; ".join(r.get("missing_evidence", [])),
+             "Unsupported claims": "; ".join(r.get("unsupported_claims", [])),
+             "Revision feedback": r.get("revision_feedback", ""), "Problem": r.get("problem", "")}
+            for r in result.reviews]
+
+
+def render_multi_agent(scenario: Scenario, settings: Settings, client, chunking: ChunkingConfig) -> None:
+    st.caption("A researcher (the LangGraph agent above, unchanged) answers; a reviewer (a separate model role with "
+               "its own prompt and a strict submit_review tool) accepts, asks for one revision or holds; a "
+               "deterministic supervisor (plain code, not a model) decides. Limits are shared by both roles. Local "
+               "in-process retrieval only; no conversation threads or human-review interrupts.")
+    st.info("Offline demonstration: no API call. The researcher is a deterministic stand-in and the reviewer a "
+            "deterministic stand-in or scripted responses, so this shows orchestration (routing, the one revision, "
+            "the citation gate, the shared budget), not model intelligence or answer quality.")
+    demos = {f"Scripted: {d.title}": d for d in DEMOS if d.scenario == scenario.name}
+    choice = st.radio("Demonstration", [OWN_QUESTION, *demos], key=f"ma_demo_{scenario.name}")
+    demo = demos.get(choice)
+    if demo is None:
+        question = st.text_input("Question", key=f"ma_question_{scenario.name}").strip()
+    else:
+        question = demo.question
+        st.markdown(f"**Question:** {question} · scripted reviewer responses, expected end: `{demo.expected}`")
+    rerank = is_reranker_cached()
+    ready = is_model_cached()
+    if not ready:
+        st.info("The embedding model is not in the local cache. Allow its one-time download in the 🔎 Semantic "
+                "search tab.")
+    if st.button("Run the multi-agent workflow", type="primary", disabled=not ready):
+        if not question:
+            st.warning("Enter a question.")
+        else:
+            try:
+                embedder, reranker = retrieval_models("local", "hybrid", rerank)
+            except Exception as exc:
+                st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
+            else:
+                kw = {"limits": demo.limits, "top_k": demo.top_k, "model_client": demo.client()} if demo else {}
+                result = ask_multi_agent(client, embedder, scenario, question, reranker=reranker, generation="mock",
+                                         settings=settings, chunking=chunking, **kw)
+                st.session_state[MULTI_AGENT_KEY] = {"scenario": scenario.name, "choice": choice,
+                                                     "question": question, "result": result}
+    stored = st.session_state.get(MULTI_AGENT_KEY)
+    if stored and (stored["scenario"], stored["choice"], stored["question"]) == (scenario.name, choice, question):
+        _render_multi_agent_result(stored["result"])
+
+
+def _render_multi_agent_result(result: MultiAgentResult) -> None:
+    if result.published:
+        st.success(f"**PUBLISHED** (`{result.termination}`). {PUBLISH_NOTE}")
+        _render_answer(result)
+        _render_citations(result)
+    else:
+        st.error(f"**NOT PUBLISHED** (`{result.termination}`): {result.error}. The candidates below are kept for "
+                 "diagnostics only.")
+    st.markdown("**Route through the supervisor graph**")
+    st.graphviz_chart(graph_dot(set(result.route), WORKFLOW))
+    st.dataframe(graph_event_rows(result), hide_index=True)
+    for c in result.candidates:
+        with st.expander(f"Round {c['round']} candidate: {c['status'] or c['termination']} · citation check "
+                         f"{c['citation_state']} · {c['model_calls']} model call(s), {c['searches']} search(es)"):
+            st.markdown(f"> {c['answer'] or c['error']}")
+            if c["citation_problems"]:
+                st.error("Citation check: " + " ".join(c["citation_problems"]))
+            st.dataframe([{"Chunk": x["chunk_id"], "Quote": x["quote"], "Verified": x["verified"],
+                           "Problem": x["problem"]} for x in c["citation_checks"]], hide_index=True)
+    if result.reviews:
+        st.markdown("**Reviewer decisions and feedback**")
+        st.dataframe(multi_agent_review_rows(result), hide_index=True)
+    st.markdown("**Usage per role** (limits shared by both roles: " + ", ".join(
+        f"{k.replace('_', ' ')} {v:,}" for k, v in result.limits.items()) + ")")
+    st.dataframe(multi_agent_usage_rows(result), hide_index=True)
+    with st.expander("Structured handoffs between the roles"):
+        st.json(result.handoffs)
+    with st.expander("Mermaid source of the supervisor graph (generated locally)"):
+        st.code(workflow_mermaid(), language=None)
 
 
 # ------------------------------------------------------------------ evaluation & observability (read-only)

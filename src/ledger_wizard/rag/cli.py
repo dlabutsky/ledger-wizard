@@ -1,6 +1,6 @@
 """``ledger-wizard-rag-eval``: run, compare, replay or revalidate the RAG question-answering evaluation.
 
-    ledger-wizard-rag-eval run [--pipeline standard|agentic|langgraph] [--top-k 5] [--candidates 20] [--mode hybrid]
+    ledger-wizard-rag-eval run [--pipeline standard|agentic|langgraph|multi_agent] [--top-k 5] [--candidates 20] [--mode hybrid]
                                [--no-rerank] [--budget 3000] [--ids ID,ID] [--max-calls 15] [--max-cost 0.10]
                                [--max-llm-calls 6] [--max-searches 5] [--token-budget 30000] [--out-dir DIR]
     ledger-wizard-rag-eval compare [same options, without --pipeline/--top-k] [--baseline REPORT.json]
@@ -16,7 +16,8 @@
                                  [--max-cost 0.05] [--timeout 60] [--max-tokens 512] [--out-dir DIR]
                                  [--live --authorize-live-api-calls]   (LLM judge over saved answers; mock default)
 
-Mock generation is the default (Standard RAG: ``ExtractiveMockClient``; Agentic RAG: ``AgenticMockClient``).
+Mock generation is the default (Standard RAG: ``ExtractiveMockClient``; Agentic RAG: ``AgenticMockClient``;
+multi-agent: ``MultiAgentMockClient``, both roles).
 Retrieval uses the real embedding model and reranker over an in-memory Qdrant (never the server's
 collections). ``--max-calls``/``--max-cost`` cover the whole run (all new runs for ``compare``) and are checked
 before each question, not before each API call; the cost limit
@@ -145,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     shared.add_argument("--dataset", type=Path, default=DATASET)
     shared.add_argument("--out-dir", type=Path, default=None)
     run = sub.add_parser("run", parents=[shared], help="ask every dataset question once (mock by default)")
-    run.add_argument("--pipeline", choices=["standard", "agentic", "langgraph"], default="standard")
+    run.add_argument("--pipeline", choices=["standard", "agentic", "langgraph", "multi_agent"], default="standard")
     run.add_argument("--top-k", type=int, default=5)
     run.add_argument("--retrieval", choices=["local", "mcp"], default="local",
                      help="LangGraph only: retrieval in process or over the stdio MCP server")
@@ -282,6 +283,10 @@ def main(argv: list[str] | None = None) -> int:
     def make_model_client(pipeline: str = config.pipeline):
         if config.generation == "live":
             return LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=config.sdk_max_retries)
+        if pipeline == "multi_agent":
+            from ledger_wizard.rag.multi_agent import MultiAgentMockClient
+
+            return MultiAgentMockClient()
         return AgenticMockClient() if pipeline in ("agentic", "langgraph") else ExtractiveMockClient()
 
     reranker = load_reranker() if config.rerank else None

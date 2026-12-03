@@ -10,7 +10,8 @@ LedgerWizard is an AI-engineering project in two parts:
 
 **Status:** v0.11.0, adding evaluation and observability: provenance manifests, reconciled usage, local
 OpenTelemetry tracing, a bounded LLM-judge runner and two small authorized live experiments (previous release
-v0.10.0: durable LangGraph conversations with memory and human-in-the-loop review).
+v0.10.0: durable LangGraph conversations with memory and human-in-the-loop review). Checkpoint 14 (bounded
+multi-agent review) is on branch `feature/multi-agent`, awaiting review.
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -46,6 +47,10 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   and two resources. The LangGraph agent can use it in place of in-process retrieval while keeping evidence,
   budgets and citation checks in the host. A configuration example for external MCP hosts is included (not
   tested with one).
+- **Bounded multi-agent review (opt-in).** The LangGraph agent becomes a researcher whose answer a separate
+  reviewer model accepts, sends back once for revision, or holds. A deterministic supervisor (code, not a model)
+  decides; limits are shared by both roles. Offline demonstration in the app; see
+  [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md).
 - **Memory, persistence and human review (opt-in).** The LangGraph agent can run as a conversation thread:
   - SQLite checkpoints with JSON-only state;
   - a bounded history of published answers, which is never treated as evidence;
@@ -256,6 +261,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 | [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md) | framework implementation, transport paths, parity and live verification |
 | [docs/MCP.md](docs/MCP.md) | MCP server and client, roles, trust boundaries, local vs MCP retrieval, host configuration, verification |
 | [docs/MEMORY_HITL.md](docs/MEMORY_HITL.md) | threads, bounded memory, SQLite checkpoints, interrupt/resume review, consent, demos |
+| [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) | researcher, reviewer and deterministic supervisor; shared limits, demonstrations, prepared live check |
 | [docs/EVALS_OBSERVABILITY.md](docs/EVALS_OBSERVABILITY.md) | provenance manifests, usage accounting, metrics, annotations, judge, local OpenTelemetry tracing, live experiments, evaluator comparison |
 | [docs/EVALUATION_METHODOLOGY.md](docs/EVALUATION_METHODOLOGY.md) | replay verdicts, parity terms, scripted vs real evidence, prompt-injection boundaries, cost accounting |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | all known limitations and deferred work |
@@ -271,6 +277,8 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
    (v0.10.0).
 6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing, a
    live LangGraph + MCP verification and a live LLM judge compared with assistant reviews (v0.11.0).
+7. Bounded multi-agent review: researcher, reviewer and a deterministic supervisor with one revision and shared
+   limits (Checkpoint 14, in review; offline only).
 
 ## License
 

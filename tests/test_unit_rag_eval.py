@@ -607,6 +607,24 @@ def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dat
     assert replay(report)["counts"]["exact"] == 2
 
 
+def test_multi_agent_runs_share_the_report_format_budgets_and_exact_replay(tmp_path, dataset, stubbed):
+    from ledger_wizard.rag.multi_agent import REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT, MultiAgentMockClient
+
+    config = RunConfig(pipeline="multi_agent", max_llm_calls=10, max_searches=6, token_budget=40_000,
+                       context_budget=4000)
+    report, _ = run(tmp_path, dataset, config, factory=MultiAgentMockClient)
+    assert report["prompt_sha256"] == evaluation.sha256(agentic.AGENT_SYSTEM_PROMPT + 2 * chr(10) + REVIEWER_SYSTEM_PROMPT)
+    assert report["tool_sha256"] == evaluation.sha256(json.dumps([*agentic.TOOLS, REVIEW_TOOL], sort_keys=True))
+    assert report["manifest"]["recorded"]["agent"] == {"max_llm_calls": 10, "max_searches": 6, "token_budget": 40_000}
+    first = report["questions"][0]
+    assert first["result"]["pipeline"] == "multi_agent" and first["result"]["limits"]["max_model_calls"] == 10
+    assert [c["request"]["system"] == REVIEWER_SYSTEM_PROMPT for c in first["model_calls"]] == [False] * 3 + [True]
+    assert first["result"]["termination"] == "accepted" and first["result"]["llm_calls"] == 4
+    assert replay(report)["counts"]["exact"] == 2  # both roles replay from the one recorded transport
+    assert evaluation.recorded_manifest({k: v for k, v in report.items() if k != "manifest"})["recorded"]["agent"] == {
+        "max_llm_calls": 10, "max_searches": 6, "token_budget": 40_000}
+
+
 def test_normalize_request_removes_only_langchain_serialization_differences():
     request = {"system": "s", "tools": [1], "messages": [
         {"role": "user", "content": "q"},
@@ -695,6 +713,13 @@ def test_cli_parity(cli_env, capsys, monkeypatch):
 def test_cli_langgraph_runs_use_the_offline_stand_in(cli_env):
     cli.main(["run", "--pipeline", "langgraph"])
     assert cli_env.runs[0][3].pipeline == "langgraph" and isinstance(cli_env.runs[0][4], agentic.AgenticMockClient)
+
+
+def test_cli_multi_agent_runs_use_the_offline_stand_ins(cli_env):
+    from ledger_wizard.rag.multi_agent import MultiAgentMockClient
+
+    cli.main(["run", "--pipeline", "multi_agent", "--max-llm-calls", "10"])
+    assert cli_env.runs[0][3].pipeline == "multi_agent" and isinstance(cli_env.runs[0][4], MultiAgentMockClient)
 
 
 # --------------------------------------------- model-integration failures stop the run (review F3)

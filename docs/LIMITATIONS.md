@@ -113,5 +113,10 @@ The full list; the README shows a summary.
     - final-result snapshots in accounting replay.
 
     See EVALS_OBSERVABILITY.md.
+- Multi-agent review (see [MULTI_AGENT.md](MULTI_AGENT.md#trade-offs-and-limitations)):
+  - offline stand-ins and scripted demonstrations only; no live multi-agent run exists (a small one is prepared);
+  - reviewer approval is a second model's opinion, not proof of correctness and not a human approval. Both roles
+    share the model family and the excerpts, so their errors can be correlated;
+  - at least one extra model call per question; one revision at most; no MCP, memory or human-review integration.
 - Not built yet: human approval of accounting entries in the UI (RAG answers can be reviewed), a scenario CLI,
   document upload. Also out of scope: VAT, FX, accruals, fixed assets.

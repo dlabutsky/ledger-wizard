@@ -119,7 +119,8 @@ class RunConfig:
     generation: Generation = "mock"
     max_calls: int = 15  # API calls for the whole run (live)
     max_cost_usd: float = 0.10
-    pipeline: str = "standard"  # "standard" (one retrieval, one call), "agentic" (native loop) or "langgraph"
+    pipeline: str = "standard"  # "standard" (one retrieval, one call), "agentic" (native loop), "langgraph" or
+    # "multi_agent" (researcher + reviewer; the agentic limits below are then shared by both roles)
     max_llm_calls: int = 6  # agentic only: per-question limits (see rag/agentic.py)
     max_searches: int = 5
     token_budget: int = 30_000
@@ -128,6 +129,16 @@ class RunConfig:
 
 
 COMPARISON = {"normal": 5, "restricted": 1}  # retrieval setting -> top-k; everything else identical
+AGENTIC = ("agentic", "langgraph", "multi_agent")  # pipelines with model-directed search and per-question limits
+
+
+def pipeline_prompt_and_tools(pipeline: str) -> tuple[str, Any]:
+    """The system prompt(s) and tools a pipeline sends (fingerprinted in reports and manifests)."""
+    if pipeline == "multi_agent":  # imported here: the other pipelines never load it
+        from ledger_wizard.rag.multi_agent import REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT
+
+        return f"{AGENT_SYSTEM_PROMPT}\n\n{REVIEWER_SYSTEM_PROMPT}", [*TOOLS, REVIEW_TOOL]
+    return (AGENT_SYSTEM_PROMPT, TOOLS) if pipeline in AGENTIC else (SYSTEM_PROMPT, ANSWER_TOOL)
 
 
 def sha256(text: str) -> str:
@@ -238,6 +249,15 @@ def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, sc
                                  candidates=config["candidates"], rrf_k=config.get("rrf_k", 60), agent=agent,
                                  generation=generation, settings=settings, model_client=model_client,
                                  retrieval_backend=backend)
+    if pipeline == "multi_agent":  # imported here: the other pipelines never load it
+        from ledger_wizard.rag.multi_agent import MultiAgentLimits, ask_multi_agent
+
+        limits = MultiAgentLimits(config["max_llm_calls"], config["max_searches"], config["token_budget"],
+                                  config["context_budget"])
+        return ask_multi_agent(client, embedder, scenario, question, mode=config["mode"],
+                               reranker=reranker if config["rerank"] else None, top_k=config["top_k"],
+                               candidates=config["candidates"], rrf_k=config.get("rrf_k", 60), limits=limits,
+                               generation=generation, settings=settings, model_client=model_client)
     if pipeline in ("agentic", "langgraph"):
         agent = AgentConfig(config["max_llm_calls"], config["max_searches"], config["token_budget"],
                             config["context_budget"])
@@ -324,7 +344,8 @@ def rag_manifest(config: dict[str, Any], settings: Settings, scenarios: list[Sce
                  model: str | None = None) -> dict[str, Any]:
     """The provenance manifest of a RAG run with ``config`` (see ``ledger_wizard.provenance``)."""
     pipeline = config.get("pipeline", "standard")
-    agentic = pipeline in ("agentic", "langgraph")
+    agentic = pipeline in AGENTIC
+    prompt, tools = pipeline_prompt_and_tools(pipeline)
     embedding_name = getattr(embedder, "model_name", None) or config.get("embedding")
     embedding = model_artifact(embedding_name, getattr(embedder, "cache_dir", None),
                                MODEL_SOURCE if embedding_name == MODEL_NAME else None)
@@ -332,8 +353,7 @@ def rag_manifest(config: dict[str, Any], settings: Settings, scenarios: list[Sce
     live = config.get("generation") == "live"
     return build_manifest(
         kind="rag_eval", schema_version=REPORT_FORMAT, dataset=dataset, question_ids=question_ids,
-        scenarios=scenarios, prompt=AGENT_SYSTEM_PROMPT if agentic else SYSTEM_PROMPT,
-        tools=TOOLS if agentic else ANSWER_TOOL, pipeline={"name": pipeline}, settings=settings,
+        scenarios=scenarios, prompt=prompt, tools=tools, pipeline={"name": pipeline}, settings=settings,
         generation=config.get("generation"), model=model,
         embedding=embedding,
         reranker=model_artifact(reranker_name, getattr(reranker, "cache_dir", None)) if config.get("rerank") else None,
@@ -354,7 +374,7 @@ def recorded_manifest(report: dict[str, Any]) -> dict[str, Any]:
     reranker = cfg.get("reranker") or (cfg["rerank"] if isinstance(cfg.get("rerank"), str) else None)
     cfg = cfg | ({"rerank": bool(cfg["rerank"])} if "rerank" in cfg else {})
     describe = report.get("git_commit")
-    agentic = cfg.get("pipeline", "standard") in ("agentic", "langgraph")
+    agentic = cfg.get("pipeline", "standard") in AGENTIC
     return {"legacy": True, "recorded": {
         "git": {"describe": describe, "dirty": describe.endswith("-dirty") if describe else None},
         "dataset": {"sha256": report.get("dataset_sha256"), "question_ids": [q["id"] for q in report["questions"]]},
@@ -426,7 +446,7 @@ def run_evaluation(
     if retrieval_backend is not None and config.pipeline != "langgraph":
         raise ValueError("a retrieval backend (e.g. MCP) is supported for the LangGraph pipeline only")
     cfg = dataclasses.asdict(config)
-    agentic = config.pipeline in ("agentic", "langgraph")
+    agentic = config.pipeline in AGENTIC
     calls_per_question = config.max_llm_calls if agentic else 1
     # Conservative cost of one more question, checked before asking it (live only). Agentic: the token budget
     # is soft (one call may cross it), so allow one more full-context call on top of it.
@@ -434,7 +454,7 @@ def run_evaluation(
         settings.estimate_cost(config.token_budget + config.context_budget + 2500,
                                config.max_llm_calls * settings.max_tokens) if agentic
         else settings.estimate_cost(config.context_budget + 2500, settings.max_tokens))
-    prompt, tools = (AGENT_SYSTEM_PROMPT, TOOLS) if agentic else (SYSTEM_PROMPT, ANSWER_TOOL)
+    prompt, tools = pipeline_prompt_and_tools(config.pipeline)
     report: dict[str, Any] = {
         "format": REPORT_FORMAT, "created": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S"),
         "git_commit": git_commit(), "dataset_sha256": sha256(Path(dataset).read_text(encoding="utf-8")),

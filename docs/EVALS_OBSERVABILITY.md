@@ -392,6 +392,9 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
 recording, invocation budget, SDK-retry check, atomic persistence, reference resolution, usage accounting and the
 manifest.
 
+- **Model settings.** The judge uses the project settings (`THINKING`, `EFFORT`, prices) with an explicit `--judge-model`.
+  Claude Sonnet 5.5 rejects `THINKING=disabled`; use `THINKING=between_tools`, its thinking-off setting, which
+  is sent verbatim (13.4). The judge never forces a tool choice (the API default `auto`, with a strict tool).
 - **Mock by default.** `MockJudgeClient` assesses nothing: correctness is `not_assessable`. Live judging needs
   `--live --authorize-live-api-calls`; without the flag it is refused before any client is built.
 - **Before any invocation:**

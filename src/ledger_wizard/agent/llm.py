@@ -15,6 +15,24 @@ from anthropic.types import Message
 from ledger_wizard.config import Settings
 
 
+THINKING_MODES = ("disabled", "adaptive", "between_tools")
+
+
+def thinking_param(mode: str) -> dict[str, str] | None:
+    """The request's ``thinking`` field for a ``THINKING`` setting, sent exactly as configured (never substituted):
+
+    * ``disabled`` -> ``{"type": "disabled"}`` (the project default; accepted by Claude Haiku 5.5 at effort ``high``
+      or below);
+    * ``between_tools`` -> ``{"type": "between_tools"}``: the thinking-off setting of Claude Sonnet 5.5, which rejects
+      ``disabled`` with a 400 (effort ``high`` or below; other models reject ``between_tools``);
+    * ``adaptive`` -> omitted, so the model uses its adaptive default.
+
+    Any other value is refused before a request is built."""
+    if mode not in THINKING_MODES:
+        raise ValueError(f"unknown THINKING setting {mode!r}; expected one of {', '.join(THINKING_MODES)}")
+    return None if mode == "adaptive" else {"type": mode}
+
+
 class ModelClient(Protocol):
     """What the accounting agent loop and the RAG pipeline need from a model: one ``create`` call."""
 
@@ -66,6 +84,7 @@ class LiveClient:
         accounting agent passes neither and keeps the SDK's defaults)."""
         import anthropic
 
+        thinking_param(settings.thinking)  # an unknown THINKING value is refused before any client is built
         options: dict[str, Any] = {}
         if timeout_s is not None:
             options["timeout"] = timeout_s
@@ -85,8 +104,9 @@ class LiveClient:
             "messages": messages,
             "tools": tools,
         }
-        if s.thinking == "disabled":
-            kwargs["thinking"] = {"type": "disabled"}
+        thinking = thinking_param(s.thinking)
+        if thinking:
+            kwargs["thinking"] = thinking
         if s.effort:
             kwargs["output_config"] = {"effort": s.effort}
         return self._client.messages.create(**kwargs)

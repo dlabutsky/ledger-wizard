@@ -59,6 +59,10 @@ def test_settings_propagate_to_chat_anthropic():
     other = chat_model(Settings(thinking="adaptive", effort=""))
     assert (other.thinking, other.effort, inference_options(Settings(thinking="adaptive", effort=""))) == (
         None, None, {"model": "claude-haiku-5-5", "max_tokens": 2048})
+    sonnet = Settings(model="claude-sonnet-5-5", thinking="between_tools", effort="medium", max_tokens=512)
+    assert chat_model(sonnet).thinking == {"type": "between_tools"} and inference_options(sonnet) == {
+        "model": "claude-sonnet-5-5", "max_tokens": 512, "thinking": {"type": "between_tools"},
+        "output_config": {"effort": "medium"}}
 
 
 def test_the_request_keeps_our_options_tools_and_system_prompt(monkeypatch):

@@ -82,3 +82,33 @@ def test_the_judge_runner_over_the_real_sdk(tmp_path, wire):
         3, 2, 1, 1800)  # the invalid response's usage is kept; the failed request's is unknown
     assert u["derived_transport_attempts"] == 3 and u["observed_http_attempts"] is None
     assert len(out["annotation_sets"]) == 1 and out["annotation_sets"][0]["annotations"][0]["question_id"] == "q1"
+
+
+def test_the_sonnet_5_5_judge_request_as_serialized_by_the_sdk(tmp_path, wire):
+    """The exact body the SDK sends for the CP13.4 settings: thinking between_tools (Sonnet 5.5's thinking-off
+    setting), effort medium, max_tokens 512, no forced tool choice; and a response carrying a between_tools progress
+    thinking block next to the verdict is still one valid verdict."""
+    requests, replies = wire
+    data = dataset_file(tmp_path)
+    report = saved_report(entry()) | {"dataset_sha256": ds.sha256_text(data.read_text(encoding="utf-8"))}
+    path = tmp_path / "r_live_rag_eval.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    settings = Settings(price_in_per_mtok=2.0, price_out_per_mtok=10.0, thinking="between_tools", effort="medium")
+    config = JudgeConfig(model="claude-sonnet-5-5", generation="live", max_calls=60, max_cost_usd=1.65,
+                         thinking=settings.thinking, effort=settings.effort)
+    st = judge_settings(settings, config)
+    reply = body(GOOD)
+    reply["model"] = "claude-sonnet-5-5"
+    reply["content"] = [{"type": "thinking", "thinking": "Checking the invoice total.", "signature": "sig"}] + reply[
+        "content"]
+    replies.append((200, reply))
+    out, _ = run_judge([("r", path)], data, config, settings,
+                       lambda: LiveClient(st, timeout_s=config.timeout_s, max_retries=config.sdk_max_retries),
+                       tmp_path / "out")
+    (sent,) = requests
+    assert {k: sent[k] for k in ("model", "max_tokens", "thinking", "output_config")} == {
+        "model": "claude-sonnet-5-5", "max_tokens": 512, "thinking": {"type": "between_tools"},
+        "output_config": {"effort": "medium"}}
+    assert "tool_choice" not in sent and sent["tools"][0]["strict"] is True  # auto tool choice (the API default)
+    assert [r["status"] for r in out["results"]] == ["verdict"]
+    assert out["usage"]["est_cost_usd"] == round((900 * 2.0 + 60 * 10.0) / 1e6, 6)

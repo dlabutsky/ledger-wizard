@@ -123,6 +123,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Default model: cheapest Haiku; thinking off/lowest effort; limits from `.env`
   (MAX_TOKENS=2048, MAX_ITERATIONS=10, MAX_SUBMIT_RETRIES=2, TOKEN_BUDGET). Never auto-raise
   limits or switch to Sonnet/Opus — ask first.
+- `THINKING` is sent exactly as set (`agent.llm.thinking_param`): `disabled` (default) | `adaptive` (omitted) |
+  `between_tools` (Claude Sonnet 5.5's thinking-off setting; Sonnet 5.5 rejects `disabled`); unknown values are refused.
 - Development: targeted reads/changes, no subagents unless necessary, concise reports.
 
 ## Status

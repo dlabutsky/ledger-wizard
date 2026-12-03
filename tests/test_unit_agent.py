@@ -424,3 +424,22 @@ def test_payment_entry_helper_is_valid(books):
     """Guard for the shared fixture: the canonical pair validates cleanly."""
     r = tools.submit_proposal(books.context, books.documents, {"entries": [invoice_entry(), payment_entry()]})
     assert r.accepted
+
+
+def test_live_client_sends_between_tools_exactly_for_sonnet_5_5(sdk):
+    """Claude Sonnet 5.5 rejects thinking 'disabled'; its thinking-off setting is sent verbatim."""
+    client = LiveClient(Settings(model="claude-sonnet-5-5", thinking="between_tools", effort="medium", max_tokens=512))
+    client.create(system="s", messages=[], tools=[])
+    kwargs = sdk.return_value.messages.create.call_args.kwargs
+    assert (kwargs["thinking"], kwargs["output_config"], kwargs["model"], kwargs["max_tokens"]) == (
+        {"type": "between_tools"}, {"effort": "medium"}, "claude-sonnet-5-5", 512)
+    assert "tool_choice" not in kwargs
+
+
+def test_an_unknown_thinking_setting_is_refused_never_substituted(sdk):
+    from ledger_wizard.agent.llm import THINKING_MODES, thinking_param
+
+    with pytest.raises(ValueError, match="unknown THINKING setting 'off'; expected one of disabled, adaptive"):
+        LiveClient(Settings(thinking="off"))
+    sdk.assert_not_called()  # refused before any SDK client exists
+    assert [thinking_param(m) for m in THINKING_MODES] == [{"type": "disabled"}, None, {"type": "between_tools"}]

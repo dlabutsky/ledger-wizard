@@ -51,8 +51,9 @@ question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─►
   `generation_failed` covers API errors, timeouts, truncated responses and malformed answers.
 - **Generation modes:** *Mock* is offline and deterministic: it quotes the source line sharing the most search
   terms with the question. It is not a language model and exists to exercise the pipeline. *Live* makes exactly one
-  Claude call, only after an explicit choice: a button press plus a consent checkbox in the tab, or
-  `--live --authorize-live-api-calls` on the command line. Reruns never call the API.
+  Claude call, only after an explicit choice: a button press plus a one-use confirmation in the tab (it covers one
+  run of exactly the shown settings and question and resets afterwards), or `--live --authorize-live-api-calls` on
+  the command line. Reruns never call the API.
   `LEDGERWIZARD_MODE` only selects mock or live for the **accounting agent**; RAG ignores it. RAG live calls use
   their own SDK settings, `RAG_TIMEOUT_S` (default 60 s) and `RAG_MAX_RETRIES` (default 0, no automatic retries),
   while the accounting agent keeps the SDK defaults. Retrieval latency includes the index checks; the tab shows

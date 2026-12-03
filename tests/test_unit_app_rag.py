@@ -27,6 +27,7 @@ MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
 STANDARD, AGENTIC, LANGGRAPH = list(app.PIPELINE_LABELS)
 AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
 LOCAL_BACKEND, MCP_BACKEND = list(app.BACKEND_LABELS)
+STATELESS, STATEFUL = list(app.MEMORY_LABELS)
 SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
 
 
@@ -68,13 +69,14 @@ def ui(monkeypatch):
     st.columns.side_effect = lambda spec: [col] * spec
     env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
                           result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
-                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND,
+                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND, memory=STATELESS,
                           boxes={"Rerank": True, "I": False}, question="What is due?",
                           numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
                           model_cached=True, reranker_cached=True, load_error=None)
     st.text_input.side_effect = lambda label, **kw: env.question
     st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline,
-                                                         "Retrieval backend": env.backend}.get(label, env.generation)
+                                                         "Retrieval backend": env.backend,
+                                                         "Memory": env.memory}.get(label, env.generation)
     st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
     st.button.side_effect = lambda label, **kw: env.clicks
     col.number_input.side_effect = lambda label, **kw: env.numbers[label]
@@ -165,7 +167,7 @@ def test_live_generation_needs_explicit_consent(ui):
     render(ui)
     consent = ui.st.checkbox.call_args_list[-1].args[0]
     assert consent == ("I allow one live API call to `claude-haiku-5-5` (thinking disabled, effort low, "
-                       "max_tokens 2048)")
+                       "max_tokens 2048) for this run")
     assert ask_disabled(ui)
     ui.boxes["I"] = True
     render(ui)
@@ -376,7 +378,8 @@ def test_agentic_live_consent_covers_all_calls(ui):
     ui.pipeline, ui.generation = AGENTIC, AGENTIC_LIVE
     render(ui)
     assert ui.st.checkbox.call_args_list[-1].args[0].startswith("I allow up to 6 live API calls to `claude-haiku-5-5`")
-    assert ui.st.checkbox.call_args_list[-1].kwargs["key"] == "rag_live_agentic_unit" and ask_disabled(ui)
+    assert ui.st.checkbox.call_args_list[-1].kwargs["key"].startswith("rag_live_agentic_unit_run_")
+    assert ask_disabled(ui)
 
 
 def test_agentic_result_shows_the_search_timeline_evidence_and_usage(ui, monkeypatch):
@@ -465,8 +468,8 @@ def test_langgraph_live_consent_is_separate_and_reruns_never_ask(ui):
     ui.pipeline, ui.generation = LANGGRAPH, AGENTIC_LIVE
     render(ui)
     consent = ui.st.checkbox.call_args_list[-1]
-    assert consent.args[0].startswith("I allow up to 6 live API calls") and consent.kwargs["key"] == (
-        "rag_live_langgraph_unit")
+    assert consent.args[0].startswith("I allow up to 6 live API calls")
+    assert consent.kwargs["key"].startswith("rag_live_langgraph_unit_run_")
     assert ask_disabled(ui) and ui.asked_agentic == [] and ui.asked == []
 
 
@@ -515,3 +518,49 @@ def test_mcp_readiness_follows_the_server_requirements(ui, monkeypatch):
     ui.model_cached = ui.reranker_cached = True  # the local cache state does not decide for MCP
     render(ui)
     assert seen == [("hybrid", True, "qdrant")] and ask_disabled(ui)
+
+
+# ---------------------------------------------- one-use live authorization for stateless RAG (review 12.1 F6)
+
+
+def consent_keys(ui):
+    return [c.kwargs["key"] for c in ui.st.checkbox.call_args_list if c.args[0].startswith("I allow")]
+
+
+@pytest.mark.parametrize("pipeline, generation", [(STANDARD, LIVE_LABEL), (AGENTIC, AGENTIC_LIVE),
+                                                  (LANGGRAPH, AGENTIC_LIVE)])
+def test_each_paid_run_uses_up_its_confirmation(ui, monkeypatch, pipeline, generation):
+    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: ui.asked_agentic.append(kw) or ui.result)
+    ui.pipeline, ui.generation, ui.boxes["I"] = pipeline, generation, True
+    render(ui, click=True)
+    assert len(ui.asked) + len(ui.asked_agentic) == 1 and ui.st.session_state[app.CONSENT_NONCE] == 1
+    first = consent_keys(ui)[-1]
+    ui.st.checkbox.reset_mock()
+    ui.boxes["I"] = False  # what Streamlit shows next: a new, unchecked confirmation
+    render(ui, click=True)
+    assert consent_keys(ui)[-1] != first and ask_disabled(ui)
+    assert len(ui.asked) + len(ui.asked_agentic) == 1  # no second paid run without a fresh confirmation
+
+
+def test_changed_settings_or_question_need_a_fresh_confirmation(ui):
+    ui.generation = LIVE_LABEL
+    render(ui)
+    keys = {consent_keys(ui)[-1]}
+    for change in (lambda: ui.numbers.update({"Final top-k": 3}), lambda: setattr(ui, "method", "Dense"),
+                   lambda: setattr(ui, "question", "Something else?")):
+        change()
+        ui.st.checkbox.reset_mock()
+        render(ui)
+        keys.add(consent_keys(ui)[-1])
+    assert len(keys) == 4  # a confirmation given for other settings never applies
+
+
+def test_a_click_without_a_confirmation_runs_nothing(ui):
+    ui.generation = LIVE_LABEL
+    render(ui, click=True)  # a button marked disabled cannot authorize anything, even if a click arrives
+    assert ui.asked == [] and app.CONSENT_NONCE not in ui.st.session_state
+
+
+def test_mock_runs_never_consume_a_confirmation(ui):
+    render(ui, click=True)
+    assert len(ui.asked) == 1 and app.CONSENT_NONCE not in ui.st.session_state and consent_keys(ui) == []

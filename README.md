@@ -8,8 +8,8 @@ LedgerWizard is an AI-engineering project in two parts:
 - **Question answering:** the same documents can be queried with three RAG pipelines (standard, native agentic and
   LangGraph-based), each producing cited answers.
 
-**Status:** v0.9.0, adding a Model Context Protocol retrieval server and validated client used by the LangGraph
-agent (previous release v0.8.0: LangChain/LangGraph Agentic RAG).
+**Status:** v0.10.0, adding durable LangGraph conversations: SQLite checkpointing, thread-scoped memory and
+human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval).
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -45,6 +45,15 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   and two resources. The LangGraph agent can use it in place of in-process retrieval while keeping evidence,
   budgets and citation checks in the host. A configuration example for external MCP hosts is included (not
   tested with one).
+- **Memory, persistence and human review (opt-in).** The LangGraph agent can run as a conversation thread:
+  - SQLite checkpoints with JSON-only state;
+  - a bounded history of published answers, which is never treated as evidence;
+  - threads bound to their scenario, documents and settings;
+  - an optional `interrupt()` review after the deterministic checks. Approve or reject; resuming makes no model call
+    or search;
+  - per-thread serialization of follow-ups, decisions and deletions, each tied to the checkpoint the user saw.
+
+  The stateless pipeline stays the default and the evaluation reference.
 - **Bounded execution and evaluation.**
   - Call, retrieval, token and evidence budgets are enforced in code.
   - An evaluation runner with recording, structural grading, exact/diagnostic replay, native-vs-LangGraph
@@ -78,7 +87,7 @@ Layering:
 - `domain` ← `accounting` ← `agent` ← `workflow` ← `app.py`.
 - `retrieval/` depends only on ingestion and the domain.
 - `rag/` uses retrieval and the model clients, never the accounting engine.
-- Only `agent/llm.py` imports the Anthropic SDK, and LangChain/LangGraph appear only in two `rag/` modules.
+- Only `agent/llm.py` imports the Anthropic SDK, and LangChain/LangGraph appear only in three `rag/` modules.
 
 ## Technology
 
@@ -131,6 +140,12 @@ All live runs used Haiku. Costs are estimates from the configured prices.
     back).
   - Live, 3 questions were all correct (7 API calls): two through ChatAnthropic's own transport and one through
     the recorded evaluation path. See [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md).
+- **Conversation memory and human review (one live run, 6 API attempts, about $0.0024):**
+  - Three questions in one thread; two follow-ups without the invoice number were resolved through memory.
+  - Three correct answers and 8 structurally valid citations.
+  - The third answer paused for review, was restored after reopening SQLite, and was approved with no model call.
+  - The first answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents.
+    See [docs/MEMORY_HITL.md](docs/MEMORY_HITL.md#live-verification-checkpoint-122).
 
 None of this measures run-to-run variation or shows that one approach is generally better; the frameworks add
 visibility, not accuracy.
@@ -149,18 +164,20 @@ uv run streamlit run app.py   # demo app, mock mode by default
   tools, validation and accounting run for real.
 - **Retrieval and RAG tabs:** these need a local Qdrant server and the embedding and reranker models in the local
   cache ([docs/VECTOR_SEARCH_SETUP.md](docs/VECTOR_SEARCH_SETUP.md)). Index the scenario in the 🔎 tab, then ask
-  questions in the 💬 tab with the Standard, Agentic or LangGraph pipeline.
+  questions in the 💬 tab with the Standard, Agentic or LangGraph pipeline. For LangGraph, **Memory: Conversation
+  thread** keeps a checkpointed conversation (`~/.ledgerwizard/memory`), optionally with human review
+  ([docs/MEMORY_HITL.md](docs/MEMORY_HITL.md)).
 - **MCP:** `uv run ledger-wizard-mcp demo --scenario a_normal --query "invoice NW-118"` launches the server over
   stdio and shows discovery, resources and structured tool calls. `ask` runs a mock LangGraph question through it.
   See [docs/MCP.md](docs/MCP.md).
 - **Offline evaluation:** `uv run ledger-wizard-rag-eval run --pipeline langgraph` (also `compare`, `replay`,
   `parity`); reports are written to `~/.ledgerwizard/rag_eval`.
 - **Live mode** needs an API key in `.env` (see `.env.example`). The default mode is `mock`.
-  - **RAG** (all three pipelines): every live run needs an explicit choice, either the consent checkbox in the 💬
-    tab or `--live --authorize-live-api-calls` on the command line.
-  - **Accounting agent:** live mode is enabled by setting `LEDGERWIZARD_MODE=live`, after which each press of
-    **Run agent** makes live calls. There is no per-run consent checkbox yet; that is deferred to the
-    human-in-the-loop checkpoint.
+  - **RAG** (all three pipelines): every live run needs an explicit choice, either a one-use confirmation in the
+    💬 tab (it covers one run of exactly the shown settings and question, or one conversation turn, and resets
+    afterwards) or `--live --authorize-live-api-calls` on the command line.
+  - **Accounting agent:** with `LEDGERWIZARD_MODE=live`, **Run agent** is enabled only by a confirmation for that
+    single run, which resets after the run. Mock runs and replays need none.
 
   The defaults are deliberately cheap (Haiku, `max_tokens` 2048), and limits are never raised automatically.
 
@@ -200,8 +217,10 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
   defects in the code both agentic pipelines share.
 - **MCP:** a stdio, local-only server. Only the LangGraph pipeline uses it, and it starts one server process per
   question run.
-- **Deferred:** provenance verification, usage-accounting reconciliation, persistence and human-in-the-loop,
-  remote MCP, PDF/OCR input, VAT, FX and accruals.
+- **Conversation memory** is a local single-user, single-process demo: a trusted SQLite file (deletion is
+  logical, not forensic erasure), a recency window of 4 answers, and one minimal live run of stateful mode.
+- **Deferred:** provenance verification, usage-accounting reconciliation, remote MCP, PDF/OCR input, VAT, FX and
+  accruals.
 
 Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -216,6 +235,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 | [docs/AGENTIC_RAG.md](docs/AGENTIC_RAG.md) | native agentic loop, limits, evidence rules, the Standard vs Agentic live comparison and its review |
 | [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md) | framework implementation, transport paths, parity and live verification |
 | [docs/MCP.md](docs/MCP.md) | MCP server and client, roles, trust boundaries, local vs MCP retrieval, host configuration, verification |
+| [docs/MEMORY_HITL.md](docs/MEMORY_HITL.md) | threads, bounded memory, SQLite checkpoints, interrupt/resume review, consent, demos |
 | [docs/EVALUATION_METHODOLOGY.md](docs/EVALUATION_METHODOLOGY.md) | replay verdicts, parity terms, scripted vs real evidence, prompt-injection boundaries, cost accounting |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | all known limitations and deferred work |
 | [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md), [CLAUDE.md](CLAUDE.md) | product brief and development rules |
@@ -226,8 +246,9 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 2. Standard RAG (v0.6.0) and Agentic RAG (v0.7.0).
 3. LangChain and LangGraph (v0.8.0).
 4. Model Context Protocol: retrieval as a stdio MCP server used by the LangGraph agent (v0.9.0).
-5. Next: memory and human-in-the-loop, then evals and observability (provenance verification, usage
-   reconciliation).
+5. Memory, persistence and human-in-the-loop: checkpointed conversation threads and interrupt/resume review
+   (v0.10.0).
+6. Next: evals and observability (provenance verification, usage reconciliation).
 
 ## License
 

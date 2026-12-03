@@ -39,11 +39,27 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   the accounting agent only. RAG live calls use `RAG_TIMEOUT_S` (60) / `RAG_MAX_RETRIES` (0); the agent keeps the
   SDK defaults. Keep the RAG system prompt unchanged unless asked: the live baseline replays byte for byte (a test
   pins its hash).
-- LangChain/LangGraph live only in `rag/langchain_model.py` and `rag/langgraph_agentic.py` (beside `agentic.py`, which
-  stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
+- LangChain/LangGraph live only in `rag/langchain_model.py`, `rag/langgraph_agentic.py` and `rag/conversation.py`
+  (beside `agentic.py`, which stays the reference and never imports them). The graph reuses `agentic.execute_search`, `validate_answer` and
   `finalize`; do not duplicate their rules. Application limits are checked in `check_limits`; the recursion limit is
   only a backstop. LangSmith tracing stays off (`tracing_context(enabled=False)`, pytest `-p no:langsmith_plugin`).
-  No checkpointers, memory, human-in-the-loop, LangSmith cloud or MCP yet.
+  No LangSmith cloud, cross-thread store, vector memory or LLM summarization.
+- Graph state (`AgentState`, `ConversationState`) holds only JSON-compatible values plus LangChain messages; convert
+  at node boundaries (`rag/graph_state.py`). Runtime services stay in `GraphDeps`, never in state. Checkpoints use the
+  strict serializer (`conversation.strict_serde`, no pickle). The stateless `ask_langgraph` (no checkpointer) is the
+  default and the evaluation reference; stateful mode is opt-in (`conversation.ask_in_thread` / `decide_review`).
+  Memory = last 4 published answered QA pairs; the rendered `history_block` (header included) is ≤ 3,000
+  characters; context only, never evidence; the stand-in mock gets the history from the host (never parses request
+  text). Each turn resets per-question state; `record_run` stores the complete candidate (result, events, backend,
+  timings, cost + prices) and results are restored from it, never recomputed; a resume never calls the model or
+  retrieval. Follow-ups check the whole binding, decisions only scenario/documents/context/state format (they use the
+  thread's recorded settings). Every mutation of an existing thread names the checkpoint the user acted on and runs
+  under `thread_lock` (per database file + thread, in-process, refuse-not-queue); `publish` is idempotent per turn;
+  recursion recovery reads the persisted state first. A retrieval backend must serve exactly the run's retrieval
+  configuration (`backend_config_error`). Human decisions come only from the host, never the model; approval cannot
+  make a failed candidate publishable. Checkpoint DBs live in `~/.ledgerwizard/memory` (`LEDGERWIZARD_MEMORY_DB`),
+  never in Git. Live paid calls (accounting, all RAG pipelines, stateful turns) need a one-use confirmation
+  (`consent_key`/`spend_consent`; RAG keys include a fingerprint of the settings and question).
 - `mcp_retrieval/` (MCP server, client, contract, CLI): the server uses only `retrieval`/`ingestion` and is bound to
   one scenario by its startup arguments (never by tool arguments); read-only; stdio only; logs to stderr; never
   reindexes a server collection or downloads models. The client validates every result (schema, scenario, filter,
@@ -211,7 +227,28 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   (in-memory index, dense/hybrid), BM25 over Qdrant uses class metadata, `HF_HUB_OFFLINE` is set before model code,
   `server.missing_models` drives Streamlit MCP readiness; stdio tests prove no server process outlives failed
   discovery, timeouts or failed runs. External hosts (Claude Desktop/Code) are not verified, config examples only.
-- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and the
-  Run agent button; per-run consent for it is deferred to the Human-in-the-loop checkpoint.
-- Deferred: approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
+- Checkpoint 12 incl. 12.1 and 12.2 (Memory, Persistence and Human-in-the-loop; branch feature/memory-hitl):
+  approved, merged into main, tagged v0.10.0. Complete. JSON-compatible graph state (`rag/graph_state.py`); `rag/conversation.py`: SQLite
+  checkpointer (langgraph-checkpoint-sqlite 3.1.3, strict serializer), threads with binding, bounded memory,
+  `human_review` interrupt + `publish`, typed `HumanDecision`; Streamlit stateful view (LangGraph, Memory selector);
+  per-run live consent for the accounting agent (`consent_key`/`spend_consent`). Tests: `test_unit_conversation.py`,
+  `test_unit_app_conversation.py`, demos A/B/C in `test_conversation_demos.py`, one smoke test. Docs:
+  docs/MEMORY_HITL.md. Regression outputs (`*_checkpoint-12_*`) in `~/.ledgerwizard/rag_eval`.
+  12.1 (consolidated review corrections): Open items
+  keyed by AP/AR control account (separate commit); per-thread locks + checkpoint-bound follow-ups, decisions and
+  deletions; idempotent publication and persisted-state recursion recovery; recorded candidate restored after pause
+  and restart (backend, MCP calls, events, timings, cost); thread management without retrieval in Streamlit,
+  authoritative status display, failed-attempt display, stale-click refusal; one-use consent for stateless RAG;
+  backend/run configuration check (also stateless); canonical history renderer bound; mock history passed
+  explicitly; host exceptions preserved across MCP cleanup. State format `ledgerwizard.conversation/2`. Outputs
+  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval` (incl. concurrency/recursion diagnostics; keep them).
+  12.2 (authorized minimal live verification; docs only): one thread, three Haiku questions (SI-0042
+  total, paid, outstanding), turns 1-2 published, turn 3 paused, restored after reopening SQLite and approved by the
+  user (0 model calls, 0 searches); 3 correct answers, 8 structurally valid citations, 6 API attempts, 15,666 in /
+  1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
+  `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
+  documents. No further live calls without approval.
+- The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
+  one-run confirmation in the sidebar.
+- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
   comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).

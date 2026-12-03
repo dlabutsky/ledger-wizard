@@ -127,6 +127,13 @@ zero model calls):
 - **Scenario identity:** the scenario resource names the expected scenario, with its document types, and so does
   the readiness resource.
 - **Readiness:** the server reports itself ready.
+- **The run matches the backend (12.1):** before any model call, `ask_langgraph` and `ask_in_thread` compare the
+  retrieval configuration the run reports (mode, top-k, candidates, RRF k, reranker) with the configuration the
+  backend serves (`McpRetrieval.expected`), and refuse custom chunking or collections. A backend set up for top-k 1
+  can never answer a run that advertises top-k 5. The `ask` CLI derives the run from the same configuration.
+- **Host exceptions (12.1):** an exception the host raises inside `with McpRetrieval(...)` propagates unchanged
+  (no `ExceptionGroup` from the SDK's task group). A cleanup failure is attached to it as a note, or raised on its
+  own when there was no host error; the server process still ends (stdio test).
 
 **What the client checks on every result**, before it can become evidence (`McpRetrieval._validate`). A failure is
 an infrastructure failure: `retrieval_failed`, and a fatal stop in evaluation.

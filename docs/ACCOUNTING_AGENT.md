@@ -44,6 +44,14 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
   - Money means a number with two decimals (`800.00`, `1,200.00`, `$1,682.26`), or a number directly after a currency marker (`EUR 900`).
   - Dates, invoice and transaction numbers, and plain integers never count as money.
   - This is a deterministic consistency check, not semantic verification.
+- **Open items:** recognitions and settlements are replayed in date order per (AP/AR control account,
+  counterparty, document reference). The control account is part of the key, so a supplier payment can never settle
+  a customer invoice that shares the counterparty and reference, nor a customer receipt a supplier invoice; such a
+  settlement goes to review as "no open item". Partial settlements are fine; over-settlement, settlement before
+  recognition and settlement of a non-eligible recognition go to review.
+  - Conservative policy (unchanged): a settlement that itself needs review still reduces the open amount, so a later
+    settlement of the same item can be flagged too. Nothing wrong is posted; more goes to review than strictly
+    necessary.
 - **Statuses:** errors give `rejected`, items needing human review give `needs_review`, and everything else is `validated`. "Validated" means the entry passed these checks, not that it is correct.
 - **What gets posted:** only validated entries enter the provisional ledger.
 - **Ledger status:** each run is labelled `complete`, `partial`, `incomplete` (the agent run failed) or `unavailable` (no proposal).

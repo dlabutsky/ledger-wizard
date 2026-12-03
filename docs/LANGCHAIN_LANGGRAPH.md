@@ -30,7 +30,7 @@ graph TD
 
 | Native loop (`agentic.py`) | LangGraph (`langgraph_agentic.py`) |
 |---|---|
-| local variables: `messages`, `pack`, `seen`, counters | typed `AgentState` (LangChain messages with `add_messages`, searches, delivered/pending evidence, counters, usage, termination) |
+| local variables: `messages`, `pack`, `seen`, counters | typed `AgentState` (LangChain messages with `add_messages`, searches, delivered/pending evidence, counters, usage, termination), JSON-compatible since Checkpoint 12 so it can be checkpointed ([MEMORY_HITL.md](MEMORY_HITL.md)) |
 | function arguments: scenario, client, embedder, reranker, limits | `GraphDeps` runtime context (`context=`), read-only |
 | `while True` + `break` | nodes plus conditional edges; `finalize` → `END` |
 | limit checks at the top of the loop | `check_limits` node |

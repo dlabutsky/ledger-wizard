@@ -50,11 +50,23 @@ The full list; the README shows a summary.
   `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
 - **Usage accounting:** if an API response succeeds but LangChain's conversion of it fails, the report's total cost
   includes that response, but `grade()` takes per-question tokens and cost from the result, which lacks it.
+- Memory and human review (see [MEMORY_HITL.md](MEMORY_HITL.md#limitations)):
+  - a single-user, single-process local demo: thread mutations are serialized by an in-process lock only (no
+    cross-process coordination);
+  - the SQLite checkpoint file is trusted, not encrypted, and is never pruned except by deleting a thread; deletion is
+    logical (freed pages and journal files may still hold content);
+  - during an authorized live turn the question, history block and excerpts go to the model provider; local
+    storage does not mean nothing leaves the machine;
+  - memory is a recency window of 4 answered turns;
+  - a state-format change makes old threads unusable (no migration);
+  - stateful mode has one minimal live run only (12.2: three questions in one conversation, all correct; the first
+    answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents).
 - **Deferred to later checkpoints:**
-  - Evals and Observability: comprehensive provenance verification of replays, usage-accounting reconciliation,
-    restructuring the evaluation module, final-result snapshot comparison in accounting replay.
-  - Memory and Human-in-the-loop: checkpoint-friendly graph state, persistence, interrupt/resume, per-run consent
-    for the accounting agent.
+  - Evals and Observability: aggregate citation-verdict comparison (citation_state, citation_problems) in replay
+    and parity, comprehensive provenance and version fingerprints, usage-accounting reconciliation, richer execution
+    tracing, restructuring the evaluation module, final-result snapshot comparison in accounting replay.
   - (Done in Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state;
-    see MCP.md.)
-- Not built yet: human approval in the UI, a scenario CLI, document upload. Also out of scope: VAT, FX, accruals, fixed assets.
+    see MCP.md. Done in Checkpoint 12: JSON-compatible graph state, SQLite persistence, interrupt/resume review,
+    per-run consent for the accounting agent; see MEMORY_HITL.md.)
+- Not built yet: human approval of accounting entries in the UI (RAG answers can be reviewed), a scenario CLI,
+  document upload. Also out of scope: VAT, FX, accruals, fixed assets.

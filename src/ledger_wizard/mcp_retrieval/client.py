@@ -124,10 +124,18 @@ class McpRetrieval:
             raise
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, exc_type: Any, exc: BaseException | None, tb: Any) -> None:
+        """Close the session and end the server process. A host exception raised inside the ``with`` block is not
+        handed to the SDK's task group (which would wrap it in an ExceptionGroup): it propagates unchanged after the
+        cleanup. If the cleanup itself fails, that failure is raised when there was no host exception, and otherwise
+        attached to the host exception as a note, so neither is lost."""
         try:
             if self._client_cm is not None:
-                self._client_cm.__exit__(*exc)  # closes the session; the SDK ends the subprocess
+                self._client_cm.__exit__(None, None, None)  # closes the session; the SDK ends the subprocess
+        except BaseException as cleanup:
+            if exc is None:
+                raise
+            exc.add_note(f"MCP cleanup also failed: {type(cleanup).__name__}: {cleanup}")
         finally:
             self._portal_cm.__exit__(None, None, None)
 

@@ -146,7 +146,7 @@ def test_a_stale_index_fails_preflight_before_any_model_call():
     model = Model(message(answer()))
     with McpRetrieval(params("a_normal", "--stale"), s, expected()) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), candidates=10)
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP): StaleIndexError")
 
@@ -157,7 +157,7 @@ def test_a_server_that_dies_or_hangs_ends_the_run_without_fallback(flag, message
     model = Model(message(search("NW-118")), message(answer()))
     with McpRetrieval(params("a_normal", flag), s, expected(), timeout_s=2.0) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), candidates=10)
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 1)
     assert message_part in r.error and r.backend_calls[0]["status"] == "transport error"
     assert r.context.sources == []  # nothing from a failed transport became evidence
@@ -169,7 +169,7 @@ def test_a_server_that_cannot_start_means_no_model_call():
     broken = StdioServerParameters(command=sys.executable, args=["-c", "import sys; sys.exit(7)"])
     with McpRetrieval(broken, s, expected(), timeout_s=5.0) as backend:
         r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings())
+                          generation="live", settings=Settings(), candidates=10)
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP)")
 
@@ -186,7 +186,8 @@ def pid_after(tmp_path, *flags, timeout_s=3.0, question=True, config=None):
                       timeout_s=timeout_s) as backend:
         if question:
             r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                              generation="live", settings=Settings())
+                              generation="live", settings=Settings(), candidates=10,
+                              top_k=(config or expected()).top_k)
             assert r.outcome == "retrieval_failed"
         else:
             assert backend.preflight().startswith("retrieval preflight failed (MCP): could not connect")
@@ -206,3 +207,17 @@ def test_no_server_process_remains_after_a_request_timeout(tmp_path):
     index="memory"))])
 def test_no_server_process_remains_after_a_failed_question_run(tmp_path, flags, config):
     assert not alive(pid_after(tmp_path, *flags, config=config))
+
+
+def test_a_host_exception_inside_a_stdio_connection_propagates_and_the_server_ends(tmp_path):
+    """Review 12.1 F9: a ConversationError raised by the host inside the MCP context stays a ConversationError."""
+    from ledger_wizard.rag.conversation import StaleCheckpointError
+
+    pid_file = tmp_path / "server.pid"
+    _, _, s = local("a_normal")
+    with pytest.raises(StaleCheckpointError) as raised:
+        with McpRetrieval(params("a_normal", "--pid-file", str(pid_file)), s, expected()) as backend:
+            assert backend.preflight() == ""
+            raise StaleCheckpointError("stale action: the conversation has changed")
+    assert type(raised.value) is StaleCheckpointError and "stale action" in str(raised.value)
+    assert not alive(int(pid_file.read_text(encoding="utf-8")))

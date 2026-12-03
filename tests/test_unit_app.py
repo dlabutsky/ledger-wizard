@@ -414,10 +414,41 @@ def test_main_replays_selected_trace_without_running_agent(monkeypatch, main_env
 def test_script_entry_point_calls_main(monkeypatch, scenario_unit, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
     fake = fake_streamlit()
-    fake.radio.return_value, fake.button.return_value = "unit", False
+    fake.radio.side_effect = lambda label, options, **kw: "unit" if label == "Scenario" else options[0]
+    fake.button.return_value = False
     monkeypatch.setitem(sys.modules, "streamlit", fake)
     monkeypatch.setattr(ingestion, "list_scenarios", lambda: ["unit"])
     monkeypatch.setattr(ingestion, "load_scenario", lambda name: scenario_unit)
     runpy.run_path(str(APP_PATH), run_name="__main__")
     fake.set_page_config.assert_called_once()
     assert "Unit title" in texts(fake.header)
+
+
+# ------------------------------------------------------------------ accounting live consent (one run per confirmation)
+
+
+def test_mock_runs_need_no_consent(st, scenario_unit, no_traces):
+    st.radio.return_value, st.button.return_value = "unit", True
+    assert app.render_sidebar(Settings(mode="mock"), ["unit"], {"unit": scenario_unit})[1] is True
+    st.checkbox.assert_not_called()
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_live_run_needs_its_own_confirmation(st, scenario_unit, no_traces, confirmed):
+    st.radio.return_value, st.button.return_value, st.checkbox.return_value = "unit", True, confirmed
+    st.session_state[app.CONSENT_NONCE] = 3
+    assert app.render_sidebar(Settings(mode="live"), ["unit"], {"unit": scenario_unit})[1] is confirmed
+    label, kwargs = st.checkbox.call_args.args[0], st.checkbox.call_args.kwargs
+    assert label.startswith("I authorize one live run") and kwargs == {"value": False, "key": "accounting_live_unit_3"}
+    assert st.button.call_args_list[0].kwargs["disabled"] is not confirmed
+
+
+def test_a_live_run_uses_up_the_confirmation(monkeypatch, main_env, result):
+    monkeypatch.setattr(app.Settings, "from_env", classmethod(lambda cls: Settings(mode="live")))
+    main_env.st.button.return_value = main_env.st.checkbox.return_value = True
+    app.main()
+    assert main_env.calls == ["unit"] and main_env.st.session_state[app.CONSENT_NONCE] == 1
+    main_env.st.checkbox.return_value = False  # the next render shows a fresh, unchecked confirmation
+    app.main()
+    assert main_env.calls == ["unit"] and main_env.st.checkbox.call_args.kwargs["key"] == "accounting_live_unit_1"
+    assert "LIVE MODE" in texts(main_env.st.error)

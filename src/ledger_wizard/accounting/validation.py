@@ -234,13 +234,18 @@ def _overlapping_transaction_span(xs: list[ResolvedEvidence], ys: list[ResolvedE
 def _check_open_items(
     entries: list[JournalEntry], context: AccountingContext, findings: list[list[Finding]]
 ) -> None:
-    """Replay AP/AR open items per (counterparty, document_ref); flag over-settlement.
+    """Replay AP/AR open items per (control account, counterparty, document_ref); flag over-settlement.
 
     Entries with errors are ignored. Only recognitions that are themselves eligible
     for posting open items. Events are replayed in date order. A settlement needs
     review if it exceeds the open amount, precedes its recognition, depends on a
     non-eligible recognition, or settles an unknown item. Partial payments are fine.
     Runs after duplicate and agent-flag checks so their review findings count.
+
+    The key includes the AP/AR control account(s) an entry posts to, so a receivable can never be settled by a
+    supplier payment (or a payable by a customer receipt) that shares a counterparty and reference.
+    Conservative by design: a settlement that itself needs review still reduces the open amount for later
+    settlements of the same item.
     """
 
     def control_amount(entry: JournalEntry) -> Decimal:
@@ -251,8 +256,11 @@ def _check_open_items(
                 total += line.amount
         return total
 
-    def key(entry: JournalEntry) -> tuple[str, str]:
-        return ((entry.counterparty or "").strip().casefold(), entry.document_ref.strip().casefold())
+    def key(entry: JournalEntry) -> tuple[str, str, str]:
+        control = ",".join(sorted({line.account for line in entry.lines
+                                   if (acc := context.account(line.account)) is not None
+                                   and acc.account_class in ("ap", "ar")}))
+        return (control, (entry.counterparty or "").strip().casefold(), entry.document_ref.strip().casefold())
 
     def kind(e: JournalEntry) -> str:
         return context.posting_rules[e.event_type].kind
@@ -264,8 +272,8 @@ def _check_open_items(
         if e.event_type in context.posting_rules and not any(f.severity == E for f in findings[i])
     ]
     # A recognition opens an item only if it will itself post (no review flags either).
-    blocked: dict[tuple[str, str], str] = {}  # key -> entry_id of a non-eligible recognition
-    later: dict[tuple[str, str], str] = {}  # key -> entry_id of an eligible recognition
+    blocked: dict[tuple[str, str, str], str] = {}  # key -> entry_id of a non-eligible recognition
+    later: dict[tuple[str, str, str], str] = {}  # key -> entry_id of an eligible recognition
     not_eligible: set[int] = set()
     for i, e in candidates:
         if kind(e) == "recognition":
@@ -276,7 +284,7 @@ def _check_open_items(
                 later.setdefault(key(e), e.entry_id)
 
     # Chronological replay; on the same date a recognition comes before a settlement.
-    open_items: dict[tuple[str, str], Decimal] = {}
+    open_items: dict[tuple[str, str, str], Decimal] = {}
     for i, e in sorted(candidates, key=lambda t: (t[1].date, kind(t[1]) != "recognition", t[0])):
         k = key(e)
         if kind(e) == "recognition":

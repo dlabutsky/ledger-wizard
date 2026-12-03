@@ -4,6 +4,7 @@ The Semantic Search tab gets a Qdrant local-mode client instead of a server conn
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import streamlit as st
@@ -110,3 +111,125 @@ def test_semantic_search_tab_renders_without_server_or_model():
 
 
 pytestmark = pytest.mark.ui
+
+
+# ------------------------------------------------ stateful conversations (review 12.1 F3/F4), real SQLite + layer
+
+LANGGRAPH_LABEL = "LangGraph Agentic RAG (the same agent as an explicit LangGraph graph with ChatAnthropic)"
+STATEFUL_LABEL = "Conversation thread (memory, checkpoints)"
+
+
+@pytest.fixture
+def saved(monkeypatch, tmp_path):
+    """A temporary conversation database with a paused review, a published answer, a published abstention and a
+    failed turn, made by the real conversation layer (in-memory Qdrant, fake vectors, offline stand-in model)."""
+    from conftest import FakeEmbedder
+    from test_unit_agentic import Model
+
+    from ledger_wizard.config import Settings
+    from ledger_wizard.ingestion import load_scenario
+    from ledger_wizard.rag.conversation import ThreadConfig, ask_in_thread, new_thread_id, open_store
+    from ledger_wizard.retrieval.store import index_scenario
+
+    db = tmp_path / "conversations.sqlite"
+    monkeypatch.setenv("LEDGERWIZARD_MEMORY_DB", str(db))
+    client, embedder, scenario = QdrantClient(":memory:"), FakeEmbedder(dim=1024), load_scenario("a_normal")
+    index_scenario(client, embedder, scenario, payload_index=False)
+    out = {}
+    with open_store(db) as store:
+        for name, question, kw in (("paused", "What is the total of invoice SI-0042?", {"review": True}),
+                                   ("done", "What is the total of invoice NW-118?", {}),
+                                   ("abstain", "Zebra quantum?", {}),
+                                   ("failed", "What is due?", {"model_client": Model(RuntimeError("down"))})):
+            out[name] = ask_in_thread(store, new_thread_id(), client, embedder, scenario, question,
+                                      ThreadConfig(candidates=10), new=True, settings=Settings(), **kw)
+    client.close()
+    assert [t.status for t in out.values()] == ["paused", "completed", "completed", "failed"]
+    return SimpleNamespace(db=db, **out)
+
+
+def conversation(at, thread_id):
+    """Open the stateful LangGraph view (a fresh AppTest is a restarted app) and select a saved conversation."""
+    at.radio(key="rag_pipeline_a_normal").set_value(LANGGRAPH_LABEL).run()
+    at.radio(key="rag_memory_a_normal").set_value(STATEFUL_LABEL).run()
+    (box,) = [s for s in at.selectbox if s.label == "Conversation"]
+    box.set_value(thread_id).run()
+    assert not at.exception
+    return at
+
+
+def stored(saved, thread_id):
+    from ledger_wizard.rag.conversation import open_store, thread_info
+
+    with open_store(saved.db) as store:
+        return thread_info(store, thread_id)
+
+
+def all_text(at):
+    return " ".join(e.value for e in [*at.success, *at.warning, *at.error, *at.info, *at.markdown, *at.caption])
+
+
+def test_published_withheld_and_failed_turns_are_restored_after_a_restart(saved):
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.done.thread_id)
+    assert any("Turn 1: completed." in s.value for s in at.success)
+    assert any("**ANSWERED**" in s.value for s in at.success)  # the full published answer, from SQLite
+    assert any(saved.done.result.answer.answer in m.value for m in at.markdown)
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.abstain.thread_id)
+    assert any("**INSUFFICIENT EVIDENCE**" in w.value for w in at.warning)  # a published abstention
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.failed.thread_id)
+    assert any("Turn 1: failed." in e.value for e in at.error) and not any("**ANSWERED**" in s.value for s in at.success)
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
+    assert any("Pending review (turn 1)" in w.value for w in at.warning)
+    assert not any("**ANSWERED**" in s.value for s in at.success)  # a candidate is not shown as a published answer
+
+
+def test_a_review_can_be_approved_while_qdrant_is_unreachable(saved, monkeypatch):
+    def refused():
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(cli, "connect", refused)
+    st.cache_resource.clear()
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
+    assert "New questions need retrieval: Qdrant is not reachable" in all_text(at)
+    assert [b for b in at.button if b.label == "Ask in this conversation"][0].disabled
+    at.button(key=f"approve_{saved.paused.review['review_id']}").click().run()
+    assert not at.exception
+    info = stored(saved, saved.paused.thread_id)
+    assert (info.status, len(info.memory)) == ("approved", 1)
+    assert any("Turn 1: approved." in s.value for s in at.success)
+
+
+def test_reject_and_delete_work_with_a_stale_index_and_missing_models(saved, monkeypatch):
+    from ledger_wizard.retrieval import embedding, rerank
+
+    monkeypatch.setattr(embedding, "is_model_cached", lambda *a: False)
+    monkeypatch.setattr(rerank, "is_reranker_cached", lambda *a: False)
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
+    text = all_text(at)
+    assert "is not indexed or the index is out of date" in text and "required model is not in the local cache" in text
+    at.text_input(key=f"review_reason_{saved.paused.review['review_id']}").set_value("wrong invoice").run()
+    at.button(key=f"reject_{saved.paused.review['review_id']}").click().run()
+    info = stored(saved, saved.paused.thread_id)
+    assert (info.status, info.log[0]["reason"], info.memory) == ("rejected", "wrong invoice", [])
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.done.thread_id)
+    at.button(key=f"delete_{saved.done.thread_id}").click().run()
+    from ledger_wizard.rag.conversation import ThreadNotFoundError
+
+    with pytest.raises(ThreadNotFoundError):
+        stored(saved, saved.done.thread_id)
+
+
+def test_a_click_on_a_view_that_changed_meanwhile_is_refused(saved):
+    from ledger_wizard.config import Settings
+    from ledger_wizard.ingestion import load_scenario
+    from ledger_wizard.rag.conversation import decide_review, open_store
+
+    at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
+    p = saved.paused
+    with open_store(saved.db) as store:  # someone else decides first (another tab of the same app)
+        decide_review(store, p.thread_id, load_scenario("a_normal"), {
+            "thread_id": p.thread_id, "turn": 1, "review_id": p.review["review_id"], "decision": "reject"},
+            checkpoint_id=p.checkpoint_id, settings=Settings())
+    at.button(key=f"approve_{p.review['review_id']}").click().run()
+    assert any("no review is pending" in e.value or "stale action" in e.value for e in at.error)
+    assert stored(saved, p.thread_id).status == "rejected"  # the earlier decision stands; nothing was published

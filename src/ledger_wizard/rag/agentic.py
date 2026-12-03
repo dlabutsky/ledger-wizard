@@ -442,12 +442,28 @@ def parse_search_result(text: str) -> dict[str, Any] | None:
 class AgenticMockClient:
     """Offline, deterministic stand-in for the model; not a language model. Policy, read from the request alone:
     search with the question; then search again with its keywords (a reformulation); then answer extractively
-    from every excerpt shown so far (``generation.extractive_answer``), or abstain."""
+    from every excerpt shown so far (``generation.extractive_answer``), or abstain.
+
+    ``history`` (stateful conversations only) is the thread's memory, handed over by the host; it is never parsed
+    from request text. The identifiers (terms with a digit) of its latest question that has any are added to the
+    question, standing in for a model resolving a follow-up ("how much was paid?"). Without history (stateless runs)
+    the behaviour is unchanged."""
 
     model = "agentic-mock"
 
+    def __init__(self, history: list[dict[str, Any]] | None = None):
+        self.history = list(history or [])
+
+    def _identifiers(self) -> list[str]:
+        for item in reversed(self.history):
+            found = [t for t in tokenize(item["question"]) if any(ch.isdigit() for ch in t)]
+            if found:
+                return found
+        return []
+
     def create(self, *, system: str, messages: list, tools: list) -> Any:
         question = messages[0]["content"].removeprefix("QUESTION:\n").split("\n\n", 1)[0]
+        question = " ".join([question, *self._identifiers()])
         searches = sum(1 for m in messages if m["role"] == "assistant"
                        for b in m["content"] if b["type"] == "tool_use" and b["name"] == SEARCH_TOOL_NAME)
         excerpts = [e for m in messages if m["role"] == "user" and isinstance(m["content"], list)

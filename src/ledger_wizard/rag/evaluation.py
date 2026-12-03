@@ -133,11 +133,13 @@ AGENTIC = ("agentic", "langgraph", "multi_agent")  # pipelines with model-direct
 
 
 def pipeline_prompt_and_tools(pipeline: str) -> tuple[str, Any]:
-    """The system prompt(s) and tools a pipeline sends (fingerprinted in reports and manifests)."""
+    """The system prompt(s) and tools a pipeline sends (fingerprinted in reports and manifests). Multi-agent: the
+    researcher and reviewer prompts and the revision instruction sent to the researcher (14.1)."""
     if pipeline == "multi_agent":  # imported here: the other pipelines never load it
-        from ledger_wizard.rag.multi_agent import REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT
+        from ledger_wizard.rag.multi_agent import REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT, revision_instruction
 
-        return f"{AGENT_SYSTEM_PROMPT}\n\n{REVIEWER_SYSTEM_PROMPT}", [*TOOLS, REVIEW_TOOL]
+        return (f"{AGENT_SYSTEM_PROMPT}\n\n{REVIEWER_SYSTEM_PROMPT}\n\n{revision_instruction()}",
+                [*TOOLS, REVIEW_TOOL])
     return (AGENT_SYSTEM_PROMPT, TOOLS) if pipeline in AGENTIC else (SYSTEM_PROMPT, ANSWER_TOOL)
 
 
@@ -697,11 +699,27 @@ def _verdicts(res: dict[str, Any]) -> dict[str, Any]:
     before 8.2 have no ``citation_state``; it is derived from their saved checks (``citation_state``), never
     replaced by a current value."""
     failure = res.get("failure")
-    return {"outcome": res["outcome"], "decided_by": res["decided_by"], "answer": res["answer"],
-            "citation_state": citation_state(res), "citation_problems": list(res["citation_problems"]),
-            "citations": [{k: c[k] for k in ("chunk_id", "quote", "verified", "problem", "doc_id", "char_start",
-                                             "char_end")} for c in res["citations"]],
-            "failure": {k: failure[k] for k in ("category", "stage", "error_type")} if failure else None}
+    out = {"outcome": res["outcome"], "decided_by": res["decided_by"], "answer": res["answer"],
+           "citation_state": citation_state(res), "citation_problems": list(res["citation_problems"]),
+           "citations": [{k: c[k] for k in ("chunk_id", "quote", "verified", "problem", "doc_id", "char_start",
+                                            "char_end")} for c in res["citations"]],
+           "failure": {k: failure[k] for k in ("category", "stage", "error_type")} if failure else None}
+    if res.get("pipeline") == "multi_agent":  # 14.1: the whole workflow record (other pipelines: unchanged)
+        out["workflow"] = _workflow(res)
+    return out
+
+
+WORKFLOW_FIELDS = ("published", "termination", "route", "candidates", "reviews", "handoffs", "limits", "usage_by_role")
+
+
+def _workflow(res: dict[str, Any]) -> dict[str, Any]:
+    """A multi-agent result's workflow record: every candidate with its citation verdicts and researcher events,
+    reviews, handoffs, publication decision, termination, parent-graph route, limits and per-role usage. Timing
+    fields (``latency_ms``) are excluded; a field the recording lacks compares as absent (None)."""
+    out = {k: res.get(k) for k in WORKFLOW_FIELDS}
+    out["usage_by_role"] = {role: {k: v for k, v in usage.items() if k != "latency_ms"}
+                            for role, usage in (res.get("usage_by_role") or {}).items()}
+    return out
 
 
 SEARCH_FIELDS = ("number", "llm_call", "query", "doc_type", "status", "repeat_of", "delivered", "already_provided",

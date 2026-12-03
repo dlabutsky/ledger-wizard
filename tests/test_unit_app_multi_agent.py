@@ -103,9 +103,11 @@ def test_a_result_without_reviews_shows_no_review_table(ma, monkeypatch):
     from ledger_wizard.rag import multi_agent
 
     assert app.multi_agent_review_rows(held())[0]["Decision"] == "accept"
-    assert app.multi_agent_usage_rows(accepted())[1] == {"Role": "reviewer", "Model calls": 1, "Searches": "",
-                                                         "Input tokens": 1200, "Output tokens": 80,
-                                                         "Est. cost (USD)": Settings().estimate_cost(1200, 80)}
+    row = app.multi_agent_usage_rows(accepted())[1]
+    assert row.pop("Generation latency (ms)") >= 0
+    assert row == {"Role": "reviewer", "Model calls": 1, "Searches": "",
+                   "Input tokens": 1200, "Output tokens": 80,
+                   "Est. cost (USD)": Settings().estimate_cost(1200, 80)}
     monkeypatch.setattr(multi_agent, "preflight_error", lambda *a: "retrieval preflight failed: stale")
     app._render_multi_agent_result(run_workflow(Model()))
     assert "NOT PUBLISHED" in texts(ma.st.error) and "Reviewer decisions" not in texts(ma.st.markdown)

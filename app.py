@@ -1268,8 +1268,8 @@ PUBLISH_NOTE = "Reviewer approval is not proof of correctness and not a human ap
 
 def multi_agent_usage_rows(result: MultiAgentResult) -> list[dict]:
     return [{"Role": role, "Model calls": u["model_calls"], "Searches": u.get("searches", ""),
-             "Input tokens": u["input_tokens"], "Output tokens": u["output_tokens"], "Est. cost (USD)": u["est_cost_usd"]}
-            for role, u in result.usage_by_role.items()]
+             "Input tokens": u["input_tokens"], "Output tokens": u["output_tokens"], "Est. cost (USD)": u["est_cost_usd"],
+             "Generation latency (ms)": u.get("latency_ms")} for role, u in result.usage_by_role.items()]
 
 
 def multi_agent_review_rows(result: MultiAgentResult) -> list[dict]:
@@ -1345,6 +1345,8 @@ def _render_multi_agent_result(result: MultiAgentResult) -> None:
     st.markdown("**Usage per role** (limits shared by both roles: " + ", ".join(
         f"{k.replace('_', ' ')} {v:,}" for k, v in result.limits.items()) + ")")
     st.dataframe(multi_agent_usage_rows(result), hide_index=True)
+    st.caption(f"Workflow wall clock {result.timings_ms.get('total', 0):,.0f} ms (retrieval, both roles' model calls "
+               "and orchestration); generation latency above counts model calls only.")
     with st.expander("Structured handoffs between the roles"):
         st.json(result.handoffs)
     with st.expander("Mermaid source of the supervisor graph (generated locally)"):

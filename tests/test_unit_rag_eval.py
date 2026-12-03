@@ -608,12 +608,15 @@ def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dat
 
 
 def test_multi_agent_runs_share_the_report_format_budgets_and_exact_replay(tmp_path, dataset, stubbed):
-    from ledger_wizard.rag.multi_agent import REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT, MultiAgentMockClient
+    from ledger_wizard.rag.multi_agent import (REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT, MultiAgentMockClient,
+                                               revision_instruction)
 
     config = RunConfig(pipeline="multi_agent", max_llm_calls=10, max_searches=6, token_budget=40_000,
                        context_budget=4000)
     report, _ = run(tmp_path, dataset, config, factory=MultiAgentMockClient)
-    assert report["prompt_sha256"] == evaluation.sha256(agentic.AGENT_SYSTEM_PROMPT + 2 * chr(10) + REVIEWER_SYSTEM_PROMPT)
+    both = 2 * chr(10)  # the researcher and reviewer prompts and the revision instruction (14.1, F3)
+    assert report["prompt_sha256"] == evaluation.sha256(
+        agentic.AGENT_SYSTEM_PROMPT + both + REVIEWER_SYSTEM_PROMPT + both + revision_instruction())
     assert report["tool_sha256"] == evaluation.sha256(json.dumps([*agentic.TOOLS, REVIEW_TOOL], sort_keys=True))
     assert report["manifest"]["recorded"]["agent"] == {"max_llm_calls": 10, "max_searches": 6, "token_budget": 40_000}
     first = report["questions"][0]
@@ -624,6 +627,35 @@ def test_multi_agent_runs_share_the_report_format_budgets_and_exact_replay(tmp_p
     assert evaluation.recorded_manifest({k: v for k, v in report.items() if k != "manifest"})["recorded"]["agent"] == {
         "max_llm_calls": 10, "max_searches": 6, "token_budget": 40_000}
 
+
+@pytest.mark.parametrize("change", ["review", "candidate", "handoff", "published", "route", "usage", "limits"])
+def test_multi_agent_replay_detects_a_changed_workflow_record(tmp_path, dataset, stubbed, change):
+    """14.1 (F1): replay compares the whole workflow record, not only the final answer; timing is excluded."""
+    from ledger_wizard.rag.multi_agent import MultiAgentMockClient
+
+    report, _ = run(tmp_path, dataset, RunConfig(pipeline="multi_agent", max_llm_calls=10),
+                    factory=MultiAgentMockClient)
+    recorded = json.loads(json.dumps(report))
+    res = recorded["questions"][0]["result"]
+    res["usage_by_role"]["total"]["latency_ms"] = 123456.0  # timing: never a difference
+    res["timings_ms"]["total"] = 999999.0
+    assert replay(json.loads(json.dumps(recorded)))["counts"]["exact"] == 2
+    edit = {"review": lambda r: r["reviews"][0].update(decision="hold"),
+            "candidate": lambda r: r["candidates"][0].update(citation_state="failed"),
+            "handoff": lambda r: r["handoffs"].pop(),
+            "published": lambda r: r.update(published=False),
+            "route": lambda r: r["route"].append("prepare_revision"),
+            "usage": lambda r: r["usage_by_role"]["reviewer"].update(output_tokens=1),
+            "limits": lambda r: r["limits"].update(max_revisions=2)}
+    edit[change](res)
+    q = replay(recorded)["questions"][0]
+    assert (q["status"], q["differences"]) == ("not_reproduced", ["result differs: workflow"])
+
+
+def test_other_pipelines_keep_their_replay_verdicts():
+    plain = {"outcome": "answered", "decided_by": "model", "answer": None, "citations": [], "citation_problems": [],
+             "pipeline": "langgraph", "citation_state": "no_citations"}
+    assert "workflow" not in evaluation._verdicts(plain)
 
 def test_normalize_request_removes_only_langchain_serialization_differences():
     request = {"system": "s", "tools": [1], "messages": [

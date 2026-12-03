@@ -1,7 +1,7 @@
 """Scripted demonstrations of the multi-agent workflow (Checkpoint 14). They demonstrate orchestration (routing,
 the revision limit, the citation gate, malformed output and the shared budget), not model intelligence or answer
-quality: the researcher is the deterministic ``MockResearcher`` and the reviewer's responses are written in advance.
-Retrieval is real (the scenario's local index)."""
+quality: the researcher is a deterministic stand-in (``MockResearcher``; ``QuotingResearcher`` for the acceptance
+demonstration) and the reviewer's responses are written in advance. Retrieval is real (the scenario's local index)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ledger_wizard.agent.llm import ScriptedClient
+from ledger_wizard.rag.agentic import parse_search_result
 from ledger_wizard.rag.generation import TOOL_NAME
 from ledger_wizard.rag.multi_agent import MockResearcher, MultiAgentLimits, RoleClient, review_response
 
@@ -31,6 +32,32 @@ class CorruptingResearcher(MockResearcher):
             system=system, messages=messages, tools=tools)
 
 
+class QuotingResearcher(MockResearcher):
+    """Scripted researcher: after its first search, it answers with the value of the first excerpt line that starts
+    with ``marker`` and cites that line verbatim; otherwise it behaves like ``MockResearcher``. A fixed rule, not
+    understanding: it shows a real answer passing the workflow, nothing about answer quality."""
+
+    def __init__(self, marker: str):
+        super().__init__()
+        self.marker = marker
+
+    def create(self, *, system: str, messages: list, tools: list) -> Any:
+        excerpts = [e for m in messages if isinstance(m["content"], list) for b in m["content"]
+                    if b["type"] == "tool_result" for e in (parse_search_result(str(b["content"])) or {}).get(
+                        "excerpts", [])]
+        found = next(((e["chunk_id"], line.strip()) for e in excerpts for line in e["text"].splitlines()
+                      if line.strip().startswith(self.marker)), None)
+        if found is None:
+            return super().create(system=system, messages=messages, tools=tools)
+        chunk_id, line = found
+        value = line.removeprefix(self.marker).strip()
+        answer = {"status": "answered", "answer": f"{value} (scripted answer: the value of the quoted line '{line}')",
+                  "citations": [{"chunk_id": chunk_id, "quote": line}]}
+        return ScriptedClient([{"content": [{"type": "tool_use", "id": "scripted_answer", "name": TOOL_NAME,
+                                             "input": answer}]}], model=self.model).create(
+            system=system, messages=messages, tools=tools)
+
+
 MALFORMED = {"content": [{"type": "text", "text": "Looks fine to me."}], "stop_reason": "end_turn"}
 
 
@@ -44,17 +71,20 @@ class Demo:
     expected: str  # the workflow termination the script leads to
     top_k: int = 5
     corrupt_citations: bool = False
+    quote_line: str = ""  # answer by quoting the excerpt line starting with this marker (QuotingResearcher)
     limits: MultiAgentLimits = field(default_factory=MultiAgentLimits)
 
     def client(self) -> RoleClient:
-        researcher = CorruptingResearcher() if self.corrupt_citations else MockResearcher()
+        researcher = (CorruptingResearcher() if self.corrupt_citations else
+                      QuotingResearcher(self.quote_line) if self.quote_line else MockResearcher())
         return RoleClient(researcher, ScriptedClient(list(self.reviews), model="scripted-reviewer"),
                           model="scripted-demo")
 
 
 DEMOS = [
     Demo("accept", "Accepted without revision", "a_normal", NW118,
-         [review_response("accept", "Scripted: the total due is quoted from the invoice.")], "accepted"),
+         [review_response("accept", "Scripted: the total due is quoted from the invoice.")], "accepted",
+         quote_line="Total due:"),
     Demo("revise_then_accept", "Missing evidence found by the reviewer, then a successful revision", "a_normal",
          SI0042, [review_response("revise", "Scripted: the bank statement line for the payment is missing.",
                                   missing=["bank statement SI-0042 payment received"],

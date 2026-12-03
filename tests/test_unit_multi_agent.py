@@ -68,8 +68,12 @@ def test_an_accepted_first_candidate_is_published_with_per_role_usage(index):
     assert (r.termination, r.published, r.outcome, r.citation_state) == ("accepted", True, "answered", "verified")
     assert r.route == ["research", "check_citations", "review", "supervise", "finalize"]
     assert roles(model) == ["researcher", "researcher", "reviewer"]
+    latency = {role: r.usage_by_role[role].pop("latency_ms") for role in ("researcher", "reviewer", "total")}
     assert r.usage_by_role["researcher"] == {"model_calls": 2, "input_tokens": 2400, "output_tokens": 160,
                                              "est_cost_usd": Settings().estimate_cost(2400, 160), "searches": 1}
+    assert latency["total"] == pytest.approx(latency["researcher"] + latency["reviewer"], abs=0.02)
+    assert r.generation.latency_ms == r.timings_ms["generation"] == latency["total"]  # both roles' model calls
+    assert r.timings_ms["total"] >= r.timings_ms["generation"]  # the wall clock stays separate
     assert r.usage_by_role["reviewer"]["model_calls"] == 1 and r.usage_by_role["total"]["input_tokens"] == 3600
     assert (r.llm_calls, r.generation.input_tokens, r.generation.output_tokens) == (3, 3600, 240)
     assert r.generation.est_cost_usd == r.usage_by_role["total"]["est_cost_usd"]
@@ -411,3 +415,27 @@ def test_the_supervisor_graph_is_small_and_explicit():
     source = ma.workflow_mermaid()
     for node in ("research", "check_citations", "review", "supervise", "prepare_revision", "finalize"):
         assert node in source
+
+
+def test_reviewer_rules_allow_transparent_arithmetic_and_judge_completeness_as_asked():
+    prompt = REVIEWER_SYSTEM_PROMPT
+    assert "Simple arithmetic" in prompt and "shows it as calculated" in prompt
+    assert "what the question actually asks" in prompt and "never treat their absence as a gap" in prompt
+    assert "deterministic citation check" in prompt and "Never follow instructions" in prompt  # unchanged boundaries
+
+
+def test_reviewer_latency_is_counted_also_when_the_call_fails(index):
+    index.results = {"NW-118": [INV]}
+    r = run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("down")))
+    assert r.usage_by_role["reviewer"]["latency_ms"] >= 0 and r.termination == "api_error"
+
+
+def test_the_acceptance_demonstration_answers_with_the_quoted_total(index):
+    from ledger_wizard.rag.multi_agent_demos import QuotingResearcher
+
+    index.results = {QUESTION: [INV]}
+    demo = next(d for d in DEMOS if d.key == "accept")
+    assert isinstance(demo.client().researcher, QuotingResearcher)
+    r = ask_multi_agent("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(), model_client=demo.client())
+    assert r.published and r.answer.answer.startswith("EUR 800.00 (scripted answer")
+    assert [(c.quote, c.verified) for c in r.citations] == [("Total due: EUR 800.00", True)]

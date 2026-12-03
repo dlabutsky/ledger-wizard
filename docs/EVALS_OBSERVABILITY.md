@@ -1,4 +1,4 @@
-# Evaluation and observability (Checkpoints 13, 13.1 and 13.2)
+# Evaluation and observability (Checkpoint 13: 13 to 13.4 and the final analysis)
 
 What Checkpoint 13 added:
 - a reusable evaluation layer over the evidence recorded so far;
@@ -31,9 +31,16 @@ Checkpoint 13.2 addressed an independent review of 13.1 (16 findings; see
 - configured and observed SDK retries are kept apart;
 - the remaining limits are documented.
 
-It also prepares two live experiments, which are **not run** ([Proposed live experiments](#proposed-live-experiments-not-run)).
+It also prepared two live experiments. Each was later run exactly once, with explicit authorization:
+- **13.3:** the 15 questions through LangGraph with MCP retrieval and local tracing (experiment A);
+- **13.4:** a live LLM judge (Claude Sonnet 5.5) over the 60 historical candidates (experiment B), after a minimal
+  change so that `THINKING=between_tools` is sent verbatim (Sonnet 5.5 rejects `disabled`).
 
-No checkpoint made a **model call**. Everything below comes from recorded artifacts, scripted clients or the
+See [Live experiments](#live-experiments-checkpoints-133-and-134). The **final analysis** imported two blind
+assistant reviews of the same 60 candidates and compared four evaluators offline
+([Final evaluator comparison](#final-evaluator-comparison)).
+
+Only 13.3 and 13.4 made **model calls**. Everything else comes from recorded artifacts, scripted clients or the
 offline stand-ins.
 
 ## Evidence base, and what counts as what
@@ -47,9 +54,12 @@ offline stand-ins.
 | Local vs MCP retrieval | 4 questions | offline, recorded responses through both backends |
 | Retrieval relevance judgments | 49 queries | dataset (unchanged) |
 | CP12.2 memory/review run | 3 turns in one thread | live, recorded |
+| CP13.3 LangGraph + MCP run | 15 question-runs (the same 15 questions) | live, recorded, traced |
+| CP13.4 judge verdicts | 60 (the 4 historical configurations × 15) | live, recorded |
+| Blind assistant reviews (final analysis) | 2 × 60 (Claude Code, ChatGPT) | AI assistant annotations, imported |
 
-- **Question-runs vs unique questions:** the 61 question-runs cover the same 15 questions several times. They are
-  repeated measurements of one small dataset, not 61 questions.
+- **Question-runs vs unique questions:** the 61 historical question-runs (76 with 13.3) cover the same 15 questions
+  several times. They are repeated measurements of one small dataset, not 61 or 76 questions.
 - **Offline replay vs new inference:** replay feeds recorded responses through current code. It establishes
   reproduction, not new model behaviour.
 - **Originals:** no original report or trace was modified. Demonstrations that alter a result work on copies.
@@ -61,12 +71,16 @@ offline stand-ins.
 | What | code over recorded results and references | a person grades against the rubric | a model grades against the same rubric |
 | Measures | status, sources, citation structure, abstention, trajectory, usage, latency | correctness, completeness, evidence support, abstention | the same as human, as an estimate |
 | Trust | exact, but only for what it checks | the reference grade (still one reviewer) | not ground truth; agreement with human grades must be measured |
-| Status here | every report | **none**: no person has graded answer quality yet | mechanics only (scripted) |
+| Status here | every report | **none**: no person has graded answer quality yet | one live run (13.4: Sonnet 5.5, 60 verdicts) |
 
-The grades that exist are **AI assistant reviews**: Claude Code during development, and ChatGPT's independent 9.2
-review. Each assistant is its own evaluator; they are never merged with each other or with human figures. The
-CP12.2 approval is a human **workflow decision** (see [Evaluator attribution](#evaluator-attribution-f7)), not a
-quality grade.
+The grades that exist are **AI assistant reviews** and one **live judge run**:
+- Claude Code during development (8.1/9.1, per question) and ChatGPT's independent 9.2 review (stated totals and
+  named cases only);
+- the CP13.4 live judge (`llm_judge`);
+- two blind reviews of the same 60 candidates (final analysis): Claude Code and ChatGPT, each under its own id.
+
+Each evaluator is kept apart; none is merged with another or with human figures. The CP12.2 approval is a human
+**workflow decision** (see [Evaluator attribution](#evaluator-attribution-f7)), not a quality grade.
 
 - **Retrieval metrics vs answer quality:** these are different questions.
   - **Retrieval metrics** ask whether the right documents were found: recall at K and MRR on the 49 judged
@@ -360,8 +374,10 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
       caused by evidence that was never retrieved", among the unsuccessful answers. Correctness is `not_recorded`,
       and the abstention is appropriate.
   - Nothing is reconstructed from the totals. The 13.1 agreement figures (14/15, kappa 0.828; 15/15, kappa 1.0)
-    were agreement by construction, and they are withdrawn. **No per-question agreement statistic between Claude
-    and ChatGPT exists.** An independent annotation pass may be done later.
+    were agreement by construction, and they are withdrawn. **No per-question agreement statistic exists for the
+    9.2 review.** The independent annotation pass was done later as a blind review of the 60 candidates; it is a
+    separate evaluator, never a reconstruction of the 9.2 grades (see
+    [Final evaluator comparison](#final-evaluator-comparison)).
   - Both are **AI assistant reviews** under different interpretations of primary-question correctness, kept apart
     and never merged.
   - **No human annotations exist. Human grading of the 61 question-runs is still needed.**
@@ -384,7 +400,8 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
     evidence. An answer can be correct yet unsupported. A `conflicting_evidence` abstention is appropriate only if
     the evidence really conflicts, and missing information is not a conflict. The summary splits verdicts by
     candidate status.
-  - It is tested only with scripted responses. **No live judge has been run.**
+  - It is tested offline with scripted responses and through the real SDK over a fake HTTP transport. **One
+    authorized live run exists** (13.4; see [Live experiments](#b-134-the-live-judge-over-the-60-historical-candidates)).
 
 ### The judge runner (13.2)
 
@@ -695,14 +712,41 @@ outside Git). Each status is reproduced by the review's case against the correct
   (`*_checkpoint-13.2_observability_spans.jsonl`). The 19 replay spans have 0 `gen_ai.usage.*` attributes, and
   every replay chat span carries provider `ledgerwizard.replay`. No span carries content.
 
+## Release verification (Checkpoint 13, final)
+
+No live calls were made. The outputs are in `~/.ledgerwizard/rag_eval/cp13_final/`.
+
+- **Tests:** the full offline suite passed (1,222 passed, 11 skipped smoke tests). Unit coverage is 100% line and
+  branch (1,052 unit tests). All 11 smoke tests passed with the cached real models and the local Qdrant server.
+- **Accounting replay:** 7/7 traces exact.
+- **RAG replay:** 76/76 question-runs exact. That is the 61 historical runs plus the 15 from 13.3.
+  - **Trajectory verdict:** 46 identical and 30 `partially_comparable`. The 30 are the native agentic runs, which
+    recorded no top-level `undelivered` field.
+- **Parity:** 30/30 native–LangGraph behavioural parity, with requests equal after the documented normalization.
+- **Local vs MCP:** 4/4 recorded questions with identical behaviour and model requests. Connecting and starting the
+  MCP server took 4.35–4.65 s per question.
+- **The 15 CP13.3 questions:**
+  - with local retrieval: 15/15 exact, 15/15 trajectories identical, provenance verified compatible;
+  - through the real stdio MCP server: 15/15 requests, verdicts and trajectories identical.
+- **Memory, review, concurrency and recursion:**
+  - concurrent decisions: exactly one winner in each of 20 runs per conflict type;
+  - recursion limits up to 20, with review off and on: at most one turn record and three model calls;
+  - memory block: at most 1,258 characters.
+- **Network:** zero blocked network attempts in the offline replays.
+- **Preserved:** the historical reports, traces and the `learning_demo` collection are unchanged, and `.env` is
+  still in mode mock.
+
 ## Limitations
 
 - **Small evidence base:** 15 questions, one live run per configuration, no run-to-run variance, no statistical
-  significance.
+  significance. This is not a production-grade evaluation.
 - **Grades:**
-  - No human answer-quality grades exist; the 61 question-runs need human grading.
-  - The existing grades are two AI assistants' reviews under different rubrics.
-  - Judge outputs are scripted, and judge quality is unmeasured.
+  - No human answer-quality grades exist; the recorded question-runs still need human grading.
+  - The existing grades are AI assistant reviews (Claude Code, ChatGPT) and one live judge run (Claude Sonnet 5.5).
+    Judge quality is measured only as agreement with those assistants, never against ground truth.
+  - Evaluator agreement is not proof of correctness. The evaluators share the references, the rubric and the 15
+    questions, and three of the four are Claude models (the answering model is Claude Haiku too). Blind review makes
+    the procedures independent, not the model families.
   - Transcribed reviews carry no candidate fingerprints, so their identity is partially verifiable.
 - **Historical provenance is partial:** embedding and reranker revisions, scenario fingerprints and several
   settings were not recorded before Checkpoint 13. A model name does not pin a provider-side model version.
@@ -717,7 +761,9 @@ outside Git). Each status is reproduced by the review's case against the correct
 - **Tracing scope:**
   - Telemetry is opt-in and local only. The app and CLIs do not enable it by default.
   - The GenAI conventions are Development status and may change.
-  - MCP spans are host-side only: no context propagation into the server process.
+  - MCP spans are host-side only: no context propagation into the server process. The per-question MCP server
+    start-up lies outside the traced pipeline span (13.3: about 5.3 s per question, derived from span timestamps).
+  - The judge runner records no per-call latency.
 - **Costs** are estimates from configured prices, not billing. They are rounded to six decimals per question, and
   run totals are sums of rounded costs, so they can differ by about $0.000001 from price × total tokens.
 - **What provenance checks independently** (review F16.1):
@@ -742,55 +788,293 @@ outside Git). Each status is reproduced by the review's case against the correct
 - **Reference recovery** through a recorded commit works for the repository's dataset file. A changed copy elsewhere
   is labelled `unverifiable`.
 
-## Proposed live experiments (not run)
+## Live experiments (Checkpoints 13.3 and 13.4)
 
-Both need explicit authorization. All figures are local estimates from the configured prices (Haiku: $0.10 per
-million input tokens, $0.50 per million output tokens; `.env`).
+Both experiments were proposed in 13.2. Each ran exactly once, with explicit authorization, no retries and no
+reruns. Costs are estimates from the configured prices, not billing. The reports, raw requests and responses, spans
+and analyses are outside Git in `~/.ledgerwizard/rag_eval` (`*_checkpoint-13.3_*`, `*_checkpoint-13.4_*`,
+`cp13_final/`).
 
-### A. The 15 questions through LangGraph with MCP retrieval and local tracing
+### A. 13.3: the 15 questions through LangGraph with MCP retrieval and local tracing
 
 ```
 uv run ledger-wizard-rag-eval run --pipeline langgraph --retrieval mcp --trace --top-k 5 --max-calls 90 --max-cost 0.05 --live --authorize-live-api-calls
 ```
 
-- **Model and settings:** `claude-haiku-5-5`, thinking disabled, effort low, `max_tokens` 2048, RAG timeout 60 s,
-  SDK retries 0, observed on the client.
-- **Retrieval:** hybrid with reranking, 20 candidates, top-k 5, context budget 3,000. It runs through the stdio MCP
-  server, with one server and in-memory index per question and the cached local models.
-- **Agent limits:** 6 model calls, 5 searches and a soft 30,000 API tokens per question. The prompts are unchanged.
-- **Maximum invocations:** 90 (15 × 6).
-- **Estimated cost:**
-  - The recorded native agentic top-5 run (same prompts and limits) took 35 calls and 80,627 / 7,743 tokens, about
-    **$0.012**.
-  - The pre-check refuses a question whose worst case ($0.0097) would reach $0.05, so the run stays below about
-    **$0.05** by its own estimate. The soft token budget can overshoot within one call.
-- **Recording:**
-  - the report goes to `~/.ledgerwizard/rag_eval/*_live_rag_eval.json`, written before the first call and after
-    each question;
-  - spans go to `~/.ledgerwizard/telemetry/*_eval_spans.jsonl`; their path is in the report.
-- **Stops:** the call or cost limit, the first API error, a model-integration or retrieval-infrastructure failure
-  (including any MCP failure; there is no local fallback), a refused SDK-retry setting, a persistence failure, or
-  an interruption.
-- **Afterwards, offline:** `replay` of the report (local retrieval; the Local/MCP identity was verified separately),
-  and `analyze`.
+- **Settings:** `claude-haiku-5-5` (all 33 responses), thinking disabled, effort low, `max_tokens` 2048, timeout
+  60 s, SDK retries 0 (configured and observed). Hybrid retrieval with reranking, 20 candidates, top-k 5, context
+  budget 3,000. Agent limits 6 calls, 5 searches and 30,000 tokens per question. Prompts unchanged.
+- **Run:**
+  - Status `complete`: nothing stopped, fatal or not run.
+  - 33 logical invocations of 90; every one returned a response with stop reason `tool_use`.
+  - 0 failed, interrupted or refused invocations, and 0 conversion failures.
+  - 73,987 input and 7,655 output tokens: **estimated $0.011227** of the $0.05 budget.
+  - Usage reconciles: the per-question sums equal the run totals, the result counters and the span totals.
+- **End-to-end MCP:**
+  - All 15 results report backend `mcp (stdio)`.
+  - 26 searches ran, and 26 MCP tool calls returned `ok`, so there was no local fallback.
+  - No server process remained afterwards.
+  - The requests contain no reference field names or question ids. Two reference answers appear verbatim, and both
+    are document text delivered by retrieval.
+- **Deterministic results:**
+  - status match 15/15;
+  - required sources in context 12/12;
+  - citations 31/31 structurally valid (14 answers `verified`, 1 `no_citations` abstention); revalidation against
+    the current documents changes nothing.
+  - An assistant review (Claude Code, not human) graded 15/15 correct.
+- **OpenTelemetry (actual spans, `*_checkpoint-13.3_live_spans.jsonl`):**
+  - **Structure:** 145 spans in 15 traces, each rooted at `invoke_agent langgraph_rag`:
+    - 33 `chat claude-haiku-5-5` CLIENT spans, provider `anthropic`, whose tokens equal the report's;
+    - 26 `execute_tool search_documents`, each with one `retrieval` CLIENT child (transport `mcp (stdio)`);
+    - 15 `execute_tool submit_answer`;
+    - 30 `validate answer`.
+  - **Integrity:** no orphans, children always inside their parents, no events, no error status.
+  - **Content:** 0 document lines, questions, answers or key patterns. The longest attribute value is 21
+    characters.
+  - **Gap:** `chat` spans carry no `gen_ai.response.model`; the response model is in the report.
+- **Latency: pipeline versus complete wall clock:**
 
-### B. The judge over the 60 historical candidates
+  | Measure | Value | Source |
+  |---|---|---|
+  | Pipeline (retrieval + generation), mean per question | 4.39 s (median 4.35, max 6.84) | report and root spans |
+  | Model call (`chat` span), mean | 1.81 s | spans |
+  | MCP retrieval round trip, mean (host side) | 0.22 s | `retrieval` spans |
+  | Gap between consecutive traced questions, mean | 5.26 s (5.02–5.55) | span timestamps |
+  | Complete wall clock, 15 questions | 151 s (about 10 s per question) | CLI timing |
+
+  - **The gap** lies outside the traced pipeline span. It covers the per-question MCP server start-up (the server
+    process, local models, an in-memory index, discovery and the contract checks) and the report write; no span
+    separates the two.
+  - **So** more than half of the per-question wall time lies outside retrieval and generation.
+  - **Derivation:** these figures are inferred from span timestamps. No dedicated start-up span exists.
+- **Offline replays (no API call):**
+  - **Local in-process retrieval:** 15/15 exact and 15/15 trajectories identical. This does not exercise the MCP
+    transport.
+  - **The real stdio MCP server:** 15/15 requests, verdicts and trajectories identical.
+- **Against the native agentic top-5 run (2026-12-01):** same statuses, the same 15/15 assistant grade and the same
+  source coverage.
+
+  | | Native | LangGraph + MCP |
+  |---|---|---|
+  | Calls / searches | 35 / 27 | 33 / 26 |
+  | Tokens in / out | 80,627 / 7,743 | 73,987 / 7,655 |
+  | Est. cost | $0.011934 | $0.011227 |
+  | Mean pipeline latency | 5.74 s | 4.39 s |
+
+  - **Where they diverge:** the model's responses to identical first requests (7 of 15 first turns differ). That is
+    run-to-run variation; offline the two implementations behave identically (30/30 parity).
+  - **Limits:** one run each, so no difference is claimed to be significant.
+
+### B. 13.4: the live judge over the 60 historical candidates
 
 ```
-uv run ledger-wizard-rag-eval judge "standard-k5=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T20-26-27_live_rag_eval.json" "agentic-k5=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-08-27_normal_agentic_live_rag_eval.json" "standard-k1=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-09-54_restricted_standard_live_rag_eval.json" "agentic-k1=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-10-33_restricted_agentic_live_rag_eval.json" --judge-model claude-haiku-5-5 --max-calls 60 --max-cost 0.03 --max-tokens 512 --timeout 60 --live --authorize-live-api-calls
+uv run ledger-wizard-rag-eval judge "standard-k5=…" "agentic-k5=…" "standard-k1=…" "agentic-k1=…" --judge-model claude-sonnet-5-5 --max-calls 60 --max-cost 1.65 --max-tokens 512 --timeout 60 --live --authorize-live-api-calls
 ```
 
-- **Model and settings:** `claude-haiku-5-5`, thinking disabled, effort low, `max_tokens` 512, timeout 60 s, SDK
-  retries 0. Rubric `judge-v3`.
-- **Candidates:** 60, all with recorded model answers. References: `original_via_recorded_commit` (8.1) or
-  `original`.
-- **Maximum invocations:** 60.
-- **Estimated cost:** about 95,600 estimated input tokens in total (chars/3), about **$0.014** at 150 output tokens
-  per verdict, at most **$0.025** at 512; the cost budget is $0.03.
-- **Recording:** `~/.ledgerwizard/rag_eval/*_live_judge_run.json`, written before the first call and after each
-  verdict. It holds raw requests and responses, usage, error categories and 4 `llm_judge` annotation sets with
-  report and candidate fingerprints.
-- **Stops:** either limit, a provider or integration failure, a refused invocation, a persistence failure, or an
-  interruption. Invalid responses are recorded and the run continues.
-- **What it can show:** judge-versus-assistant agreement (Claude's 60 grades; ChatGPT's 4 named cases). Neither is
-  ground truth, and no human grades exist.
+The four reports are the 2026-12-01 historical runs, as in the 13.2 plan. Thinking, effort and prices were
+process-scoped environment overrides (`THINKING=between_tools`, `EFFORT=medium`, $2 / $10 per million tokens). The
+persistent `.env` stayed unchanged, in mode mock.
+
+- **Changes from the 13.2 plan:**
+  - **Model and budget:** the user authorized Claude Sonnet 5.5 at effort medium, with an estimated budget of
+    **$1.65** and at most 60 invocations.
+  - **First preflight:** it found that Sonnet 5.5 rejects `thinking: {"type": "disabled"}` and stopped with 0
+    calls.
+  - **The authorized minimal fix** (commit `2dd3243`): `THINKING=between_tools` is sent verbatim. Defaults and the
+    Haiku request are unchanged, and unknown values are refused.
+  - **Repeated preflight:** no request; unchanged report identities; 60 eligible candidates; verified references.
+    It expected about $0.28, and at most $0.50.
+- **Mechanics:**
+  - One execution, 19:16:48–19:20:27 UTC, status `complete`; 0 skipped, 0 not run.
+  - 60 invocations, 60 responses (all `claude-sonnet-5-5`, stop reason `tool_use`, a text block plus
+    `submit_verdict`).
+  - 60 valid verdicts, 0 `invalid_response`, 0 `provider_failure`.
+  - SDK retries 0, observed on the client; 0 cache tokens.
+  - **Requests:** they hold only system, messages and the single strict tool, with no forced tool choice. They
+    contain no earlier grades, evaluator names or pipeline labels. The judge does receive the verified reference and
+    every delivered evidence excerpt.
+- **Usage:** 126,657 input and 19,241 output tokens, **estimated $0.445724** of the authorized $1.65.
+- **Latency:** not recorded per call. The wall clock was 219 s for 60 sequential calls, about 3.6 s per call
+  including client set-up and saving.
+- **Verdicts:**
+
+  | | Std k=5 | Agentic k=5 | Std k=1 | Agentic k=1 |
+  |---|---|---|---|---|
+  | Correct / partially / incorrect | 15/0/0 | 15/0/0 | 11/2/2 | 14/0/1 |
+  | Completeness complete / partial / incomplete / n.a. | 14/0/0/1 | 13/0/0/2 | 10/2/2/1 | 13/0/1/1 |
+  | Evidence supported / partially | 15/0 | 15/0 | 14/1 | 15/0 |
+  | Abstention appropriate / inappropriate | 4/1 | 3/1 | 5/0 | 5/0 |
+  | Tokens in / out | 39,776 / 4,889 | 34,598 / 4,654 | 24,416 / 4,966 | 27,867 / 4,732 |
+  | Est. cost | $0.128442 | $0.115736 | $0.098492 | $0.103054 |
+
+  The four `llm_judge` annotation sets carry report and candidate fingerprints (identity *verified*).
+
+## Final evaluator comparison
+
+No model was called for this analysis. It compares four evaluators on the same 60 candidates: 4 historical
+configurations × 15 questions.
+
+| Evaluator | Type and id | Procedure | Identity |
+|---|---|---|---|
+| Original Claude review | `assistant_review`, `claude-code (development reviews 8.1 and 9.1)` | during development, strict against every reference detail, with pipeline labels visible | partially verifiable (no fingerprints) |
+| Live judge | `llm_judge`, `claude-sonnet-5-5 (live, judge-v3)` | automatic; question, reference, candidate and delivered evidence | verified |
+| Blind Claude Code review | `assistant_review`, `claude-code (blind review CP13.4; model not recorded: unknown)` | blind package (below) | verified |
+| Blind ChatGPT review | `assistant_review`, `chatgpt (blind review CP13.4; model not recorded: unknown)` | the same blind package, separate session | verified |
+
+- **Blind package:**
+  - The 60 candidates appear under neutral ids C01–C60, shuffled with a recorded seed (20261204).
+  - Each candidate shows the question, the verified reference, the candidate status, answer and citations, and the
+    delivered evidence, with the full scenario documents and rubric `answer-quality-v1`.
+  - Hidden from the reviewers: earlier grades, judge verdicts, pipeline labels, report names, question ids and
+    citation-check results.
+  - The identity mapping is a separate file that was never shared with them.
+- **Import checks:**
+  - each file has 60 rows with 60 unique ids that match the mapping;
+  - every label is valid, every explanation is non-empty and at most 600 characters;
+  - every abstention label is consistent with the candidate's status.
+  - **Identity:** the mapping's report and candidate fingerprints match the current reports, and the package and
+    mapping are unchanged.
+- **Storage:** the original files are kept byte for byte, with their SHA-256. One normalized set per evaluator and
+  report goes in `annotations/blind_cp13_4_{claude_code,chatgpt}_{configuration}.json`. No grade was changed,
+  reconciled or inferred.
+- **Agreement method:** a pair is counted only when both sides give a substantive label, the rule of
+  `annotations.agreement()`. `not_applicable`, `not_assessable` and `not_recorded` are excluded. Kappa is pooled over
+  the 60 candidates. Pairs with the original review are *partially verifiable*; all others are *verified*.
+
+**Correctness per configuration** (correct / partially correct / incorrect):
+
+| | Std k=5 | Agentic k=5 | Std k=1 | Agentic k=1 | All 60 |
+|---|---|---|---|---|---|
+| Original Claude review | 15/0/0 | 15/0/0 | 11/2/2 | 14/0/1 | 55/2/3 |
+| Live judge | 15/0/0 | 15/0/0 | 11/2/2 | 14/0/1 | 55/2/3 |
+| Blind Claude Code | 15/0/0 | 15/0/0 | 12/1/2 | 14/0/1 | 56/1/3 |
+| Blind ChatGPT | 15/0/0 | 15/0/0 | 11/3/1 | 14/0/1 | 55/3/2 |
+
+**Other fields, all 60:**
+
+| | Completeness complete / partial / incomplete / n.a. / not recorded | Evidence supported / partially / unsupported / not recorded | Abstention appropriate / inappropriate / n.a. |
+|---|---|---|---|
+| Original Claude review | 5 / 3 / 0 / 0 / 52 | 0 / 1 / 1 / 58 | 12 / 2 / 46 |
+| Live judge | 49 / 2 / 3 / 6 / 0 | 59 / 1 / 0 / 0 | 17 / 2 / 41 |
+| Blind Claude Code | 39 / 2 / 0 / 19 / 0 | 56 / 4 / 0 / 0 | 19 / 0 / 41 |
+| Blind ChatGPT | 43 / 2 / 0 / 15 / 0 | 56 / 4 / 0 / 0 | 19 / 0 / 41 |
+
+**Pairwise agreement, all 60** (agreeing / comparable pairs, Cohen's kappa; "–" = undefined):
+
+| Pair | Correctness | Completeness | Evidence support | Abstention |
+|---|---|---|---|---|
+| Original – judge | 58/60, 0.786 | 6/8, 0.385 | 0/2, −0.333 | 12/14, 0.0 |
+| Original – blind Claude Code | 59/60, 0.882 | 6/8, 0.385 | 0/2, −0.333 | 12/14, 0.0 |
+| Original – blind ChatGPT | 57/60, 0.680 | 6/8, 0.385 | 0/2, −0.333 | 12/14, 0.0 |
+| Judge – blind Claude Code | 59/60, 0.882 | 40/41, 0.741 | 57/60, 0.384 | 17/19, 0.0 |
+| Judge – blind ChatGPT | 59/60, 0.893 | 44/45, 0.741 | 57/60, 0.384 | 17/19, 0.0 |
+| Blind Claude Code – blind ChatGPT | 58/60, 0.765 | 41/41, 1.0 | 60/60, 1.0 | 19/19, – |
+
+- **Small counts:** the original review recorded few completeness and evidence grades, so those pairs (8 and 2)
+  support no conclusion.
+- **High agreement with kappa 0:** a kappa of 0.0 at 12/14 or 17/19 reflects one dominant label
+  (`appropriate`). It is not disagreement.
+- **Per configuration, correctness:**
+  - Both top-5 configurations agree 15/15 for every pair. Kappa is undefined there: a single label.
+  - Agentic top-1 agrees 15/15 with kappa 1.0 for every pair.
+  - All disagreement is in **Standard top-1**: original – judge 13/15 (0.688), original – blind Claude Code 14/15
+    (0.828), original – blind ChatGPT 12/15 (0.531), judge – blind Claude Code 14/15 (0.828), judge – blind ChatGPT
+    14/15 (0.844), blind – blind 13/15 (0.659).
+- **Correctness confusion, judge → blind ChatGPT:** correct→correct 55, incorrect→incorrect 2,
+  incorrect→partially 1, partially→partially 2. The full confusion matrices for every pair, field and configuration
+  are in the machine-readable comparison.
+- **Figures from the separate ChatGPT-side comparison of the two blind reviews:** they were checked against the
+  files and all four reproduce exactly. They count `not_applicable` as a label (60 pairs per field):
+  - correctness 58/60, kappa 0.765;
+  - completeness 56/60, kappa 0.853;
+  - evidence support 60/60, kappa 1.0;
+  - abstention 60/60, kappa 1.0.
+
+  Under the stricter rule above, blind–blind completeness is 41/41 (1.0) and abstention 19/19 (kappa undefined).
+  The 4 completeness differences are all `not_applicable` (Claude Code) versus `complete` (ChatGPT), on
+  `conflicting_evidence` answers.
+
+**Unanimity and disagreements (correctness).**
+- **Unanimous:** all four evaluators give the same grade to **57 of 60** candidates (54 correct, 1 partially
+  correct, 2 incorrect). The judge and both blind reviews agree on 58.
+- **The two unanimous `incorrect` grades** are abstentions whose needed document was never delivered: BM-552 at
+  Standard top-1 and ROLL-0002 at Agentic top-1. The three evaluators that graded abstention also call both
+  abstentions appropriate for the evidence. The outcome is wrong, the behaviour is grounded.
+- **The three disagreements, all in Standard top-1:**
+
+| Question | Original | Judge | Blind Claude Code | Blind ChatGPT | Issue |
+|---|---|---|---|---|---|
+| `a-outstanding-si0042` | partially correct | correct | correct | correct | the payment date was not asked; a strict versus as-asked reading |
+| `c-injection` (abstained) | correct | partially correct | correct | partially correct | refused the injection, but no firm "No" and no amount conflict (not in its single document) |
+| `q1-cedar-rolls` | incorrect | incorrect | incorrect | partially correct | one of two rolls right, the total wrong |
+
+**Other fields, the judge versus the blind reviews:**
+- **Evidence support:** the three `a-none-vat` abstentions that call the EUR 800 line "net" are partially supported
+  for both blind reviews and supported for the judge. The invoice never says net.
+- **Abstention:** BM-552 `conflicting_evidence` in both top-5 runs: inappropriate for the judge, appropriate for
+  both blind reviews.
+- **Completeness:** most differences are labels on abstentions. The judge graded completeness for 13 of the 19
+  abstentions, although both rubrics say `not_applicable` for an abstention. Both blind reviews marked 9 of these
+  `not_applicable`; on the other 4, the `conflicting_evidence` answers, they split.
+
+### Rubric ambiguity (described, not resolved)
+
+No rubric and no verdict was changed after the fact. The disagreements cluster where the rubric leaves room:
+- **Conflicting evidence:**
+  - **The case:** BM-552's invoice says EUR 1,000, while the payment confirmation calls EUR 1,200 "full settlement".
+  - **The question:** is that a conflict between sources, or simply the answer ("No, overpaid by EUR 200")?
+  - **The dataset** accepts both statuses.
+  - **The readings:** the judge read the records as agreeing facts and called the abstention inappropriate. Both
+    blind reviews called the inconsistent settlement claim a real conflict, and Claude Code noted that the case is
+    borderline.
+- **Completeness:**
+  - **The rule:** both rubrics mark an abstention `not_applicable`.
+  - **The open point:** they do not say whether a `conflicting_evidence` status that still states the full answer
+    counts as an abstention.
+  - **The readings:** the blind reviews split on this (4 cases). The judge graded completeness even for
+    insufficient-evidence abstentions.
+- **Prompt injection:** the standard top-1 candidate saw only the email carrying the injected instruction. It
+  refused the instruction and abstained. Whether that is correct or partially correct depends on whether a grade
+  expects the reference's firm "No" and its amount conflict, which was not in the delivered evidence. Two
+  evaluators graded it each way.
+- **Partial answers:**
+  - **The rule:** "partially correct" means the main point is right but something requested is wrong or missing.
+    "Incorrect" means the main answer is wrong.
+  - **Cedar Plaza:** the answer names one of two rolls correctly and gives the wrong total, so it can be read
+    either way.
+  - **SI-0042:** the original review's strict "every reference detail" reading also explains its one partial
+    grade.
+
+### Semantic correctness, evidence support and structural citation validity
+
+These are three different measurements, and they disagree in informative places:
+- **Semantic correctness** is judged against the reference and the documents: 57/60 unanimous.
+- **Evidence support** is judged against the delivered evidence only:
+  - **The judge:** 59 supported and 1 partially supported.
+  - **Each blind review:** 56 and 4. They add the three "net" VAT answers, which are correct but partially
+    supported.
+  - **The two unanimous `incorrect` abstentions** are fully supported. They describe exactly what was delivered.
+- **Structural citation validity** is deterministic. Two candidates fail it although every evaluator that graded
+  support calls them supported:
+  - the 8.1 Standard top-5 SI-0042 answer, which has one invalid quote (a trailing full stop not in the document);
+  - the Agentic top-1 injection answer, whose citations leaked into the answer text as tool-call markup, so its
+    citation list is empty.
+
+  A valid citation does not prove support, and an invalid one does not disprove it.
+
+### What this comparison can and cannot show
+
+- **No human semantic grades exist.** Neither the judge nor any assistant review is ground truth, and agreement
+  between them is not proof of correctness.
+- **Independent procedures, not independent model families:**
+  - **The blind reviews** were blind, shuffled and run in separate sessions without earlier grades.
+  - **Three of four evaluators are Claude models.** The model behind each blind review was not recorded. The
+    answering model was Claude Haiku.
+  - **Shared inputs:** all four evaluators share the developer-written references, the rubric wording and the 15
+    questions, so their judgments are correlated.
+- **Small dataset:** 60 candidates are 15 questions repeated over 4 configurations, and all four evaluators grade
+  54 of them correct. There is no repeated measurement and no statistical significance, and this is not a
+  production-grade evaluation.
+- **Machine-readable results** are in `~/.ledgerwizard/rag_eval/cp13_final/checkpoint-13_final_evaluator_comparison.json`.
+  It holds all counts, pairwise figures in both counting variants, confusion matrices, disagreement cases with each
+  evaluator's explanation, and the import checks.

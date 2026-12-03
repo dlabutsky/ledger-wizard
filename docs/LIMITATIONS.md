@@ -52,15 +52,21 @@ The full list; the README shows a summary.
   `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
 - Evaluation and observability (see [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#limitations)):
   - **Grading:**
-    - no human answer-quality grades exist; the 61 recorded RAG question-runs need human grading;
-    - the existing grades are AI assistant reviews by Claude Code and ChatGPT, under different rubrics and kept
-      apart;
+    - no human answer-quality grades exist; the recorded RAG question-runs need human grading;
+    - the existing grades are AI assistant reviews by Claude Code and ChatGPT, kept apart, plus one live LLM judge
+      run (13.4, Claude Sonnet 5.5, 60 verdicts, estimated $0.445724);
     - the CP12.2 approval is a workflow decision, not a grade;
-    - the LLM judge has only run with scripted verdicts, so its quality is unmeasured;
+    - judge quality is measured only as agreement with AI assistant reviews. Correctness agreement over the 60
+      candidates is 57/60 unanimous across four evaluators, which is not proof of correctness. The evaluators share
+      the references, the rubric and the questions, and three of the four are Claude models: the blind reviews make
+      the procedures independent, not the model families;
     - transcribed reviews carry no candidate fingerprints, so their identity is partially verifiable;
-    - ChatGPT's review is represented only by its stated totals and four named cases (13.2): no per-question
-      agreement with Claude's grades can be computed;
-    - no result is statistically significant (15 unique questions, one run per configuration).
+    - ChatGPT's 9.2 review is represented only by its stated totals and four named cases (13.2). The later blind
+      ChatGPT review of the 60 candidates is a separate evaluator, not a reconstruction of it;
+    - the rubric leaves room on conflicting evidence, completeness for abstentions, prompt injection and partial
+      answers; disagreements cluster there (EVALS_OBSERVABILITY.md);
+    - no result is statistically significant (15 unique questions, one run per configuration), and this is not a
+      production-grade evaluation.
   - **Historical provenance is partial:** model revisions, scenario fingerprints and some settings were not
     recorded before Checkpoint 13. A model name does not pin the provider-side model version. A model revision is
     recorded only from a single cached snapshot in the loader's cache.
@@ -75,11 +81,13 @@ The full list; the README shows a summary.
   - **Usage:** a response without a usage block has unknown, not zero, usage; costs are rounded per question.
   - **Persistence:** reports survive observed failures (unusable destination, failed write, interruption), not every
     crash or storage fault.
-  - **Judge runner:** offline mechanics only; no live judge has been run (an experiment is prepared, not executed).
+  - **Judge runner:** one authorized live run (13.4). It records no per-call latency. Claude Sonnet 5.5 needs
+    `THINKING=between_tools`, because it rejects `disabled`.
   - **Tracing:**
     - opt-in and local only;
     - the GenAI conventions have Development status;
-    - MCP spans are host-side only;
+    - MCP spans are host-side only, and the per-question MCP server start-up is outside the traced pipeline span
+      (13.3: about 5.3 s per question against a 4.4 s mean pipeline);
     - LangGraph traces show `validate answer` twice (the result is rebuilt by `finalize`).
 - Memory and human review (see [MEMORY_HITL.md](MEMORY_HITL.md#limitations)):
   - a single-user, single-process local demo: thread mutations are serialized by an in-process lock only (no

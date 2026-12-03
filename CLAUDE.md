@@ -74,7 +74,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Evaluation is split: `rag/evals/` (dataset, usage, metrics, annotations, judge, analysis) and `rag/evaluation.py`
   (execution, recording, `InvocationBudget`, failure records, replay, parity; CLI unchanged). Usage comes only from recorded exchanges
   (`evals/usage.py`); replay usage is never incurred; never invent usage. The LLM judge uses the `ModelClient`
-  protocol and runs only on explicit authorization (no live judge so far); a valid verdict needs one complete
+  protocol and runs only on explicit authorization (one authorized live run, CP13.4); a valid verdict needs one complete
   `submit_verdict` call (`invalid_response` / `provider_failure` are never negative verdicts). Human, assistant-review
   (one evaluator id per assistant: Claude Code and ChatGPT are never merged) and judge annotations are never mixed;
   a human approval is a `WorkflowDecision`, never a grade; never record human grades nobody gave. Annotations and
@@ -300,9 +300,19 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   evidence metric; manifest v3 (`configured_sdk_max_retries` vs `observed_sdk_max_retries`; untracked source files
   make Git state dirty); `run --pipeline langgraph --retrieval mcp --trace` adapter. Outputs `*_checkpoint-13.2_*`
   (incl. raw spans JSONL, review reproduction, judge runner demo, live experiment plan) and the mock rehearsal in
-  `rag_eval/cp13.2_rehearsal`; keep them. Two live experiments are prepared (docs/EVALS_OBSERVABILITY.md), not run:
-  both need explicit authorization. Awaiting approval.
+  `rag_eval/cp13.2_rehearsal`; keep them.
+  13.3 (approved; one authorized live run): 15 questions, LangGraph + stdio MCP retrieval + local tracing, Haiku;
+  33 calls, ~$0.011227; 26/26 MCP calls ok, 145 spans, 15/15 replay exact (local) and identical (MCP); pipeline mean
+  4.39 s vs ~10 s wall per question (MCP start-up outside the span). 13.4 (approved; one authorized live judge run):
+  Sonnet 5.5, `THINKING=between_tools` (commit 2dd3243; Sonnet 5.5 rejects `disabled`), effort medium, 60 verdicts,
+  0 invalid, ~$0.445724 of the authorized $1.65. Final analysis (no live calls): blind Claude Code and ChatGPT reviews
+  of the 60 candidates imported as separate `assistant_review` sets (`annotations/blind_cp13_4_*`, models unknown,
+  identity verified via the mapping; originals preserved in `rag_eval/cp13_final/`); four-evaluator comparison
+  (correctness unanimous 57/60; blind-vs-blind 58/60, kappa 0.765). Outputs in `rag_eval/*_checkpoint-13.3_*`,
+  `*_checkpoint-13.4_*`, `cp13_final/`; keep them. Release verification: 1,222 offline tests + 100% unit coverage,
+  11/11 smoke, 7/7 traces exact, 76/76 RAG replays exact, 30/30 parity, 4/4 Local/MCP, CP13.3 15/15 via MCP.
+  Awaiting release approval (no merge/tag yet).
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs
-  (no human grades exist); any live judge run (needs approval).
+  (no human grades exist); any further live judge run (needs approval).

@@ -79,9 +79,13 @@ and the LangGraph graph. It reports two things separately.
   summaries never mix them.
   - The grades of the recorded RAG question-runs are AI assistant reviews: Claude Code, and ChatGPT's independent
     9.2 review under a different rubric. They are kept apart.
+  - Since Checkpoint 13.4 there is also one live LLM judge run (Claude Sonnet 5.5), and the final analysis added two
+    blind assistant reviews (Claude Code, ChatGPT) of the same 60 candidates. All four evaluators are kept apart.
   - **No human answer-quality grades exist.** The CP12.2 approval is a workflow decision based on ChatGPT's review,
     not a grade.
-  - The optional LLM judge has been exercised with scripted verdicts only.
+  - **Agreement between evaluators is not correctness.** Blind review separates the procedures, but the evaluators
+    share the references, the rubric and the questions, and most are Claude models. See
+    [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#final-evaluator-comparison).
 - **Which references:** a saved report is re-graded only with the references it was graded with. These are
   confirmed by its recorded dataset fingerprint, Git history or a clean recorded commit. Otherwise the run is
   labelled *unverifiable*, or *regraded* on explicit request. Questions whose id, scenario or text changed are
@@ -90,7 +94,8 @@ and the LangGraph graph. It reports two things separately.
   refused when they contradict each other.
 - **Only supported grades** (13.2): an annotation exists only for a case its source graded. Aggregate totals a
   review stated are kept as stated totals and never turned into per-question rows. That is why no per-question
-  agreement between Claude Code and ChatGPT is reported.
+  agreement with ChatGPT's 9.2 review is reported. Per-question agreement exists only for the later blind reviews,
+  whose every row was graded and is tied to its candidate by fingerprint.
 - **Durability** (13.2): reports are written before the first model call and after every question or verdict; a
   failed write stops further calls.
 - **Counting:** the 61 question-runs repeat 15 unique questions. Rates always carry their denominator, and no

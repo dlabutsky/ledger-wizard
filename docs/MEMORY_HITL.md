@@ -1,4 +1,4 @@
-# Memory, persistence and human-in-the-loop (Checkpoint 12, 12.1)
+# Memory, persistence and human-in-the-loop (Checkpoint 12, 12.1, 12.2; v0.10.0)
 
 The LangGraph Agentic RAG pipeline has an opt-in **stateful mode**:
 - conversations are LangGraph threads with a small, bounded memory;

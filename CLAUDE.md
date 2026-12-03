@@ -227,27 +227,27 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   (in-memory index, dense/hybrid), BM25 over Qdrant uses class metadata, `HF_HUB_OFFLINE` is set before model code,
   `server.missing_models` drives Streamlit MCP readiness; stdio tests prove no server process outlives failed
   discovery, timeouts or failed runs. External hosts (Claude Desktop/Code) are not verified, config examples only.
-- Checkpoint 12 (Memory, Persistence and Human-in-the-loop; branch feature/memory-hitl): implemented, awaiting
-  review (not merged, not tagged). JSON-compatible graph state (`rag/graph_state.py`); `rag/conversation.py`: SQLite
+- Checkpoint 12 incl. 12.1 and 12.2 (Memory, Persistence and Human-in-the-loop; branch feature/memory-hitl):
+  approved, merged into main, tagged v0.10.0. Complete. JSON-compatible graph state (`rag/graph_state.py`); `rag/conversation.py`: SQLite
   checkpointer (langgraph-checkpoint-sqlite 3.1.3, strict serializer), threads with binding, bounded memory,
   `human_review` interrupt + `publish`, typed `HumanDecision`; Streamlit stateful view (LangGraph, Memory selector);
   per-run live consent for the accounting agent (`consent_key`/`spend_consent`). Tests: `test_unit_conversation.py`,
   `test_unit_app_conversation.py`, demos A/B/C in `test_conversation_demos.py`, one smoke test. Docs:
   docs/MEMORY_HITL.md. Regression outputs (`*_checkpoint-12_*`) in `~/.ledgerwizard/rag_eval`.
-- Checkpoint 12.1 (consolidated review corrections; same branch): implemented, awaiting final approval. Open items
+  12.1 (consolidated review corrections): Open items
   keyed by AP/AR control account (separate commit); per-thread locks + checkpoint-bound follow-ups, decisions and
   deletions; idempotent publication and persisted-state recursion recovery; recorded candidate restored after pause
   and restart (backend, MCP calls, events, timings, cost); thread management without retrieval in Streamlit,
   authoritative status display, failed-attempt display, stale-click refusal; one-use consent for stateless RAG;
   backend/run configuration check (also stateless); canonical history renderer bound; mock history passed
   explicitly; host exceptions preserved across MCP cleanup. State format `ledgerwizard.conversation/2`. Outputs
-  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval`. 12.1 approved.
-- Checkpoint 12.2 (authorized minimal live verification; docs only): one thread, three Haiku questions (SI-0042
+  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval` (incl. concurrency/recursion diagnostics; keep them).
+  12.2 (authorized minimal live verification; docs only): one thread, three Haiku questions (SI-0042
   total, paid, outstanding), turns 1-2 published, turn 3 paused, restored after reopening SQLite and approved by the
   user (0 model calls, 0 searches); 3 correct answers, 8 structurally valid citations, 6 API attempts, 15,666 in /
   1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
   `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
-  documents. No further live calls without approval. Not merged, not tagged.
+  documents. No further live calls without approval.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;

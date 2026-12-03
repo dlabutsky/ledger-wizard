@@ -25,8 +25,10 @@ SC = SimpleNamespace(name="unit", documents=make_documents(), context=make_conte
 def manifest(**overrides):
     kw = dict(kind="rag_eval", schema_version=3, scenarios=[SC], prompt="P", tools=[{"name": "t"}],
               pipeline={"name": "standard"}, settings=Settings(), generation="mock",
-              retrieval={"mode": "hybrid", "top_k": 5}, embedding={"name": "e", "source": "e", "revision": "r1"},
-              reranker={"name": "x", "source": "x", "revision": None}, agent=None)
+              retrieval={"mode": "hybrid", "top_k": 5, "candidates": 20, "rrf_k": 60, "rerank": True,
+                         "context_budget": 3000}, chunking={"max_tokens": 256},
+              embedding={"name": "e", "source": "e", "revision": "r1"},
+              reranker={"name": "x", "source": "x", "revision": "r2"}, agent=None)
     return build_manifest(**(kw | overrides))
 
 
@@ -52,15 +54,26 @@ def test_package_versions_record_missing_packages_as_none():
     assert versions["pydantic"] and versions["no-such-package-for-ledgerwizard"] is None
 
 
-def test_model_artifacts_read_the_cached_revision_and_never_guess(tmp_path):
-    ref = tmp_path / "models--Org--src" / "refs"
-    ref.mkdir(parents=True)
-    (ref / "main").write_text("aa11\n", encoding="utf-8")
-    assert model_artifact("Org/name", tmp_path, "Org/src") == {"name": "Org/name", "source": "Org/src",
-                                                               "revision": "aa11"}
+def test_model_artifacts_record_a_revision_only_when_the_loaded_files_are_determined(tmp_path):
+    root = tmp_path / "models--Org--src"
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "main").write_text("aa11\n", encoding="utf-8")
+    only_ref = model_artifact("Org/name", tmp_path, "Org/src")  # refs/main alone does not identify loaded files
+    assert (only_ref["revision"], only_ref["cache_ref_main"], only_ref["revision_basis"]) == (
+        None, "aa11", "no cached snapshot found")
+    (root / "snapshots" / "aa11").mkdir(parents=True)
+    single = model_artifact("Org/name", tmp_path, "Org/src")
+    assert (single["name"], single["source"], single["revision"]) == ("Org/name", "Org/src", "aa11")
+    assert single["revision_basis"].startswith("the only cached snapshot")
+    (root / "snapshots" / "bb22").mkdir()
+    several = model_artifact("Org/name", tmp_path, "Org/src")
+    assert several["revision"] is None and several["revision_basis"].startswith("2 cached snapshots")
+    (root / "snapshots" / "aa11").rmdir()
+    stale = model_artifact("Org/name", tmp_path, "Org/src")
+    assert (stale["revision"], stale["revision_basis"]) == (None, "refs/main does not name the cached snapshot")
     assert model_artifact("Org/other", tmp_path)["revision"] is None  # not cached: unknown, not guessed
-    assert model_artifact("Org/other", None)["revision"] is None
-    assert model_artifact(None, tmp_path) is None
+    assert model_artifact("Org/other", None)["revision_basis"].startswith("the model object does not report")
+    assert model_artifact(None, tmp_path)["name"] is None
 
 
 def test_scenario_fingerprints_cover_documents_and_context():
@@ -78,9 +91,12 @@ def test_manifest_separates_recorded_facts_from_unavailable_ones(tmp_path):
     rec = m["recorded"]
     assert m["report"] == {"kind": "rag_eval", "schema_version": 3} and rec["dataset"]["question_ids"] == ["q1"]
     assert rec["model"]["inference"] == {"thinking": "disabled", "effort": "low", "max_tokens": 2048,
-                                         "rag_timeout_s": 60.0, "rag_max_retries": 0}
-    assert "model.provider_version" in m["unavailable"] and "reranker.revision" in m["unavailable"]
-    assert "embedding.revision" not in m["unavailable"]  # it was recorded
+                                         "rag_timeout_s": 60.0, "rag_max_retries": 0,
+                                         "sdk_max_retries": "not_applicable"}
+    assert "model.provider_version" in m["unavailable"] and "embedding.revision" not in m["unavailable"]
+    unknown = manifest(reranker={"name": "x", "source": "x", "revision": None, "revision_basis": "2 snapshots"})
+    assert unknown["unavailable"]["reranker.revision"] == "2 snapshots"
+    assert manifest(reranker={"name": "x", "revision": None})["unavailable"]["reranker.revision"] == "not verifiable"
     bare = build_manifest(kind="x", schema_version=1)
     assert bare["recorded"]["model"] is None and bare["recorded"]["pricing"] is None
 
@@ -99,3 +115,36 @@ def test_compatibility_is_verified_incompatible_or_partially_verifiable():
     assert (absent["status"], absent["recorded_manifest"]) == ("partially_verifiable", "absent")
     env = compare_manifests(manifest() | {"recorded": manifest()["recorded"] | {"python": "3.0"}}, current)
     assert env["status"] == "verified_compatible" and env["environment_changes"][0]["field"] == "python"
+
+
+def test_unknown_current_facts_are_never_verified_and_not_applicable_ones_are_skipped():
+    """13.1 F2: a relevant fact unknown *now* (here the reranker revision) makes the result partially verifiable;
+    a fact the current run does not use is not applicable; a fact recorded as not applicable but used now differs."""
+    unknown_now = manifest(reranker={"name": "x", "source": "x", "revision": None})
+    out = compare_manifests(manifest(), unknown_now)
+    assert (out["status"], out["unverifiable"]) == ("partially_verifiable", ["reranker.revision"])
+    assert "agent.max_llm_calls" in out["not_applicable"] and "model.inference.sdk_max_retries" in out["not_applicable"]
+    no_reranker = manifest(reranker=None)
+    assert "reranker.name" in compare_manifests(no_reranker, no_reranker)["not_applicable"]
+    added = compare_manifests(no_reranker, manifest())  # recorded without a reranker, used now
+    assert added["status"] == "incompatible" and added["differences"][0] == {
+        "field": "reranker.name", "recorded": "not_applicable", "current": "x"}
+    live = manifest(generation="live", sdk_max_retries=0)
+    retries = compare_manifests(manifest(generation="live", sdk_max_retries=2), live)
+    assert retries["status"] == "incompatible" and {d["field"] for d in retries["differences"]} == {
+        "model.inference.sdk_max_retries"}
+    assert compare_manifests(manifest(generation="live", sdk_max_retries=None), live)["unverifiable"] == [
+        "model.inference.sdk_max_retries"]
+    assert compare_manifests(manifest(), live)["differences"][0]["field"] == "model.generation"
+    source = compare_manifests(manifest(embedding={"name": "e", "source": "other", "revision": "r1"}), manifest())
+    assert [d["field"] for d in source["differences"]] == ["embedding.source"]
+
+
+def test_manifest_versions_are_checked():
+    current = manifest()
+    assert current["manifest_version"] == 2
+    old = compare_manifests(manifest() | {"manifest_version": 1}, current)
+    assert old["status"] == "verified_compatible" and old["manifest_version"]["supported"]
+    future = compare_manifests(manifest() | {"manifest_version": 99}, current)
+    assert (future["status"], future["verified_equal"], future["manifest_version"]) == (
+        "partially_verifiable", 0, {"recorded": 99, "current": 2, "supported": False})

@@ -194,9 +194,7 @@ def call_model(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]
     started = time.perf_counter()
     try:
         deps = runtime.context
-        provider = "anthropic" if deps.generation == "live" else f"ledgerwizard.{deps.generation}"
-        with telemetry.span(f"chat {deps.model}", "client", gen_ai__operation__name="chat",
-                            gen_ai__provider__name=provider, gen_ai__request__model=deps.model) as chat:
+        with telemetry.chat_span(deps.model, deps.generation) as chat:
             ai: AIMessage = deps.chain.invoke({"messages": state["messages"]})
             usage_ = ai.usage_metadata or {}
             telemetry.set_attributes(chat, gen_ai__usage__input_tokens=usage_.get("input_tokens"),

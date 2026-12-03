@@ -39,7 +39,7 @@ from ledger_wizard.agent.prompts import SYSTEM_PROMPT, task_message
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, get_accounting_context
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
-from ledger_wizard.provenance import build_manifest, sha256_json, sha256_text
+from ledger_wizard.provenance import NOT_APPLICABLE, build_manifest, sha256_json, sha256_text
 
 TRACE_FORMAT = 2  # 2 adds final_result and manifest; format 1 traces stay readable and replayable
 SUPPORTED_FORMATS = (1, 2)
@@ -113,9 +113,14 @@ def build_trace(scenario: Scenario, settings: Settings, run: AgentRun, final_res
     }
 
 
-def trace_manifest(scenario: Scenario, settings: Settings, model: str | None = None) -> dict[str, Any]:
-    """The provenance manifest of an accounting run (see ``ledger_wizard.provenance``)."""
-    return build_manifest(kind="accounting_trace", schema_version=TRACE_FORMAT, scenarios=[scenario],
+def trace_manifest(scenario: Scenario, settings: Settings, model: str | None = None,
+                   client: Any = None) -> dict[str, Any]:
+    """The provenance manifest of an accounting run (see ``ledger_wizard.provenance``). Live runs record the SDK
+    retry setting the client exposes (the accounting agent keeps the SDK default; None when not exposed)."""
+    retries = getattr(client, "max_retries", None)
+    return build_manifest(
+        sdk_max_retries=(retries if isinstance(retries, int) and not isinstance(retries, bool) else None)
+        if settings.mode == "live" else NOT_APPLICABLE,kind="accounting_trace", schema_version=TRACE_FORMAT, scenarios=[scenario],
                           prompt=SYSTEM_PROMPT, tools=TOOL_SCHEMAS, pipeline={"name": "accounting_agent"},
                           settings=settings, generation=settings.mode, model=model,
                           agent={"max_iterations": settings.max_iterations,

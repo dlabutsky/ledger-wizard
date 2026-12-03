@@ -15,10 +15,17 @@
   stay in the separate, local evaluation reports and traces.
 * **Failures.** An exporter failure is caught by the span processor and logged; it never changes a result. An
   exception inside a span is recorded as ``error.type`` (the exception class name) and re-raised unchanged.
+* **Replay (13.1).** Inside ``replaying(recorded_generation)`` (RAG replay and parity, accounting replay) every span
+  carries ``ledgerwizard.execution = replay`` and the recorded generation mode; model-call spans are named
+  ``replay chat {model}`` (INTERNAL, provider ``ledgerwizard.replay``), and recorded token usage and cost go to
+  ``ledgerwizard.recorded_usage.*`` / ``ledgerwizard.recorded_est_cost_usd`` instead of ``gen_ai.usage.*``: a
+  replay makes no provider request and incurs nothing. The pipeline itself still receives the recorded mode, so
+  its requests and results are unchanged.
 """
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import time
@@ -37,6 +44,12 @@ SERVICE_NAME = "ledgerwizard"
 SEMCONV_NOTE = ("OpenTelemetry GenAI semantic conventions, status Development (opentelemetry-semantic-conventions "
                 "0.66b2, OpenTelemetry Python 1.45.2)")
 _provider: TracerProvider | None = None
+_replay: contextvars.ContextVar[str | None] = contextvars.ContextVar("ledgerwizard_replay", default=None)
+# attribute keys that would claim newly incurred usage or a provider request; renamed during a replay
+_REPLAY_KEYS = {"gen_ai.usage.input_tokens": "ledgerwizard.recorded_usage.input_tokens",
+                "gen_ai.usage.output_tokens": "ledgerwizard.recorded_usage.output_tokens",
+                "ledgerwizard.est_cost_usd": "ledgerwizard.recorded_est_cost_usd",
+                "ledgerwizard.generation": "ledgerwizard.recorded_generation"}
 _KINDS = {"internal": SpanKind.INTERNAL, "client": SpanKind.CLIENT}
 
 
@@ -95,9 +108,29 @@ def _clean(attributes: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+@contextmanager
+def replaying(recorded_generation: str) -> Iterator[None]:
+    """Mark everything traced inside as a replay of recorded responses (see the module docstring)."""
+    token = _replay.set(recorded_generation)
+    try:
+        yield
+    finally:
+        _replay.reset(token)
+
+
+def replay_generation() -> str | None:
+    """The recorded generation mode while replaying, else None."""
+    return _replay.get()
+
+
 def set_attributes(span: Any, **attributes: Any) -> None:
-    """Set attributes given as keyword arguments, with ``__`` standing for ``.`` (``gen_ai__usage__input_tokens``)."""
-    span.set_attributes(_clean({k.replace("__", "."): v for k, v in attributes.items()}))
+    """Set attributes given as keyword arguments, with ``__`` standing for ``.`` (``gen_ai__usage__input_tokens``).
+    During a replay, usage, cost and generation keys are renamed and the provider is ``ledgerwizard.replay``."""
+    clean = _clean({k.replace("__", "."): v for k, v in attributes.items()})
+    if _replay.get() is not None:
+        clean = {_REPLAY_KEYS.get(k, k): ("ledgerwizard.replay" if k == "gen_ai.provider.name" else v)
+                 for k, v in clean.items()}
+    span.set_attributes(clean)
 
 
 @contextmanager
@@ -105,6 +138,9 @@ def span(name: str, kind: str = "internal", links: list[Link] | None = None, **a
     """A span around a block. An exception sets ``error.type`` and an error status, then propagates unchanged."""
     with tracer().start_as_current_span(name, kind=_KINDS[kind], links=links or [], record_exception=False,
                                         set_status_on_exception=False) as current:
+        if _replay.get() is not None:
+            attributes = {"ledgerwizard__execution": "replay",
+                          "ledgerwizard__recorded_generation": _replay.get()} | attributes
         set_attributes(current, **attributes)
         try:
             yield current
@@ -185,16 +221,29 @@ def link(ids: dict[str, str] | None) -> list[Link]:
                              trace_flags=TraceFlags(TraceFlags.SAMPLED)))]
 
 
+@contextmanager
+def chat_span(model: str, generation: str) -> Iterator[Any]:
+    """A model-invocation span: ``chat {model}`` (CLIENT, GenAI attributes) for a live or stand-in call;
+    ``replay chat {model}`` (INTERNAL, no ``gen_ai.operation.name``) while replaying recorded responses."""
+    if _replay.get() is not None:
+        with span(f"replay chat {model}", ledgerwizard__operation="replayed_chat", gen_ai__request__model=model) as s:
+            yield s
+        return
+    provider = "anthropic" if generation == "live" else f"ledgerwizard.{generation}"
+    with span(f"chat {model}", "client", gen_ai__operation__name="chat", gen_ai__provider__name=provider,
+              gen_ai__request__model=model) as s:
+        yield s
+
+
 class TracedClient:
     """A ``ModelClient`` that wraps each ``create`` in a ``chat {model}`` CLIENT span (usage, finish reason,
     response model, ``error.type``). It changes nothing in the request or the response."""
 
-    def __init__(self, inner: Any, provider: str):
-        self.inner, self.provider, self.model = inner, provider, inner.model
+    def __init__(self, inner: Any, generation: str):
+        self.inner, self.generation, self.model = inner, generation, inner.model
 
     def create(self, **request: Any) -> Any:
-        with span(f"chat {self.model}", "client", gen_ai__operation__name="chat",
-                  gen_ai__provider__name=self.provider, gen_ai__request__model=self.model) as s:
+        with chat_span(self.model, self.generation) as s:
             response = self.inner.create(**request)
             set_attributes(s, gen_ai__response__model=getattr(response, "model", None),
                            gen_ai__response__finish_reasons=[response.stop_reason],
@@ -205,10 +254,10 @@ class TracedClient:
 
 def traced_client(client: Any, generation: str) -> Any:
     """Wrap a model client for tracing; unchanged when tracing is off. Live clients report provider
-    ``anthropic``; scripted, mock and replay clients report ``ledgerwizard.<generation>``."""
+    ``anthropic``; scripted and mock clients ``ledgerwizard.<generation>``; replays see ``chat_span``."""
     if not enabled() or isinstance(client, TracedClient):
         return client
-    return TracedClient(client, "anthropic" if generation == "live" else f"ledgerwizard.{generation}")
+    return TracedClient(client, generation)
 
 
 def span_record(s: ReadableSpan) -> dict[str, Any]:

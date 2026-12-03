@@ -5,6 +5,10 @@ recorded runs with the current deterministic metrics, reads their recorded usage
 when the run was made, not now), checks their provenance against what they recorded, and joins any annotation sets
 for the same report. Several reports of the same 15 questions are different configurations of one small dataset,
 not independent repeated trials.
+
+13.1: references come from ``dataset.resolve_references`` (the recorded dataset version, or an explicit, labelled
+regrading; questions whose identity changed are excluded), and annotation sets are joined only when their report
+and candidate fingerprints do not contradict the report (``annotations.check_identity``).
 """
 
 from __future__ import annotations
@@ -13,9 +17,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ledger_wizard.rag.evals.annotations import AnnotationSet, summarize
+from ledger_wizard.rag.evals.annotations import (
+    AnnotationSet,
+    check_identity,
+    report_candidates,
+    report_fingerprint,
+    summarize,
+)
+from ledger_wizard.rag.evals.dataset import DATASET, resolve_references
 from ledger_wizard.rag.evals.metrics import grade
-from ledger_wizard.rag.evals.usage import report_prices, run_usage
+from ledger_wizard.rag.evals.usage import question_usage, recorded_transport, report_prices, run_usage
 
 
 def load_report(path: Path) -> dict[str, Any]:
@@ -32,27 +43,40 @@ def describe(report: dict[str, Any]) -> dict[str, Any]:
             "questions": len(report["questions"]), "stopped": report.get("stopped") or ""}
 
 
-def analyze_report(report: dict[str, Any], references: dict[str, dict[str, Any]], label: str,
-                   annotation_sets: list[AnnotationSet] = (), report_name: str = "") -> dict[str, Any]:
-    """Deterministic metrics, recorded usage and the annotations of one saved report."""
-    graded = grade(report["questions"], references, report_prices(report["settings"]), "recorded")
+def analyze_report(report: dict[str, Any], references: dict[str, Any], label: str,
+                   annotation_sets: list[AnnotationSet] = (), report_name: str = "",
+                   report_sha256: str | None = None) -> dict[str, Any]:
+    """Deterministic metrics, recorded usage and the annotations of one saved report. ``references`` is the result of
+    ``dataset.resolve_references`` for this report: only questions whose identity it confirmed are graded."""
+    prices, transport = report_prices(report["settings"]), recorded_transport(report)
+    graded_entries = [e for e in report["questions"] if e["id"] in references["references"]]
+    graded = grade(graded_entries, references["references"], prices, "recorded", transport)
     ids = [e["id"] for e in report["questions"]]
+    candidates = report_candidates(report)
     annotations: dict[str, list[dict[str, Any]]] = {}
+    rejected = []
     for a in annotation_sets:
-        if a.report == report_name:
-            annotations.setdefault(a.evaluator.type, []).append(summarize(a, ids))
+        if a.report != report_name:
+            continue
+        identity = check_identity(a, candidates, report_sha256)
+        if identity["status"] == "incompatible":
+            rejected.append({"evaluator": a.evaluator.model_dump(), "problems": identity["problems"]})
+            continue
+        annotations.setdefault(a.evaluator.type, []).append(summarize(a, ids) | {"identity": identity["status"]})
     return {"label": label, "report": report_name, "config": describe(report),
+            "references": {k: v for k, v in references.items() if k != "references"},
             "metrics": graded["summary"]["metrics"], "by_category": graded["summary"]["by_category"],
-            "usage": run_usage([g["usage"] for g in graded["per_question"].values()],
-                               report_prices(report["settings"])),
-            "annotations": annotations, "failed_cases": failed_cases(report, graded)}
+            "usage": run_usage([question_usage(e, prices, "recorded", transport) for e in report["questions"]],
+                               prices),
+            "annotations": annotations, "rejected_annotations": rejected,
+            "failed_cases": failed_cases(graded_entries, graded)}
 
 
-def failed_cases(report: dict[str, Any], graded: dict[str, Any]) -> list[dict[str, Any]]:
+def failed_cases(entries: list[dict[str, Any]], graded: dict[str, Any]) -> list[dict[str, Any]]:
     """Question-runs that need a look: status mismatch, citation failure, infrastructure error or a non-submitted
     termination. Deterministic signals only; a run not listed here may still be factually wrong."""
     out = []
-    for e in report["questions"]:
+    for e in entries:
         g, res = graded["per_question"][e["id"]], e["result"]
         reasons = [r for r, hit in (("status mismatch", not g["status_acceptable"]),
                                     ("citation failure", g["citation_state"] == "failed"),
@@ -68,11 +92,18 @@ def failed_cases(report: dict[str, Any], graded: dict[str, Any]) -> list[dict[st
     return out
 
 
-def historical_comparison(runs: list[tuple[str, Path]], references: dict[str, dict[str, Any]],
-                          annotation_sets: list[AnnotationSet] = ()) -> dict[str, Any]:
+def historical_comparison(runs: list[tuple[str, Path]], dataset: Path = DATASET,
+                          annotation_sets: list[AnnotationSet] = (), regrade: bool = False,
+                          history: Any = None) -> dict[str, Any]:
     """Several saved configurations of the same questions, side by side, with the practical trade-offs between
-    retrieval depth and additional agentic calls (descriptive only: one recording per configuration)."""
-    analyses = [analyze_report(load_report(p), references, label, annotation_sets, Path(p).name) for label, p in runs]
+    retrieval depth and additional agentic calls (descriptive only: one recording per configuration). Each report
+    is graded with the references it was graded with (``resolve_references``; raises if they changed and
+    ``regrade`` is not set)."""
+    analyses = []
+    for label, p in runs:
+        report = load_report(p)
+        analyses.append(analyze_report(report, resolve_references(report, dataset, regrade, history), label,
+                                       annotation_sets, Path(p).name, report_fingerprint(p)))
     rows = [{"label": a["label"], **{k: a["config"][k] for k in ("pipeline", "top_k", "questions")},
              "status_match": a["metrics"]["status_match"],
              "required_sources_in_context": a["metrics"]["required_sources_in_context"],
@@ -81,7 +112,9 @@ def historical_comparison(runs: list[tuple[str, Path]], references: dict[str, di
              "model_calls": a["usage"]["logical_invocations"], "input_tokens": a["usage"]["input_tokens"],
              "output_tokens": a["usage"]["output_tokens"], "est_cost_usd": a["usage"]["est_cost_usd"],
              "latency_ms": a["metrics"]["latency_ms"],
-             "answer_quality": {kind: [s["correct"] for s in sets] for kind, sets in a["annotations"].items()}}
+             "references": a["references"]["status"],
+             "answer_quality": {kind: [s["correct"] | {"evaluator": s["evaluator"]["id"]} for s in sets]
+                                for kind, sets in a["annotations"].items()}}
             for a in analyses]
     return {"runs": rows, "analyses": analyses, "trade_offs": trade_offs(rows),
             "note": ("One recorded run per configuration of the same 15 questions: differences describe these "

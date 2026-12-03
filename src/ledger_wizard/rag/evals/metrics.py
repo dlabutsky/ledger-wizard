@@ -11,7 +11,9 @@ What these measure and what they do not:
   show semantic support, and a missing required citation is an answer-level failure even with zero citations.
 * **abstentions**: correct abstentions over questions whose reference expects one; unjustified abstentions over
   questions where abstaining is not acceptable. The two denominators are never mixed.
-* calls, searches, redundant (repeated) searches, terminations, infrastructure errors, tokens, cost and latency.
+* calls and searches; **repeated searches** (exact repeats after normalising the query and filter: not run again)
+  apart from **searches without new evidence** (executed, but every hit was already shown, omitted for the budget
+  or nothing was found; over executed searches); terminations, infrastructure errors, tokens, cost and latency.
 
 Answer correctness, completeness and evidence support need annotations (``annotations``) or a judge (``judge``).
 """
@@ -54,7 +56,7 @@ def _first_retrieval(res: dict[str, Any]) -> list[str]:
 
 
 def question_metrics(e: dict[str, Any], ref: dict[str, Any], prices: dict[str, float] | None,
-                     execution: str) -> dict[str, Any]:
+                     execution: str, transport: dict[str, Any] | None = None) -> dict[str, Any]:
     res = e["result"]
     retrieved = {h["hit"]["doc_id"] for h in (res.get("retrieval") or {}).get("hits", [])}
     sources = (res.get("context") or {}).get("sources", [])
@@ -88,14 +90,17 @@ def question_metrics(e: dict[str, Any], ref: dict[str, Any], prices: dict[str, f
         "retrieval_calls": (1 if searches is None
                             else sum(s["status"] in ("retrieved", "no_terms", "failed") for s in searches)),
         "search_requests": 1 if searches is None else len(searches),  # incl. repeated, invalid, refused
-        "redundant_searches": 0 if searches is None else sum(s["status"] == "repeated" for s in searches),
+        "repeated_searches": 0 if searches is None else sum(s["status"] == "repeated" for s in searches),
+        "executed_searches": 0 if searches is None else sum(s["status"] == "retrieved" for s in searches),
+        "searches_without_new_evidence": 0 if searches is None else sum(
+            s["status"] == "retrieved" and not s.get("delivered") for s in searches),
         "llm_calls": len(e["model_calls"]), "latency_ms": res["timings_ms"].get("total", 0.0),
     }
     if prices is None:  # reports graded without prices (older callers): the result's own usage
         out |= {"input_tokens": gen.get("input_tokens", 0), "output_tokens": gen.get("output_tokens", 0),
                 "cost_usd": gen.get("est_cost_usd", 0.0)}
     else:  # authoritative: the recorded provider responses (see usage.py)
-        usage = question_usage(e, prices, execution)
+        usage = question_usage(e, prices, execution, transport)
         out |= {"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
                 "cost_usd": usage["est_cost_usd"], "usage": usage}
     return out
@@ -138,7 +143,9 @@ def metric_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "unjustified_abstentions": rate(sum(g["status"] == "insufficient_evidence" for g in must_answer),
                                         len(must_answer)),
         "infrastructure_errors": rate(sum(g["infrastructure_error"] for g in rows), len(rows)),
-        "redundant_searches": rate(sum(g["redundant_searches"] for g in rows), sum(g["search_requests"] for g in rows)),
+        "repeated_searches": rate(sum(g["repeated_searches"] for g in rows), sum(g["search_requests"] for g in rows)),
+        "searches_without_new_evidence": rate(sum(g["searches_without_new_evidence"] for g in rows),
+                                              sum(g["executed_searches"] for g in rows)),
         "llm_calls": sum(g["llm_calls"] for g in rows), "retrieval_calls": sum(g["retrieval_calls"] for g in rows),
         "input_tokens": sum(g["input_tokens"] for g in rows), "output_tokens": sum(g["output_tokens"] for g in rows),
         "est_cost_usd": round(sum(g["cost_usd"] for g in rows), 6),
@@ -147,12 +154,14 @@ def metric_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]],
-          prices: dict[str, float] | None = None, execution: str = "live") -> dict[str, Any]:
+          prices: dict[str, float] | None = None, execution: str = "live",
+          transport: dict[str, Any] | None = None) -> dict[str, Any]:
     """Structural grading after generation. Answer correctness and citation relevance stay with annotations.
 
     With ``prices`` (a report's recorded prices), per-question tokens and costs come from the recorded provider
     responses, so they reconcile with the run totals even when a response was not converted afterwards."""
-    per_question = {e["id"]: question_metrics(e, references[e["id"]], prices, execution) for e in entries}
+    per_question = {e["id"]: question_metrics(e, references[e["id"]], prices, execution, transport)
+                    for e in entries}
     rows = list(per_question.values())
     states = [g["citation_state"] for g in rows]
 

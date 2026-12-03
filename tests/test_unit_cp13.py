@@ -32,8 +32,8 @@ from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, cli, evaluation
 from ledger_wizard.rag.evaluation import (
-    AttemptBudget,
-    AttemptLimitExceeded,
+    InvocationBudget,
+    InvocationLimitExceeded,
     RecordingClient,
     RunConfig,
     load_questions,
@@ -54,9 +54,9 @@ def test_the_attempt_limit_refuses_a_call_before_it_is_sent():
     sent = []
     reply = message(tool({"status": "insufficient_evidence", "answer": "n/a", "citations": []}))
     inner = SimpleNamespace(model="m", create=lambda **r: sent.append(r) or reply)
-    rec = RecordingClient(inner, AttemptBudget(1))
+    rec = RecordingClient(inner, InvocationBudget(1))
     assert rec.create(system="s", messages=[], tools=[]) is reply
-    with pytest.raises(AttemptLimitExceeded, match="attempt limit 1 reached; the call was not sent"):
+    with pytest.raises(InvocationLimitExceeded, match="invocation limit 1 reached; the call was not sent"):
         rec.create(system="s", messages=[], tools=[])
     assert len(sent) == 1 and len(rec.calls) == 1 and rec.refused  # the refused call was neither sent nor recorded
 
@@ -70,13 +70,13 @@ def test_a_live_run_stops_at_the_attempt_limit_as_a_fatal_stop(tmp_path, dataset
 
 
 def test_a_refused_call_ends_the_run_as_fatal(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
-    class Tight(AttemptBudget):
+    class Tight(InvocationBudget):
         def __init__(self, limit):
             super().__init__(0)  # simulates a budget used up by calls this question could not foresee
 
-    monkeypatch.setattr(evaluation, "AttemptBudget", Tight)
+    monkeypatch.setattr(evaluation, "InvocationBudget", Tight)
     report, _ = run(tmp_path, dataset, RunConfig(generation="live", max_calls=5), FakeLiveClient)
-    assert report["stopped"] == "attempt limit 5 reached on q-total" and report["fatal"]
+    assert report["stopped"] == "invocation limit 5 reached on q-total" and report["fatal"]
     assert report["questions"][0]["model_calls"] == [] and report["api_calls"] == 0
 
 
@@ -127,7 +127,10 @@ def test_a_changed_aggregate_citation_verdict_is_never_an_exact_replay(tmp_path,
     e["result"]["citation_problems"] = ["changed"]  # individual checks unchanged; only the answer-level verdict
     out = replay_report(only_aggregate, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
     assert [r["status"] for r in out["questions"] if r["id"] == entry["id"]] == ["not_reproduced"]
-    assert out["usage"]["incurred_now_usd"] == 0.0 and out["provenance"]["status"] == "verified_compatible"
+    assert out["usage"]["incurred_now_usd"] == 0.0
+    # the fake models report no cache: their revisions are unknown now, so not verified (13.1 F2)
+    assert (out["provenance"]["status"], out["provenance"]["unverifiable"]) == (
+        "partially_verifiable", ["embedding.revision", "reranker.revision"])
 
 
 def test_a_changed_aggregate_citation_verdict_breaks_behavioural_parity(tmp_path, dataset, stubbed):  # noqa: F811
@@ -240,7 +243,7 @@ def test_cli_analyze_reanalyzes_saved_reports_offline(tmp_path, dataset, stubbed
     out = tmp_path / "analysis.json"
     assert cli.main(["analyze", f"standard={std}", str(agent), "--dataset", str(dataset), "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    assert printed.startswith("standard: status match") and "no annotations" in printed and "top-k 5: agentic" in printed
+    assert printed.startswith("standard: references original, status match") and "no annotations" in printed and "top-k 5: agentic" in printed
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["label"] for r in saved["runs"]] == ["standard", Path(agent).stem]
     assert cli.main(["analyze", str(std), "--dataset", str(dataset)]) == 0

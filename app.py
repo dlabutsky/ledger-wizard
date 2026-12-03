@@ -60,8 +60,8 @@ from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
 from ledger_wizard.observability import default_dir as default_telemetry_dir
 from ledger_wizard.observability import review_phases, span_rows, traces
 from ledger_wizard.rag.evals.analysis import analyze_report, describe, load_report
-from ledger_wizard.rag.evals.annotations import load_annotation_dir
-from ledger_wizard.rag.evals.dataset import load_references
+from ledger_wizard.rag.evals.annotations import load_annotation_dir, load_decision_dir, report_fingerprint
+from ledger_wizard.rag.evals.dataset import DATASET, GitHistory, ReferenceMismatch, resolve_references
 from ledger_wizard.rag.evaluation import default_out_dir
 from ledger_wizard.telemetry import load_spans
 from ledger_wizard.traces import default_trace_dir, list_traces
@@ -1266,6 +1266,7 @@ def eval_comparison_rows(analyses: list[dict]) -> list[dict]:
     for a in analyses:
         m, u, c = a["metrics"], a["usage"], a["config"]
         rows.append({"Run": a["label"], "Pipeline": c["pipeline"], "Top-k": c["top_k"], "Questions": m["questions"],
+                     "References": a["references"]["status"].replace("_", " "),
                      "Status match": fraction(m["status_match"]),
                      "Required sources in context": fraction(m["required_sources_in_context"]),
                      "Answers with verified citations": fraction(m["answers_citations_verified"]),
@@ -1281,7 +1282,8 @@ def quality_rows(analyses: list[dict], kinds: tuple[str, ...]) -> list[dict]:
     return [{"Run": a["label"], "Evaluator": s["evaluator"]["id"], "Type": kind,
              "Rubric": s["evaluator"]["rubric_version"], "Correct": fraction(s["correct"]),
              "Correct or partial": fraction(s["correct_or_partial"]),
-             "Appropriate abstentions": fraction(s["appropriate_abstentions"]), "Ungraded runs": s["ungraded"]}
+             "Appropriate abstentions": fraction(s["appropriate_abstentions"]), "Ungraded runs": s["ungraded"],
+             "Identity": s["identity"].replace("_", " ")}
             for a in analyses for kind in kinds for s in a["annotations"].get(kind, [])]
 
 
@@ -1298,7 +1300,8 @@ def category_rows(analysis: dict) -> list[dict]:
 
 
 def timeline_rows(spans: list[dict], trace_id: str) -> list[dict]:
-    keep = ("gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
+    keep = ("ledgerwizard.execution", "gen_ai.request.model", "gen_ai.usage.input_tokens",
+            "gen_ai.usage.output_tokens", "ledgerwizard.recorded_usage.input_tokens",
             "ledgerwizard.outcome", "ledgerwizard.search.status", "ledgerwizard.retrieval.transport",
             "ledgerwizard.retrieval.hits", "ledgerwizard.turn_status")
     return [{"Span": "  " * r["depth"] + r["name"], "Start ms": r["start_ms"], "Duration ms": r["duration_ms"],
@@ -1319,10 +1322,25 @@ def render_evals() -> None:
     else:
         chosen = st.multiselect("Saved evaluation reports", names, default=[n for n in names if "live" in n][:4],
                                 key="eval_reports")
+        regrade = st.checkbox("Regrade reports whose references changed, under the current dataset (labelled as "
+                              "regraded, not a reproduction)", value=False, key="eval_regrade")
         reports = {n: load_report(base / n) for n in chosen}
-        references = load_references()
         sets = load_annotation_dir(base / "annotations")
-        analyses = [analyze_report(r, references, n.split("_rag_eval")[0], sets, n) for n, r in reports.items()]
+        history, analyses = GitHistory(), []
+        for n, r in reports.items():
+            try:
+                references = resolve_references(r, DATASET, regrade, history)
+            except ReferenceMismatch as exc:
+                st.warning(f"{n}: {exc}")
+                continue
+            analyses.append(analyze_report(r, references, n.split("_rag_eval")[0], sets, n,
+                                           report_fingerprint(base / n)))
+        for a in analyses:
+            for rej in a["rejected_annotations"]:
+                st.warning(f"{a['label']}: annotations by {rej['evaluator']['id']} were not used: "
+                           + "; ".join(rej["problems"]))
+            for ex in a["references"]["excluded"]:
+                st.caption(f"{a['label']}: {ex['id']} not graded ({ex['reason']}).")
         if analyses:
             st.markdown("**Configuration and provenance** (as recorded; reports before Checkpoint 13 have no manifest)")
             st.dataframe(provenance_rows(reports), hide_index=True)
@@ -1335,7 +1353,8 @@ def render_evals() -> None:
                 st.dataframe(human, hide_index=True)
             else:
                 st.caption("No human annotations exist for these runs; human grading is still needed.")
-            st.markdown("**Answer quality: other reviews** (assistant or unspecified reviewers; not human figures)")
+            st.markdown("**Answer quality: AI assistant reviews** (each assistant is its own evaluator; not human "
+                        "figures)")
             others = quality_rows(analyses, ("assistant_review", "unspecified_reviewer"))
             if others:
                 st.dataframe(others, hide_index=True)
@@ -1347,6 +1366,11 @@ def render_evals() -> None:
                 st.dataframe(judged, hide_index=True)
             else:
                 st.caption("No judge verdicts for these runs (no live judge has been run).")
+            decisions = load_decision_dir(base / "decisions")
+            if decisions:
+                st.markdown("**Human workflow decisions** (approvals in the review workflow; not answer grading)")
+                st.dataframe([{"Report": d.report, "Question": d.question_id, "Decision": d.decision,
+                               "Submitted by": d.submitted_by, "Basis": d.basis} for d in decisions], hide_index=True)
             selected = st.selectbox("Inspect a run", [a["label"] for a in analyses], key="eval_inspect")
             detail = next(a for a in analyses if a["label"] == selected)
             st.dataframe(category_rows(detail), hide_index=True)

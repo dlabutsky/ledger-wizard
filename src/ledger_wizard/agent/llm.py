@@ -72,6 +72,7 @@ class LiveClient:
         if max_retries is not None:
             options["max_retries"] = max_retries
         self._client = anthropic.Anthropic(**options)
+        self.max_retries = getattr(self._client, "max_retries", None)  # the SDK's effective retry setting
         self.settings = settings
         self.model = settings.model
 

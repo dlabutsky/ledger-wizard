@@ -52,14 +52,20 @@ The full list; the README shows a summary.
   `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
 - Evaluation and observability (see [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#limitations)):
   - **Grading:**
-    - human grading of the 61 recorded RAG question-runs is still missing; their grades are assistant reviews;
+    - no human answer-quality grades exist; the 61 recorded RAG question-runs need human grading;
+    - the existing grades are AI assistant reviews by Claude Code and ChatGPT, under different rubrics and kept
+      apart;
+    - the CP12.2 approval is a workflow decision, not a grade;
     - the LLM judge has only run with scripted verdicts, so its quality is unmeasured;
+    - transcribed reviews carry no candidate fingerprints, so their identity is partially verifiable;
     - no result is statistically significant (15 unique questions, one run per configuration).
   - **Historical provenance is partial:** model revisions, scenario fingerprints and some settings were not
-    recorded before Checkpoint 13. A model name does not pin the provider-side model version.
-  - **Standard RAG:** an exception after a successful response propagates out of `ask()` instead of becoming a
-    result.
-  - **SDK retries:** transport retries inside an SDK are not observable (evaluation uses retries 0).
+    recorded before Checkpoint 13. A model name does not pin the provider-side model version. A model revision is
+    recorded only from a single cached snapshot in the loader's cache.
+  - **Standard RAG:** an exception after a successful response still propagates out of `ask()`. Evaluation records
+    it as a failed question with its usage (13.1); the app shows the exception.
+  - **SDK retries:** transport retries inside an SDK are not observable. Live evaluation requires retries 0 where
+    the client exposes the setting; otherwise it records them as unobservable.
   - **Tracing:**
     - opt-in and local only;
     - the GenAI conventions have Development status;

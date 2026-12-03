@@ -43,7 +43,7 @@ def entry(qid="q1", calls=None, **result):
             "context": {"sources": [{"label": "S1", "chunk_id": "c1", "doc_id": "D1", "text": "Total EUR 800",
                                      "estimated_tokens": 5}]},
             "generation": {"input_tokens": 1, "output_tokens": 1, "est_cost_usd": 0.0}, "timings_ms": {"total": 10.0}}
-    return {"id": qid, "category": "cat", "question": "What is due?",
+    return {"id": qid, "scenario": "s", "category": "cat", "question": "What is due?",
             "model_calls": [{"request": {}, "response": response()}] if calls is None else calls,
             "result": base | result}
 
@@ -116,15 +116,22 @@ def test_metrics_keep_their_denominators_apart():
     answerable = entry(retrieval=hits("D2", "D2", "D1"))  # doc-level rank: D2, D1
     abstain = entry("q2", answer={"status": "insufficient_evidence", "answer": "n/a"}, citations=[],
                     citation_state="no_citations", outcome="insufficient_evidence")
-    agentic = entry(searches=[{"status": "repeated", "retrieval": None},
-                              {"status": "retrieved", "retrieval": hits("D1")}], retrieval=hits("D1"))
+    agentic = entry(searches=[{"status": "repeated", "retrieval": None, "delivered": []},
+                              {"status": "retrieved", "retrieval": hits("D1"), "delivered": ["S1"]},
+                              {"status": "retrieved", "retrieval": hits("D1"), "delivered": []}],
+                    retrieval=hits("D1"))
     g = grade([answerable, abstain], REFS)
     m = g["summary"]["metrics"]
     assert g["per_question"]["q1"]["reciprocal_rank"] == 0.5 and m["mrr_first_retrieval"] == {"value": 0.5, "of": 1}
     assert m["correct_abstentions"] == rate(1, 1) and m["unjustified_abstentions"] == rate(0, 1)
     assert m["status_match"] == rate(2, 2) and g["summary"]["by_category"]["cat"]["questions"] == 2
-    a = grade([agentic], REFS)["per_question"]["q1"]
-    assert (a["reciprocal_rank"], a["redundant_searches"], a["search_requests"]) == (1.0, 1, 2)
+    ga = grade([agentic], REFS)
+    a = ga["per_question"]["q1"]
+    # an exact repeat (not run again) is told apart from an executed search that delivered nothing new
+    assert (a["reciprocal_rank"], a["repeated_searches"], a["search_requests"]) == (1.0, 1, 3)
+    assert (a["executed_searches"], a["searches_without_new_evidence"]) == (2, 1)
+    assert ga["summary"]["metrics"]["repeated_searches"] == rate(1, 3)
+    assert ga["summary"]["metrics"]["searches_without_new_evidence"] == rate(1, 2)
     assert rate(0, 0)["rate"] is None
     missing = entry(citations=[], citation_problems=["an answered response must cite at least one source"],
                     citation_state="failed")
@@ -211,12 +218,16 @@ def test_judge_failures_are_never_negative_verdicts():
         raise TimeoutError("judge timed out")
 
     failing = type("C", (), {"model": "m", "create": staticmethod(fail)})()
-    assert judge_answer(failing, "q", "Q?", None, [], None).error == "judge call failed: TimeoutError: judge timed out"
+    provider = judge_answer(failing, "q", "Q?", None, [], None)
+    assert (provider.status, provider.error, provider.usage) == (
+        "provider_failure", "judge call failed: TimeoutError: judge timed out", None)  # usage unknown, not invented
     malformed = judge_answer(ScriptedClient([CASES["malformed"]]), "q", "Q?", None, [], None)
-    assert malformed.status == "judge_failed" and malformed.error.startswith("malformed verdict: correctness")
+    assert malformed.status == "invalid_response" and malformed.error.startswith("malformed verdict: correctness")
+    assert malformed.usage == {"input_tokens": 1200, "output_tokens": 80}  # kept although the verdict is invalid
     none = judge_answer(ScriptedClient([{"content": [{"type": "text", "text": "I think it is fine."}],
                                          "stop_reason": "end_turn"}]), "q", "Q?", None, [], None)
-    assert none.status == "judge_failed" and none.error == "expected one submit_verdict call, got 0"
+    assert none.status == "invalid_response" and none.error == (
+        "the response did not complete with a tool call (stop_reason 'end_turn')")
 
 
 def test_judge_mechanics_annotation_and_agreement_pipeline():
@@ -224,8 +235,8 @@ def test_judge_mechanics_annotation_and_agreement_pipeline():
     client = ScriptedClient(list(CASES.values()))
     results = judge_report(report, {q: {"expected_answer": "x"} for q in CASES}, client)
     summary = judge_summary(results)
-    assert (summary["verdicts"], summary["judge_failures"]) == (4, 1) and summary["failures"][0]["question_id"] == \
-        "malformed"
+    assert (summary["verdicts"], summary["invalid_responses"], summary["provider_failures"]) == (4, 1, 0)
+    assert summary["failures"][0]["question_id"] == "malformed" and summary["responses_with_usage"] == 5
     judged = as_annotation_set(results, "r.json", "run", "scripted-judge")
     assert judged.evaluator.type == "llm_judge" and [a.question_id for a in judged.annotations] == [
         "correct", "partial", "wrong", "abstain"]
@@ -239,6 +250,15 @@ def test_judge_mechanics_annotation_and_agreement_pipeline():
 # --------------------------------------------------------------------------------------------- analysis
 
 
+def dataset_file(tmp_path, refs=REFS, **changes):
+    """A dataset file whose questions match ``entry()`` (scenario "s", "What is due?"), with optional changes."""
+    questions = [{"id": q, "scenario": "s", "category": "cat", "question": "What is due?"} | r | changes.get(q, {})
+                 for q, r in refs.items()]
+    path = tmp_path / "questions.json"
+    path.write_text(json.dumps({"questions": questions}), encoding="utf-8")
+    return path
+
+
 def saved_report(*entries, pipeline="standard", top_k=5):
     return {"config": {"pipeline": pipeline, "top_k": top_k, "mode": "hybrid", "rerank": True, "candidates": 20,
                        "generation": "live"},
@@ -250,17 +270,20 @@ def test_analysis_regrades_recorded_runs_and_lists_failed_cases(tmp_path):
     bad = entry("q2", answer={"status": "answered", "answer": "EUR 9"}, citations=[], citation_state="failed",
                 citation_problems=["an answered response must cite at least one source"], termination="max_llm_calls")
     report = saved_report(entry(), bad)
-    out = analysis.analyze_report(report, REFS, "std", [aset("human", ann("q1"), report="r.json"),
+    refs = {"status": "original", "references": REFS, "excluded": []}
+    out = analysis.analyze_report(report, refs, "std", [aset("human", ann("q1"), report="r.json"),
                                                         aset("human", ann("q1"), report="other.json")], "r.json")
     assert out["config"]["manifest"].startswith("absent") and out["usage"]["incurred_est_cost_usd"] == 0.0
     assert out["annotations"]["human"][0]["ungraded"] == 1 and len(out["annotations"]["human"]) == 1
     (case,) = out["failed_cases"]
     assert case["id"] == "q2" and case["reasons"] == ["status mismatch", "citation failure", "did not submit"]
+    data = dataset_file(tmp_path)
     (tmp_path / "s.json").write_text(json.dumps(report), encoding="utf-8")
     (tmp_path / "a.json").write_text(json.dumps(saved_report(entry(), pipeline="agentic")), encoding="utf-8")
     (tmp_path / "x.json").write_text(json.dumps(saved_report(entry(), pipeline="agentic", top_k=1)),
                                      encoding="utf-8")
     h = analysis.historical_comparison([("std", tmp_path / "s.json"), ("agent", tmp_path / "a.json"),
-                                        ("agent1", tmp_path / "x.json")], REFS)
+                                        ("agent1", tmp_path / "x.json")], data)
+    assert {r["references"] for r in h["runs"]} == {"unverifiable"}  # no recorded fingerprint, no Git history
     assert [r["label"] for r in h["runs"]] == ["std", "agent", "agent1"] and "not run-to-run variation" in h["note"]
     assert len(h["trade_offs"]) == 1 and h["trade_offs"][0].startswith("top-k 5: agentic used 1 model calls vs 2")

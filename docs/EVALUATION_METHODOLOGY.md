@@ -43,7 +43,10 @@ in order.
   reranker revisions and scenario fingerprints, so they are partially verifiable at best.
 - **Baseline reuse:** `compare --baseline` checks the questions, model settings, retrieval configuration, prompt
   and answer tool, and refuses a baseline whose manifest is incompatible.
-- **Replay usage** is the recorded usage of the earlier run. It is never counted as incurred again.
+- **Replay usage** is the recorded usage of the earlier run. It is never counted as incurred again. Replay spans
+  are labelled as replays and carry recorded usage only (`ledgerwizard.recorded_usage.*`).
+- **Failure records** (13.1): a question whose pipeline raised is kept with its exchanges and failure category. Its
+  replay must reproduce the same category to be exact.
 
 ## Native vs LangGraph parity
 
@@ -69,10 +72,19 @@ and the LangGraph graph. It reports two things separately.
   [AGENTIC_RAG.md](AGENTIC_RAG.md) and [LANGCHAIN_LANGGRAPH.md](LANGCHAIN_LANGGRAPH.md).
 - **Answer correctness and citation relevance:** graded against the source documents. A verified citation is a
   structural check, not proof that the answer is correct.
-- **Who graded:** annotations record the evaluator type (`human`, `assistant_review`, `unspecified_reviewer`,
-  `llm_judge`), and summaries never mix types. The grades of the 61 recorded RAG question-runs are assistant
-  reviews. Human annotations exist only for the CP12.2 review decision. The optional LLM judge has been exercised
-  with scripted verdicts only.
+- **Who graded:** annotations record the evaluator type (`human`, `assistant_review`, `llm_judge`) and id, and
+  summaries never mix them.
+  - The grades of the recorded RAG question-runs are AI assistant reviews: Claude Code, and ChatGPT's independent
+    9.2 review under a different rubric. They are kept apart.
+  - **No human answer-quality grades exist.** The CP12.2 approval is a workflow decision based on ChatGPT's review,
+    not a grade.
+  - The optional LLM judge has been exercised with scripted verdicts only.
+- **Which references:** a saved report is re-graded only with the references it was graded with. These are
+  confirmed by its recorded dataset fingerprint, Git history or a clean recorded commit. Otherwise the run is
+  labelled *unverifiable*, or *regraded* on explicit request. Questions whose id, scenario or text changed are
+  excluded.
+- **Which candidate:** annotations and judge verdicts can carry report and candidate fingerprints. Agreement is
+  refused when they contradict each other.
 - **Counting:** the 61 question-runs repeat 15 unique questions. Rates always carry their denominator, and no
   difference is claimed to be statistically significant.
 
@@ -101,8 +113,10 @@ in the runs listed in the linked documents. That covers one example in a few run
 - **Costs are estimates** from the configured prices, not provider billing.
 - **When limits are checked:**
   - The evaluation runner checks the call and cost limits before each question.
-  - Since Checkpoint 13 it also enforces the attempt limit before each model call, at the recording boundary. A
-    call beyond it is refused before it is sent, and the run stops as fatal.
+  - Since Checkpoint 13 it also enforces a limit on logical invocations before each model call, at the recording
+    boundary. An invocation beyond it is refused before it reaches the client, and the run stops as fatal.
+  - A logical invocation is not an observed HTTP attempt. Live evaluation therefore refuses clients with SDK
+    retries other than 0, and derives attempts only when zero retries are known.
   - Inside an agentic question, the token budget is soft (one call can cross it).
 - **One authoritative source (since Checkpoint 13):** tokens and cost come from the recorded model exchanges, per
   question and per run.

@@ -37,7 +37,6 @@ from ledger_wizard.rag.evaluation import (
     RunConfig,
     default_out_dir,
     load_questions,
-    load_references,
     parity_report,
     replay_report,
     revalidate_report,
@@ -46,6 +45,7 @@ from ledger_wizard.rag.evaluation import (
 )
 from ledger_wizard.rag.evals.analysis import historical_comparison
 from ledger_wizard.rag.evals.annotations import load_annotation_dir
+from ledger_wizard.rag.evals.dataset import GitHistory, ReferenceMismatch
 from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.retrieval.cli import connect_memory, load_embedder, load_reranker
 from ledger_wizard.retrieval.store import index_scenario
@@ -103,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
                          help="directory of annotation sets (default: <reports dir>/annotations)")
     analyze.add_argument("--out", type=Path, default=None, help="write the analysis JSON here")
     analyze.add_argument("--dataset", type=Path, default=DATASET)
+    analyze.add_argument("--regrade", action="store_true",
+                         help="grade reports whose references changed under the supplied dataset (labelled regraded)")
     for name in ("replay", "revalidate", "parity"):
         p = sub.add_parser(name, help=f"{name} a saved report offline")
         p.add_argument("report", type=Path)
@@ -115,14 +117,18 @@ def main(argv: list[str] | None = None) -> int:
         runs = [(str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
                 for r in args.reports]
         sets = load_annotation_dir(args.annotations or runs[0][1].parent / "annotations")
-        out = historical_comparison(runs, load_references(args.dataset), sets)
+        try:
+            out = historical_comparison(runs, args.dataset, sets, args.regrade, GitHistory(args.dataset))
+        except ReferenceMismatch as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         for r in out["runs"]:
             sm, cov = r["status_match"], r["required_sources_in_context"]
-            quality = "; ".join(f"{kind}: correct {q['n']}/{q['of']}" for kind, qs in r["answer_quality"].items()
-                                for q in qs) or "no annotations"
-            print(f"{r['label']}: status match {sm['n']}/{sm['of']}, required sources in context {cov['n']}/"
-                  f"{cov['of']}, {r['model_calls']} model calls, {r['input_tokens']:,}/{r['output_tokens']:,} tokens,"
-                  f" est. ${r['est_cost_usd']:.6f} (recorded) | {quality}")
+            quality = "; ".join(f"{kind} ({q['evaluator']}): correct {q['n']}/{q['of']}"
+                                for kind, qs in r["answer_quality"].items() for q in qs) or "no annotations"
+            print(f"{r['label']}: references {r['references']}, status match {sm['n']}/{sm['of']}, required sources "
+                  f"in context {cov['n']}/{cov['of']}, {r['model_calls']} model calls, {r['input_tokens']:,}/"
+                  f"{r['output_tokens']:,} tokens, est. ${r['est_cost_usd']:.6f} (recorded) | {quality}")
         for line in out["trade_offs"]:
             print(line)
         if args.out:

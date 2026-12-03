@@ -10,7 +10,7 @@ LedgerWizard is an AI-engineering project in two parts:
 
 **Status:** v0.10.0, adding durable LangGraph conversations: SQLite checkpointing, thread-scoped memory and
 human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval). Evaluation and observability
-(Checkpoint 13) is on branch `feature/evals-observability`, pending review.
+(Checkpoints 13 and 13.1) is on branch `feature/evals-observability`, pending review.
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -60,12 +60,14 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   - An evaluation runner with recording, structural grading, exact/diagnostic replay, native-vs-LangGraph
     behavioural parity, and global stops on API, model-integration or retrieval-infrastructure failures.
 - **Evaluation and observability.**
-  - Versioned provenance manifests: compatible, incompatible or partially verifiable, never filled in from current
-    metadata.
-  - Usage and cost reconciled from recorded exchanges, including conversion failures.
+  - Versioned provenance manifests: compatible, incompatible or partially verifiable. Unknown facts are never
+    treated as verified or filled in from current metadata.
+  - Usage and cost reconciled from recorded exchanges, including failures after a response, which are kept as
+    explicit failed-question records.
+  - Grading uses the references a run was graded with, and annotations are tied to the candidates they grade.
   - Replay of citation verdicts and of accounting final results.
   - Deterministic metrics with denominators; human, assistant and judge annotations kept apart.
-  - Local-only OpenTelemetry spans (GenAI conventions, no content).
+  - Local-only OpenTelemetry spans (GenAI conventions, no content; replays are labelled as replays).
   - A read-only Streamlit view over saved reports and traces.
 - **Offline-first testing.** 100% unit line and branch coverage is enforced. No test calls the Claude API, and live
   runs happen only with explicit authorization.
@@ -218,8 +220,8 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
 ## Limitations (summary)
 
 - **Small evidence base:** tiny synthetic datasets, one live run per configuration (61 recorded RAG question-runs
-  over 15 unique questions), and answer correctness from assistant review. Human grading is still needed, and the
-  LLM judge has only run with scripted verdicts.
+  over 15 unique questions), and answer correctness from AI assistant reviews (Claude Code, ChatGPT). No human
+  grades exist yet, and the LLM judge has only run with scripted verdicts.
 - **Prompt injection is mitigated, not prevented.** Read-only tools, scenario isolation, deterministic validation,
   citation checks and bounds limit what injected text can do. Delimiting and "untrusted" labels alone do not
   stop it.
@@ -262,7 +264,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 5. Memory, persistence and human-in-the-loop: checkpointed conversation threads and interrupt/resume review
    (v0.10.0).
 6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing
-   (Checkpoint 13, in review).
+   (Checkpoints 13 and 13.1, in review).
 
 ## License
 

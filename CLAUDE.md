@@ -72,11 +72,21 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   network/cloud exporter. Span attributes never carry prompts, questions, document text, outputs, keys or headers.
   Exporter failures must not change results. GenAI conventions (status Development) where they apply.
 - Evaluation is split: `rag/evals/` (dataset, usage, metrics, annotations, judge, analysis) and `rag/evaluation.py`
-  (execution, recording, `AttemptBudget`, replay, parity; CLI unchanged). Usage comes only from recorded exchanges
+  (execution, recording, `InvocationBudget`, failure records, replay, parity; CLI unchanged). Usage comes only from recorded exchanges
   (`evals/usage.py`); replay usage is never incurred; never invent usage. The LLM judge uses the `ModelClient`
-  protocol and runs only on explicit authorization (no live judge so far). Human, assistant-review, unspecified and
-  judge annotations are never mixed. `provenance.py` manifests: compare leaf by leaf; never fill a recorded fact
-  with current metadata; legacy artifacts get derived manifests marked `legacy`.
+  protocol and runs only on explicit authorization (no live judge so far); a valid verdict needs one complete
+  `submit_verdict` call (`invalid_response` / `provider_failure` are never negative verdicts). Human, assistant-review
+  (one evaluator id per assistant: Claude Code and ChatGPT are never merged) and judge annotations are never mixed;
+  a human approval is a `WorkflowDecision`, never a grade; never record human grades nobody gave. Annotations and
+  agreement must not contradict report/candidate fingerprints. Re-grading a saved report uses
+  `dataset.resolve_references` (its recorded reference version, or an explicit, labelled `--regrade`).
+  `provenance.py` manifests: compare fact by fact (not applicable / known equal / known different / unknown);
+  an unknown applicable fact is never verified; never fill a recorded fact with current metadata; a model revision
+  only from a single cached snapshot in the loader's cache; legacy artifacts get derived manifests marked `legacy`.
+  Evaluation: an exception escaping a pipeline becomes a failed-question record (exchanges and usage kept, fatal
+  stop); limits count logical invocations (`InvocationBudget`); live evaluation refuses SDK retries other than 0.
+  Replay/parity run inside `telemetry.replaying()` (replay spans, recorded usage only); the pipelines still get the
+  recorded generation mode.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -264,12 +274,17 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   (`final_result` snapshot + manifest; format 1 = final result unavailable). Replay/parity compare citation_state,
   citation_problems and every citation verdict. `ledger-wizard-rag-eval analyze`, `ledger-wizard-observe demo|show`,
   Streamlit tab "📈 Evaluation & observability" (read-only). Annotations (outside Git) in
-  `~/.ledgerwizard/rag_eval/annotations`: assistant reviews of the 4 live configurations + 10.2/12.2, the 9.2
-  "as asked" grades (unspecified reviewer), human only for the CP12.2 decision. Regression: 7/7 traces exact,
+  `~/.ledgerwizard/rag_eval/annotations`: Claude Code reviews of the 4 live configurations + 10.2/12.2, ChatGPT's
+  9.2 "as asked" grades and 12.2 assessment (assistant_review, own ids); no human grades (13.1 F7). Regression: 7/7 traces exact,
   61/61 replays exact, 30/30 parity, 4/4 Local/MCP; historical provenance partially verifiable. Outputs
   `*_checkpoint-13_*` in `~/.ledgerwizard/rag_eval` and spans in `~/.ledgerwizard/telemetry` (keep them).
   Docs: docs/EVALS_OBSERVABILITY.md. Deps: opentelemetry-sdk 1.45.2 (+ semantic-conventions 0.66b2).
+  13.1 (review corrections F1-F7, no new deps): report format 4 (`transport`, `invocation_budget`, failure records),
+  manifest version 2, reference integrity, annotation fingerprints, replay telemetry, judge contract `judge-v2`,
+  repeated vs no-new-evidence searches. Annotations re-attributed outside Git (ChatGPT = assistant_review; the CP12.2
+  approval in `~/.ledgerwizard/rag_eval/decisions`; superseded files in `annotations/superseded_cp13`). Outputs
+  `*_checkpoint-13.1_*` (incl. the raw spans JSONL) in `~/.ledgerwizard/rag_eval`; keep them. Awaiting approval.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
-- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs;
-  any live judge run (needs approval).
+- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs
+  (no human grades exist); any live judge run (needs approval).

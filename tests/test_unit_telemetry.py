@@ -74,8 +74,17 @@ def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
     assert (a["gen_ai.usage.input_tokens"], a["ledgerwizard.model_calls"], run["status"]) == (900, 1, "unset")
     chat = find(records, "chat claude-haiku-5-5")[0]["attributes"]
     assert (chat["gen_ai.provider.name"], chat["gen_ai.usage.output_tokens"]) == ("anthropic", 300)
-    assert replay["attributes"]["ledgerwizard.replay_status"] == "exact"
-    assert find(records, "chat claude-haiku-5-5")[1]["attributes"]["gen_ai.provider.name"] == "ledgerwizard.replay"
+    r = replay["attributes"]
+    assert (r["ledgerwizard.replay_status"], r["ledgerwizard.execution"], r["ledgerwizard.recorded_generation"]) == (
+        "exact", "replay", "live")
+    # a replay claims no provider request and no newly incurred usage (13.1 F5)
+    assert r["ledgerwizard.recorded_usage.input_tokens"] == 900 and "gen_ai.usage.input_tokens" not in r
+    (replayed,) = find(records, "replay chat claude-haiku-5-5")
+    assert replayed["kind"] == "internal" and "gen_ai.operation.name" not in replayed["attributes"]
+    assert replayed["attributes"]["ledgerwizard.recorded_usage.output_tokens"] == 300
+    assert not any(k.startswith("gen_ai.usage") or k == "gen_ai.provider.name" for k in replayed["attributes"])
+    assert names(records, replay) == ["replay chat claude-haiku-5-5", "execute_tool submit_proposal",
+                                      "validate accounting"]
 
 
 def test_a_failed_accounting_run_is_an_error_span(spans, trace_dir):  # noqa: F811

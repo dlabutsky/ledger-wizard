@@ -28,7 +28,11 @@ def view(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "st", st)
     monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
-    monkeypatch.setattr(app, "load_references", lambda: REFS)
+    data = tmp_path / "questions.json"
+    data.write_text(json.dumps({"questions": [{"id": "q1", "scenario": "s", "category": "cat",
+                                               "question": "What is due?"} | REFS["q1"]]}), encoding="utf-8")
+    monkeypatch.setattr(app, "DATASET", data)
+    monkeypatch.setattr(app, "GitHistory", lambda: None)
     return SimpleNamespace(st=st, root=tmp_path)
 
 
@@ -146,3 +150,37 @@ def test_spans_without_a_review_show_no_review_table(view):
     (folder / "s.jsonl").write_text(json.dumps(span("invoke_workflow standard_rag", "a" * 16)), encoding="utf-8")
     app.render_evals()
     assert not any(c.args[0] and "Human waiting ms" in c.args[0][0] for c in view.st.dataframe.call_args_list)
+
+
+def test_reference_mismatches_rejected_annotations_and_workflow_decisions_are_shown(view):
+    """13.1: changed references are refused unless regrading; contradicting annotation sets are not used; questions
+    whose identity changed are listed; human approvals appear as workflow decisions, not grades."""
+    view.st.checkbox.return_value = False  # no regrading requested
+    changed = saved_report(entry()) | {"dataset_sha256": "0" * 64}  # graded with another reference version
+    write_report(view, "2026-12-01_changed_live_rag_eval.json", changed)
+    unknown = saved_report(entry(), entry("q-gone"))
+    write_report(view, "2026-12-02_ok_live_rag_eval.json", unknown)
+    notes = view.root / "rag_eval" / "annotations"
+    notes.mkdir()
+    (notes / "stale.json").write_text(aset("llm_judge", ann("q1"), report="2026-12-02_ok_live_rag_eval.json")
+                                      .model_copy(update={"report_sha256": "f" * 64}).model_dump_json(),
+                                      encoding="utf-8")
+    decisions = view.root / "rag_eval" / "decisions"
+    decisions.mkdir()
+    (decisions / "d.json").write_text(json.dumps({
+        "report": "cp12.json", "question_id": "turn-3", "decision": "approve", "submitted_by": "project owner",
+        "basis": "assistant review forwarded by the user", "reason": "supported"}), encoding="utf-8")
+    app.render_evals()
+    warnings = texts(view.st.warning)
+    assert "changed since this report was graded" in warnings and "were not used: report fingerprint differs" in warnings
+    assert "q-gone not graded (unknown question id in the reference version)" in texts(view.st.caption)
+    tables = [c.args[0] for c in view.st.dataframe.call_args_list]
+    (decision,) = next(t for t in tables if t and "Submitted by" in t[0])
+    assert decision["Decision"] == "approve" and decision["Basis"].startswith("assistant review")
+    (row,) = next(t for t in tables if t and "References" in t[0])
+    assert row["References"] == "unverifiable"
+    view.st.checkbox.return_value = True  # explicit regrading: graded and labelled
+    view.st.dataframe.reset_mock()
+    app.render_evals()
+    rows = next(c.args[0] for c in view.st.dataframe.call_args_list if c.args[0] and "References" in c.args[0][0])
+    assert [r["References"] for r in rows] == ["regraded", "unverifiable"]

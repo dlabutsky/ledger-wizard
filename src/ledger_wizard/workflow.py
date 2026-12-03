@@ -109,18 +109,24 @@ def run_scenario(
     if settings.mode == "live" and settings.record_traces:  # mock runs are already scripted
         try:
             trace = build_trace(scenario, settings, run, final_result_snapshot(result),
-                                trace_manifest(scenario, settings, run.model))
+                                trace_manifest(scenario, settings, run.model, client))
             result.trace_path = str(save_trace(trace, default_trace_dir()))
         except OSError as exc:  # a failed recording must not lose the run result
             result.notes.append(f"Trace could not be saved: {exc}")
     return result
 
 
+def replay_trace(path: Path) -> RunResult:
+    """Re-execute a recorded run offline: recorded model responses, current tools and validation. Telemetry marks
+    the run as a replay of its recorded mode (no provider request, no newly incurred usage)."""
+    trace = load_trace(path)
+    with telemetry.replaying(trace["run"]["mode"]):
+        return _replay(path, trace)
+
+
 @telemetry.instrument("invoke_agent accounting", start=lambda *a, **k: {
     "gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "ledgerwizard-accounting"}, end=_run_attributes)
-def replay_trace(path: Path) -> RunResult:
-    """Re-execute a recorded run offline: recorded model responses, current tools and validation."""
-    trace = load_trace(path)
+def _replay(path: Path, trace: dict) -> RunResult:
     scenario = load_scenario(trace["scenario"])
     run = run_agent(replay_client(trace), Toolbox(scenario.context, scenario.documents),
                     replay_settings(trace), mode="replay")

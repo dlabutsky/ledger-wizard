@@ -147,8 +147,8 @@ def test_mock_run_saves_everything_and_grades_after_generation(tmp_path, dataset
     assert path.parent == tmp_path / "out" and path.name.endswith("_mock_rag_eval.json")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved == json.loads(json.dumps(report))
-    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (3, "abc1234", 0, "")
-    assert saved["manifest"]["report"] == {"kind": "rag_eval", "schema_version": 3}
+    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (4, "abc1234", 0, "")
+    assert saved["manifest"]["report"] == {"kind": "rag_eval", "schema_version": 4}
     assert saved["usage"]["incurred_est_cost_usd"] == 0.0 and saved["usage"]["logical_invocations"] == len(
         [c for q in saved["questions"] for c in q["model_calls"]])
     assert saved["config"]["reranker"] == "fake-reranker" and saved["config"]["top_k"] == 5
@@ -211,7 +211,7 @@ def test_grade_handles_missing_retrieval_and_answers():
         # Checkpoint 13 additions
         "answerable": True, "abstention_acceptable": False, "required_source_recall": 0.0, "reciprocal_rank": 0.0,
         "citations": 0, "citations_verified": 0, "missing_required_citation": False, "infrastructure_error": True,
-        "redundant_searches": 0}
+        "repeated_searches": 0, "executed_searches": 0, "searches_without_new_evidence": 0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
     assert grade([], {})["summary"]["mean_latency_ms"] == 0.0
 
@@ -731,7 +731,7 @@ def test_a_response_conversion_failure_keeps_the_recorded_response_and_its_cost(
 
 def test_retrieval_infrastructure_failures_are_told_apart_from_normal_outcomes():
     def res(outcome, error=""):
-        return SimpleNamespace(outcome=outcome, error=error)
+        return {"outcome": outcome, "error": error}
 
     assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval failed: StaleIndexError: reindex"))
     assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval preflight failed: LookupError: x"))

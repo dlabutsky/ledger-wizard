@@ -28,6 +28,41 @@ stand-ins.
   reproduction, not new model behaviour.
 - **Originals:** no original report or trace was modified. Demonstrations that alter a result work on copies.
 
+## Three kinds of evaluation
+
+| | Deterministic evaluators | Human evaluation | LLM-as-a-judge |
+|---|---|---|---|
+| What | code over recorded results and references | a person grades against the rubric | a model grades against the same rubric |
+| Measures | status, sources, citation structure, abstention, trajectory, usage, latency | correctness, completeness, evidence support, abstention | the same as human, as an estimate |
+| Trust | exact, but only for what it checks | the reference grade (still one reviewer) | not ground truth; agreement with human grades must be measured |
+| Status here | every report | CP12.2 decision only; the 61 runs need grading | mechanics only (scripted) |
+
+- **Retrieval metrics vs answer quality:** these are different questions.
+  - **Retrieval metrics** ask whether the right documents were found: recall at K and MRR on the 49 judged
+    queries (`ledger-wizard-retrieval eval`), and required-source coverage of retrieved and delivered context for
+    RAG.
+  - **Answer quality** asks whether the answer is right, complete and supported. It needs annotations or a judge.
+  - Good retrieval and verified citations can still come with a wrong answer: one recorded standard top-1
+    aggregate is wrong with valid citations.
+- **Naming:** status match is called *status match*, never "answer accuracy".
+- **Citations:** a structurally valid citation does not show semantic support.
+
+## Dataset design and denominators
+
+- **The 15 RAG questions:** 12 answerable with expected sources and 3 where abstaining is the reference behaviour.
+  The categories are natural language 4, identifier/amount 3, multi-document 3, no-answer 3, conflicting
+  evidence 1 and prompt injection 1.
+- **Denominators:** every rate is `{n, of}`.
+  - Source coverage and MRR are over the 12 questions with expected sources; unanswerable questions are excluded.
+  - Correct abstentions are over the 3 questions that expect one.
+  - Unjustified abstentions are over the 11 questions where abstaining is not acceptable.
+  - Citation structure is over individual citations.
+  - Answer-level citation failures are over model answers.
+- **Limitations:**
+  - The set is small, synthetic and written by the developer.
+  - Prompts and retrieval were never tuned on it.
+  - The 61 question-runs are repeated measurements of 15 questions, not independent trials.
+
 ## Architecture
 
 ```
@@ -169,6 +204,34 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   - A malformed or missing verdict is `judge_failed`, never a negative grade.
   - It is tested only with scripted responses. **No live judge has been run.**
 
+## Agent trajectories and latency decomposition
+
+Deterministic trajectory metrics for the four recorded live runs, recomputed offline:
+
+| | Std k=5 | Agentic k=5 | Std k=1 | Agentic k=1 |
+|---|---|---|---|---|
+| Model calls / retrievals | 15 / 15 | 35 / 27 | 15 / 15 | 39 / 32 |
+| Redundant (repeated) searches | 0/15 | 0/27 | 0/15 | 0/32 |
+| MRR, first retrieval (12 questions) | 1.0 | 0.875 | 1.0 | 0.75 |
+| Required sources retrieved | 12/12 | 12/12 | 8/12 | 10/12 |
+| Unjustified abstentions | 0/11 | 0/11 | 1/11 | 1/11 |
+| Correct abstentions | 3/3 | 3/3 | 3/3 | 3/3 |
+| Citations structurally valid | 29/30 | 31/31 | 24/24 | 24/24 |
+| Mean latency: retrieval + generation | 0.26 + 2.64 s | 0.24 + 5.50 s | 0.26 + 2.38 s | 0.39 + 5.76 s |
+
+- **Trajectories:**
+  - The agent's first search, written by the model, ranks a required document lower than the question used as the
+    query does (MRR 0.875 and 0.75 vs 1.0). This is a description, not a diagnosis.
+  - At top-k 1 the extra searches recovered 2 of the 4 missing source sets.
+  - No search was repeated.
+  - Parity compares the full trajectory per question: every search, filter, status, hit and the delivered
+    evidence.
+- **Latency:**
+  - Model generation dominates, at 90–96% of the recorded mean total.
+  - In the offline span traces, where the models are stand-ins, cross-encoder reranking dominates retrieval time
+    on CPU.
+  - Human waiting time is never part of a turn's duration.
+
 ## Local OpenTelemetry tracing
 
 - **Sources:** the OpenTelemetry Python SDK docs (TracerProvider, SimpleSpanProcessor, in-memory exporter, span
@@ -190,8 +253,18 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   - GenAI conventions where they apply: `gen_ai.operation.name`, `gen_ai.provider.name` (`anthropic` or
     `ledgerwizard.<mock>`), `gen_ai.request.model`, `gen_ai.usage.*`, `gen_ai.conversation.id`, `error.type`.
   - Project facts use the `ledgerwizard.` prefix.
-- **No content:** attributes hold identifiers, counts, statuses, durations, usage and cost estimates. They never
-  hold prompts, questions, document text, outputs, keys or headers.
+- **Traces, spans, attributes, events and links:**
+  - A trace is one operation: an accounting run, a question, a conversation turn or a review decision.
+  - Spans are its timed steps, nested parent and child.
+  - Attributes are the span's facts.
+  - Span events are deliberately not used. Exception events carry messages that can contain content, so spans are
+    started with `record_exception=False` and keep only `error.type`.
+  - A span link ties a review decision to the turn it decides.
+- **Privacy:**
+  - Attributes hold identifiers, counts, statuses, durations, usage and cost estimates. They never hold prompts,
+    questions, document text, outputs, keys or headers; an integration test checks spans for document content.
+  - Full-content recordings stay in the separate local reports and traces.
+  - Telemetry files stay on the machine and outside Git.
 - **Failures:**
   - An exporter failure is logged by the span processor and never changes a result (unit test).
   - An exception inside a span is recorded as `error.type` and re-raised unchanged.
@@ -275,8 +348,8 @@ A read-only view over saved reports and spans files. It never runs retrieval or 
 
 ## Regression (Checkpoint 13)
 
-- **Tests:** full offline suite 1,153 passed and 11 skipped (the smoke tests); unit coverage 100% line and branch
-  (985 unit tests); 11/11 smoke tests with real models and Qdrant, including the new observability smoke test.
+- **Tests:** full offline suite 1,154 passed and 11 skipped (the smoke tests); unit coverage 100% line and branch
+  (986 unit tests); 11/11 smoke tests with real models and Qdrant, including the new observability smoke test.
 - **Replays:**
   - 7/7 accounting traces exact;
   - 61/61 RAG question-runs exact;

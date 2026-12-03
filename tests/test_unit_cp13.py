@@ -30,7 +30,7 @@ from ledger_wizard import replay as replay_cli
 from ledger_wizard import traces, workflow
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
-from ledger_wizard.rag import cli, evaluation
+from ledger_wizard.rag import agentic, cli, evaluation
 from ledger_wizard.rag.evaluation import (
     AttemptBudget,
     AttemptLimitExceeded,
@@ -128,6 +128,24 @@ def test_a_changed_aggregate_citation_verdict_is_never_an_exact_replay(tmp_path,
     out = replay_report(only_aggregate, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
     assert [r["status"] for r in out["questions"] if r["id"] == entry["id"]] == ["not_reproduced"]
     assert out["usage"]["incurred_now_usd"] == 0.0 and out["provenance"]["status"] == "verified_compatible"
+
+
+def test_a_changed_aggregate_citation_verdict_breaks_behavioural_parity(tmp_path, dataset, stubbed):  # noqa: F811
+    native, _ = run(tmp_path, dataset, RunConfig(pipeline="agentic"), agentic.AgenticMockClient)
+
+    def parity(report):
+        return evaluation.parity_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
+
+    assert parity(copy.deepcopy(native))["counts"]["behavioural_parity"] == 2
+    legacy = copy.deepcopy(native)  # reports before 8.2: no saved aggregate; derived from their own checks
+    for e in legacy["questions"]:
+        del e["result"]["citation_state"]
+    assert parity(legacy)["counts"]["behavioural_parity"] == 2
+    for field, value in (("citation_state", "no_citations"), ("citation_problems", ["must cite"])):
+        altered = copy.deepcopy(native)
+        altered["questions"][0]["result"][field] = value  # individual citation verdicts unchanged
+        first = parity(altered)["questions"][0]
+        assert (first["behaviour"], first["behaviour_differences"]) == ("different", [field])
 
 
 def test_reports_before_manifests_are_partially_verifiable_never_filled_in(tmp_path, dataset, stubbed):  # noqa: F811

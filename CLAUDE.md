@@ -324,7 +324,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs
   (no human grades exist); any further live judge run (needs approval).
-- Checkpoint 14 (Bounded Multi-Agent Collaboration; branch feature/multi-agent): implemented, awaiting approval.
+- Checkpoint 14 incl. 14.1 (Bounded Multi-Agent Collaboration; branch feature/multi-agent): approved, merged into
+  main, tagged v0.12.0, the final functional release. Complete.
   `ask_multi_agent` (researcher + reviewer + deterministic supervisor, `MultiAgentLimits` 10 calls / 6 searches /
   40,000 tokens soft / 4,000 evidence, 4 research calls per round, 1 revision), `--pipeline multi_agent` in
   `ledger-wizard-rag-eval` (recording, budget, replay unchanged), Streamlit fourth pipeline option (offline demo,

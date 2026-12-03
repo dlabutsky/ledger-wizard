@@ -108,9 +108,12 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `evaluation/retrieval_queries.json` = retrieval relevance judgments, read only by `retrieval/evaluation.py`
   (and tests); never by retrieval, search, app or agent code. Do not tune retrieval on it.
 - `evaluation/rag_questions.json` = RAG question set with acceptable statuses, reference answers and expected
-  sources. Read only by `rag/evaluation.py` (and tests): `load_questions` (id, scenario, category, question) for
-  generation; `load_references` only after all generations, for grading. Never send reference fields to the model;
-  never read the file from the pipeline, app or agent code. Do not tune prompts or retrieval on it.
+  sources. Read only by the evaluation code (`rag/evaluation.py`, `rag/evals/*`, including the judge runner), by
+  the read-only Evaluation & observability view in `app.py` (references via `resolve_references`, for grading saved
+  reports), and by tests: `load_questions` (id, scenario, category, question) for generation; references only after
+  all generations, for grading or judging. Never send reference fields to an answering model (the judge receives
+  the verified reference as untrusted data); never read the file from the answering pipelines, the accounting agent
+  or the app's question-answering paths. Do not tune prompts or retrieval on it.
 - RAG evaluation reports, replays and the 8.1 live baseline live in `~/.ledgerwizard/rag_eval` (outside Git; never
   commit them). They hold requests and raw responses, never API keys or headers.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
@@ -283,7 +286,20 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   manifest version 2, reference integrity, annotation fingerprints, replay telemetry, judge contract `judge-v2`,
   repeated vs no-new-evidence searches. Annotations re-attributed outside Git (ChatGPT = assistant_review; the CP12.2
   approval in `~/.ledgerwizard/rag_eval/decisions`; superseded files in `annotations/superseded_cp13`). Outputs
-  `*_checkpoint-13.1_*` (incl. the raw spans JSONL) in `~/.ledgerwizard/rag_eval`; keep them. Awaiting approval.
+  `*_checkpoint-13.1_*` (incl. the raw spans JSONL) in `~/.ledgerwizard/rag_eval`; keep them.
+  13.2 (independent review F1-F16, no new deps): ChatGPT annotations reduced to its stated totals + 4 named cases
+  (copies in `annotations/superseded_cp13_1`; no Claude-vs-ChatGPT agreement statistic exists); durable reports
+  (written before the first call, atomic per question, `PersistenceError` stops further calls, interrupted runs and
+  comparisons keep partial results and `not_run`); `ledger-wizard-rag-eval judge` (`rag/evals/judge_runner.py`:
+  mock default, live only with `--live --authorize-live-api-calls`, global invocation and estimated-cost limits,
+  retries 0, rubric `judge-v3` with verdict/candidate consistency); baseline references resolved; interrupted /
+  refused invocations and responses without usage counted; replay trajectory verdict (separate from exact);
+  format-2 trace without snapshot = `missing` (a difference); duplicate ids refused; resilient view; undelivered
+  evidence metric; manifest v3 (`configured_sdk_max_retries` vs `observed_sdk_max_retries`; untracked source files
+  make Git state dirty); `run --pipeline langgraph --retrieval mcp --trace` adapter. Outputs `*_checkpoint-13.2_*`
+  (incl. raw spans JSONL, review reproduction, judge runner demo, live experiment plan) and the mock rehearsal in
+  `rag_eval/cp13.2_rehearsal`; keep them. Two live experiments are prepared (docs/EVALS_OBSERVABILITY.md), not run:
+  both need explicit authorization. Awaiting approval.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs

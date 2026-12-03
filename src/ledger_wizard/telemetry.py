@@ -226,7 +226,8 @@ def chat_span(model: str, generation: str) -> Iterator[Any]:
     """A model-invocation span: ``chat {model}`` (CLIENT, GenAI attributes) for a live or stand-in call;
     ``replay chat {model}`` (INTERNAL, no ``gen_ai.operation.name``) while replaying recorded responses."""
     if _replay.get() is not None:
-        with span(f"replay chat {model}", ledgerwizard__operation="replayed_chat", gen_ai__request__model=model) as s:
+        with span(f"replay chat {model}", ledgerwizard__operation="replayed_chat", gen_ai__request__model=model,
+                  gen_ai__provider__name="ledgerwizard.replay") as s:
             yield s
         return
     provider = "anthropic" if generation == "live" else f"ledgerwizard.{generation}"
@@ -270,17 +271,28 @@ def span_record(s: ReadableSpan) -> dict[str, Any]:
         "duration_ms": round((s.end_time - s.start_time) / 1e6, 3) if s.end_time and s.start_time else None,
         "status": s.status.status_code.name.lower(), "attributes": dict(s.attributes or {}),
         "events": [{"name": e.name, "attributes": dict(e.attributes or {})} for e in s.events],
-        "links": [{"trace_id": format(lk.context.trace_id, "032x"), "span_id": format(lk.context.span_id, "016x")}
-                  for lk in s.links],
+        "links": [{"trace_id": format(lk.context.trace_id, "032x"), "span_id": format(lk.context.span_id, "016x"),
+                   "attributes": dict(lk.attributes or {})} for lk in s.links],
     }
 
 
-def load_spans(path: Path) -> list[dict[str, Any]]:
-    """Spans saved by ``JsonlSpanExporter`` (empty when the file does not exist)."""
+def load_spans(path: Path, errors: list[str] | None = None) -> list[dict[str, Any]]:
+    """Spans saved by ``JsonlSpanExporter`` (empty when the file does not exist). With ``errors``, a malformed line
+    (e.g. cut off by a killed process) is reported there and skipped instead of raising."""
     p = Path(path)
     if not p.is_file():
         return []
-    return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    spans = []
+    for number, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            spans.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            if errors is None:
+                raise
+            errors.append(f"{p.name} line {number}: {exc.msg}")
+    return spans
 
 
 def now_iso() -> str:

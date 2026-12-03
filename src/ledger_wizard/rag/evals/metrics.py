@@ -11,9 +11,13 @@ What these measure and what they do not:
   show semantic support, and a missing required citation is an answer-level failure even with zero citations.
 * **abstentions**: correct abstentions over questions whose reference expects one; unjustified abstentions over
   questions where abstaining is not acceptable. The two denominators are never mixed.
-* calls and searches; **repeated searches** (exact repeats after normalising the query and filter: not run again)
-  apart from **searches without new evidence** (executed, but every hit was already shown, omitted for the budget
-  or nothing was found; over executed searches); terminations, infrastructure errors, tokens, cost and latency.
+* calls and searches, three kinds kept apart: **repeated searches** (exact repeats after normalising the query and
+  filter: not run again; over search requests), **searches without new evidence** (executed, but every hit was
+  already shown, omitted for the budget, or nothing was found; over executed searches) and **searches whose new
+  evidence was never delivered** (pending excerpts that no later model request carried; over executed searches);
+  terminations, infrastructure errors, tokens, cost and latency.
+* ``answers_citations_verified`` is over model answers, including citation-free abstentions (which have nothing
+  to verify); ``citations_structurally_valid`` is over individual citations.
 
 Answer correctness, completeness and evidence support need annotations (``annotations``) or a judge (``judge``).
 """
@@ -93,7 +97,9 @@ def question_metrics(e: dict[str, Any], ref: dict[str, Any], prices: dict[str, f
         "repeated_searches": 0 if searches is None else sum(s["status"] == "repeated" for s in searches),
         "executed_searches": 0 if searches is None else sum(s["status"] == "retrieved" for s in searches),
         "searches_without_new_evidence": 0 if searches is None else sum(
-            s["status"] == "retrieved" and not s.get("delivered") for s in searches),
+            s["status"] == "retrieved" and not s.get("delivered") and not s.get("undelivered") for s in searches),
+        "searches_with_undelivered_evidence": 0 if searches is None else sum(
+            s["status"] == "retrieved" and bool(s.get("undelivered")) for s in searches),
         "llm_calls": len(e["model_calls"]), "latency_ms": res["timings_ms"].get("total", 0.0),
     }
     if prices is None:  # reports graded without prices (older callers): the result's own usage
@@ -146,6 +152,8 @@ def metric_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "repeated_searches": rate(sum(g["repeated_searches"] for g in rows), sum(g["search_requests"] for g in rows)),
         "searches_without_new_evidence": rate(sum(g["searches_without_new_evidence"] for g in rows),
                                               sum(g["executed_searches"] for g in rows)),
+        "searches_with_undelivered_evidence": rate(sum(g["searches_with_undelivered_evidence"] for g in rows),
+                                                   sum(g["executed_searches"] for g in rows)),
         "llm_calls": sum(g["llm_calls"] for g in rows), "retrieval_calls": sum(g["retrieval_calls"] for g in rows),
         "input_tokens": sum(g["input_tokens"] for g in rows), "output_tokens": sum(g["output_tokens"] for g in rows),
         "est_cost_usd": round(sum(g["cost_usd"] for g in rows), 6),
@@ -160,6 +168,10 @@ def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]],
 
     With ``prices`` (a report's recorded prices), per-question tokens and costs come from the recorded provider
     responses, so they reconcile with the run totals even when a response was not converted afterwards."""
+    ids = [e["id"] for e in entries]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:  # a second entry would silently replace the first grade and skew the denominators
+        raise ValueError(f"duplicate question ids in the graded entries: {', '.join(duplicates)}")
     per_question = {e["id"]: question_metrics(e, references[e["id"]], prices, execution, transport)
                     for e in entries}
     rows = list(per_question.values())

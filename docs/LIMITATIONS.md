@@ -58,6 +58,8 @@ The full list; the README shows a summary.
     - the CP12.2 approval is a workflow decision, not a grade;
     - the LLM judge has only run with scripted verdicts, so its quality is unmeasured;
     - transcribed reviews carry no candidate fingerprints, so their identity is partially verifiable;
+    - ChatGPT's review is represented only by its stated totals and four named cases (13.2): no per-question
+      agreement with Claude's grades can be computed;
     - no result is statistically significant (15 unique questions, one run per configuration).
   - **Historical provenance is partial:** model revisions, scenario fingerprints and some settings were not
     recorded before Checkpoint 13. A model name does not pin the provider-side model version. A model revision is
@@ -65,7 +67,15 @@ The full list; the README shows a summary.
   - **Standard RAG:** an exception after a successful response still propagates out of `ask()`. Evaluation records
     it as a failed question with its usage (13.1); the app shows the exception.
   - **SDK retries:** transport retries inside an SDK are not observable. Live evaluation requires retries 0 where
-    the client exposes the setting; otherwise it records them as unobservable.
+    the client exposes the setting; otherwise it records them as unobservable. Derived HTTP attempts are an upper
+    bound, not wire-level counts.
+  - **Provenance:** in a replay several manifest facts come from the recording itself (equal by construction); the
+    independently checked ones are listed in EVALS_OBSERVABILITY.md. A cached model revision is a snapshot name, not
+    a hash of the files.
+  - **Usage:** a response without a usage block has unknown, not zero, usage; costs are rounded per question.
+  - **Persistence:** reports survive observed failures (unusable destination, failed write, interruption), not every
+    crash or storage fault.
+  - **Judge runner:** offline mechanics only; no live judge has been run (an experiment is prepared, not executed).
   - **Tracing:**
     - opt-in and local only;
     - the GenAI conventions have Development status;

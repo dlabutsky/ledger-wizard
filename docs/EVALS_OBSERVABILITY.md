@@ -1,4 +1,4 @@
-# Evaluation and observability (Checkpoints 13 and 13.1)
+# Evaluation and observability (Checkpoints 13, 13.1 and 13.2)
 
 What Checkpoint 13 added:
 - a reusable evaluation layer over the evidence recorded so far;
@@ -19,7 +19,21 @@ Checkpoint 13.1 corrected seven correctness issues:
 Each is described in its section below and summarised under
 [Checkpoint 13.1 corrections](#checkpoint-131-corrections).
 
-Neither checkpoint made a **model call**. Everything below comes from recorded artifacts, scripted clients or the
+Checkpoint 13.2 addressed an independent review of 13.1 (16 findings; see
+[Checkpoint 13.2 corrections](#checkpoint-132-corrections)):
+- the ChatGPT evidence was corrected, and the unsupported agreement statistics were removed;
+- reports are durable;
+- a bounded judge runner was added;
+- baselines are graded with their own references;
+- in-flight and refused invocations are accounted;
+- replay gained a trajectory verdict;
+- missing snapshots, duplicate ids and malformed files are handled;
+- configured and observed SDK retries are kept apart;
+- the remaining limits are documented.
+
+It also prepares two live experiments, which are **not run** ([Proposed live experiments](#proposed-live-experiments-not-run)).
+
+No checkpoint made a **model call**. Everything below comes from recorded artifacts, scripted clients or the
 offline stand-ins.
 
 ## Evidence base, and what counts as what
@@ -120,6 +134,18 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
 - **Restricted-agentic `c-injection`:** this answer has an empty citation list and fails only through an
   answer-level problem. Changing that verdict on a copy, with the citation list unchanged, turns the replay into
   `not_reproduced` (unit test plus demo B1).
+- **Trajectory verdict (13.2):** RAG replay now reports a second verdict, kept apart from the request/result status.
+  - **What it compares:** the deterministic bookkeeping behind the metrics. That is retrieval hits and ranks (Standard
+    RAG), delivered context, search records (agentic), undelivered evidence, termination, and the model and tool
+    counters. Timings and scores are excluded.
+  - **Verdicts:** `identical`, `different` or `partially_comparable`. The last means equal on every field the
+    recording has, while the recording lacks some fields. Search records are compared on the keys the recording
+    has. Nothing is filled in.
+  - **Historical reports:** the 31 Standard and LangGraph question-runs are `identical`. The 30 native agentic
+    question-runs are `partially_comparable`: equal on every recorded field, but they predate the top-level
+    `undelivered` field (9.2).
+  - **Detection:** emptying the delivered context of 6 questions in a copy gives 6 `different` trajectories, while
+    the request/result verdict stays 15/15 exact. This reproduces review finding F6.
 
 ## Accounting final-result snapshots (deferred finding, resolved)
 
@@ -130,6 +156,8 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   calls (unit test plus demo B4, where a changed bank balance was detected with zero tool-call differences).
 - **Historical traces (format 1):** these report `final_result: unavailable`. No snapshot is manufactured. All 7
   replay as exact on their execution, with the final result *unavailable*.
+- **A format-2 trace without its snapshot (13.2):** reported as `missing`, which counts as a difference
+  (`not_reproduced`), not as `unavailable`.
 
 ## Provenance manifests
 
@@ -197,21 +225,42 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   - The usage is counted, and the run stops as fatal, so `compare` stops the remaining configurations.
   - A replay compares the failure category too. A replay whose recorded response is now processed successfully
     reports *not reproduced*, never exact.
-- **Per question** (`grading.per_question[*].usage`):
-  - logical invocations (observed);
-  - provider responses (observed);
-  - failed requests (usage unknown, never invented);
-  - post-response (conversion) failures;
-  - transport attempts: **never observed**, because SDK retries happen inside the client. They are derived as one
-    per invocation only when the run's SDK retries are known to be 0, and `transport_basis` states how that is
-    known. Otherwise they are `null`. Mock runs have no transport (0).
-- **Retries (13.1):**
-  - Live evaluation requires SDK retries 0. A client that exposes another value (`LiveClient.max_retries`) is
-    refused before any call.
-  - The report records `transport`: the observed value and its basis, e.g. "observed on the SDK client", or
-    "not observable on this client" for clients that expose nothing.
-  - Older reports have only the configured `sdk_max_retries` ("configured, not observed") or nothing.
-  - The accounting agent keeps the SDK defaults; its traces record the client's value when it exposes one.
+- **Per question** (`grading.per_question[*].usage`), counted at the recording boundary:
+  - logical invocations;
+  - provider responses, including `responses_without_usage`: a response without a usage block has *unknown* usage,
+    not zero;
+  - failed requests, whose usage is unknown and never invented;
+  - interrupted requests, cut off in flight, e.g. by KeyboardInterrupt; they may have reached the provider (13.2);
+  - refused invocations: refused by the invocation limit and never sent (13.2);
+  - `usage_unknown_requests` = failed + interrupted + responses without usage;
+  - post-response (conversion) failures. A refusal by the invocation limit is not one (13.2).
+- **HTTP attempts:**
+  - `observed_http_attempts` is always `null`: SDK retries happen inside the client, so attempts are never
+    observed here.
+  - `derived_transport_attempts` is one per invocation, and only when SDK retries are known to be 0, observed on
+    the client or (for older reports) configured; `transport_basis` says which. It is an upper bound, because a
+    request that failed before it was sent still counts. Mock runs have no transport (0).
+- **Retries (13.1, 13.2):**
+  - Live evaluation requires SDK retries 0. The setting the client exposes (`LiveClient.max_retries`) is recorded
+    as observed *before* a client with another value is refused, with a `refused: …` stop.
+  - The manifest keeps `configured_sdk_max_retries` (from the run configuration) apart from
+    `observed_sdk_max_retries` (from the client, or `null` when it exposes none). Only the configured value is a
+    comparability fact.
+  - Older reports have only the configured value, returned as configured and never as observed.
+  - The accounting agent keeps the SDK defaults: its traces record `sdk_default` as configured and the client's
+    value as observed.
+- **Durable reports (13.2):**
+  - The report folder is created and an initial report written **before** the first model invocation. An
+    unusable destination is refused with 0 calls.
+  - After every question the report is rewritten atomically (temporary file, then rename). If a write fails, the
+    run stops before any further invocation (`PersistenceError`).
+  - **Interruptions:** the completed questions, the running question's exchanges and the questions `not_run` are
+    saved, with `status` `interrupted`.
+  - **Comparisons:** a comparison summary is written before the first configuration and after each one. On an
+    interruption the remaining configurations are marked `not_run`.
+  - A report never overwrites an earlier one (a `-1`, `-2` … suffix).
+  - This covers the failures the code observes. It is not a guarantee against every process crash or storage
+    failure.
 - **Execution kinds:**
   - `live`: usage incurred now;
   - `mock`: a scripted stand-in, with zero usage;
@@ -230,23 +279,30 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   - the per-question pre-check;
   - replay usage not incurred;
   - 13.1: a Standard RAG failure after the response, failure categories, interrupts, retry refusal and the
-    unobservable-retry case.
+    unobservable-retry case;
+  - 13.2: in-flight interruption, refusal vs conversion, an unusable destination, write failures, interrupted
+    comparisons, and the real SDK over a fake HTTP transport for the judge (`tests/test_judge_transport.py`).
 
-  See `tests/test_unit_cp13.py`, `tests/test_unit_cp13_1.py` and `tests/test_unit_rag_eval.py`.
+  See `tests/test_unit_cp13.py`, `tests/test_unit_cp13_1.py`, `tests/test_unit_cp13_2.py` and
+  `tests/test_unit_rag_eval.py`.
 
 ## Metrics, annotations and the judge
 
 - **Deterministic metrics** (`metrics.grade`) are rate objects `{n, of, rate}`, so the denominator always travels
   with the number:
   - status match;
-  - required sources retrieved, in context and cited;
-  - verified citations;
+  - required sources retrieved and in the delivered context (there is no "cited source" metric);
+  - verified citations: answers with all citations verified, over model answers (citation-free abstentions are in
+    this denominator, with nothing to verify); structurally valid citations, over individual citations;
   - abstention (with separate denominators for answerable and unanswerable questions);
   - first-retrieval MRR;
   - **repeated searches**: exact repeats after normalising query and filter, which are not run again (over search
     requests);
   - **searches without new evidence**: executed searches whose hits were all already shown or omitted, or found
     nothing (over executed searches; 13.1);
+  - **searches whose new evidence was never delivered**: pending excerpts that no later model request carried (over
+    executed searches; 13.2). Before 13.2 these were counted as "without new evidence". None occur in the recorded
+    runs.
   - a breakdown by category.
 
   The original summary keys are kept (`redundant_searches` was renamed `repeated_searches`).
@@ -261,9 +317,16 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   - Changed references without `--regrade` are refused.
   - Each question must keep its id, scenario and text. An unknown id, or an id reused for another question, is
     excluded, never matched by id alone.
+  - `compare --baseline` uses the same resolution (13.2). The summary records `baseline_references`: verified
+    (`original`), recovered from Git, or `unverifiable`. Changed references are refused, never silently regraded.
+    Recovery through a recorded commit works only when the supplied dataset is the repository file.
+- **Duplicate question ids (13.2)** are refused when loading a dataset or references, when grading, and before an
+  evaluation, a comparison or a judge run starts.
 - **Annotations** (`annotations.py`, rubric version 1):
   - **Fields:** per question correctness, completeness, evidence support and abstention. Each also accepts
-    `not_recorded`, when the source review did not grade it.
+    `not_recorded`, when the source review did not grade it (13.2: correctness too).
+  - **Stated totals (13.2):** a set can carry `stated_totals`, the totals a review stated without per-question
+    grades. They are shown as stated, never turned into rows, and never used for agreement.
   - **Evaluator types:** `human`, `assistant_review` (each assistant under its own evaluator id), `llm_judge`
     (`unspecified_reviewer` stays readable but is no longer used). Summaries and agreement never mix them.
 - **Identity (13.1, F4):**
@@ -279,24 +342,33 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
 - **Existing grades** (transcribed into `~/.ledgerwizard/rag_eval/annotations/`, outside Git; the superseded CP13
   files are kept in `annotations/superseded_cp13/`):
 
-  | Run | Claude Code (strict, every reference detail) | ChatGPT (independent 9.2 review, "as asked") |
+  | Run | Claude Code (strict, every reference detail; 15 rows) | ChatGPT (independent 9.2 review, "as asked") |
   |---|---|---|
   | Standard top-5 | 15/15 correct | – |
   | Agentic top-5 | 15/15 correct | – |
-  | Standard top-1 | 11/15 correct (2 partial, 2 wrong) | 12/15 correct |
-  | Agentic top-1 | 14/15 correct (1 wrong) | 14/15 correct |
+  | Standard top-1 | 11/15 correct (2 partial, 2 wrong) | 12/15 stated total; 3 named cases |
+  | Agentic top-1 | 14/15 correct (1 wrong) | 14/15 stated total; 1 named case |
 
-  - Both are **AI assistant reviews** under different interpretations of primary-question correctness. They are
-    kept apart and compared, never merged.
-  - Claude vs ChatGPT agreement on correctness:
-    - standard top-1: 14/15, kappa 0.828. The one disagreement is partially correct (Claude) vs correct
-      (ChatGPT);
-    - agentic top-1: 15/15, kappa 1.0.
-
-    Identity is *partially verifiable*: no candidate fingerprints.
+  - **Correction in 13.2 (review F1).** The 13.1 ChatGPT sets held 15 rows each, copied from Claude's table (14 and
+    15 rows identical) with one row changed. The source records only ChatGPT's totals and four named cases. The
+    copies are kept outside Git in `annotations/superseded_cp13_1/`. The active sets hold the stated totals and one
+    row per named case, quoting the source:
+    - `a-outstanding-si0042` (Standard top-1): correct as asked. Claude: partially correct; the one stated
+      disagreement.
+    - `q1-cedar-rolls` (Standard top-1): incorrect. Claude: incorrect.
+    - `c-conflict-bm552` (Standard top-1) and `m1-tenant-roll0002` (Agentic top-1): "reasonable abstentions,
+      caused by evidence that was never retrieved", among the unsuccessful answers. Correctness is `not_recorded`,
+      and the abstention is appropriate.
+  - Nothing is reconstructed from the totals. The 13.1 agreement figures (14/15, kappa 0.828; 15/15, kappa 1.0)
+    were agreement by construction, and they are withdrawn. **No per-question agreement statistic between Claude
+    and ChatGPT exists.** An independent annotation pass may be done later.
+  - Both are **AI assistant reviews** under different interpretations of primary-question correctness, kept apart
+    and never merged.
   - **No human annotations exist. Human grading of the 61 question-runs is still needed.**
-- **LLM judge** (`judge.py`, rubric `judge-v2` since 13.1):
-  - It sends the question, reference answer, candidate answer and cited excerpts as JSON marked untrusted.
+- **LLM judge** (`judge.py`, rubric `judge-v3` since 13.2):
+  - **Inputs:** the question, the verified reference answer, the candidate answer (status and text) and **every
+    evidence excerpt delivered to the answering model**, not only the cited ones, as JSON marked untrusted. It never
+    sees other evaluators' verdicts, and the answering model never sees references.
   - **Contract (13.1, F6):** a valid verdict needs a completed response (`stop_reason` `tool_use`) with exactly one
     `submit_verdict` call and schema-valid input. Three outcomes are distinguished:
     - `verdict`: a valid verdict, which may be negative;
@@ -305,11 +377,40 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
     - `provider_failure`: the call raised.
 
     Provider usage is kept whenever a response arrived. A failed request's usage stays unknown.
+  - **Consistency (13.2):** a schema-valid verdict that contradicts the candidate is an `invalid_response`. An
+    answered candidate needs abstention `not_applicable`; an abstaining one needs its abstention judged. The
+    explanation limit (600 characters) is stated in the rubric and the tool schema.
   - **Rubric:** factual correctness is judged against the reference, and grounding only against the delivered
     evidence. An answer can be correct yet unsupported. A `conflicting_evidence` abstention is appropriate only if
     the evidence really conflicts, and missing information is not a conflict. The summary splits verdicts by
     candidate status.
   - It is tested only with scripted responses. **No live judge has been run.**
+
+### The judge runner (13.2)
+
+`ledger-wizard-rag-eval judge REPORT [REPORT …]` (`rag/evals/judge_runner.py`) reuses the evaluation machinery:
+recording, invocation budget, SDK-retry check, atomic persistence, reference resolution, usage accounting and the
+manifest.
+
+- **Mock by default.** `MockJudgeClient` assesses nothing: correctness is `not_assessable`. Live judging needs
+  `--live --authorize-live-api-calls`; without the flag it is refused before any client is built.
+- **Before any invocation:**
+  - every report's references are resolved; a changed dataset is refused;
+  - duplicate ids are refused;
+  - the output destination is created and written;
+  - candidates without a recorded model answer, or whose question identity changed, are skipped with the reason.
+- **Limits:**
+  - one global invocation limit (`--max-calls`) and one estimated cost budget (`--max-cost`) across all reports;
+  - the cost check is conservative: a character-based estimate of the request plus `--max-tokens` of output;
+  - explicit model, `--timeout`, `--max-tokens`, thinking and effort; SDK retries 0, observed on the client
+    before the first call;
+  - nothing is retried.
+- **Stops:** a provider failure, an integration failure, a refused invocation, either limit, or an interruption. An
+  invalid response is recorded as a judge failure and the run continues.
+- **Records:** raw requests and responses, usage and error categories per candidate, the judge's model, rubric,
+  prompt and tool fingerprints, inference settings, the references' provenance and the candidate fingerprints.
+  Valid verdicts become one `llm_judge` annotation set per report, with report and candidate fingerprints, so
+  their identity is *verified*.
 
 ## Evaluator attribution (F7)
 
@@ -321,7 +422,8 @@ observability.py          trace summaries, review phases, `ledger-wizard-observe
   of the captured requests, evidence, answer and citation offsets, which the user transmitted. It is now recorded
   as a **workflow decision** (`~/.ledgerwizard/rag_eval/decisions/`): approve; submitted by; basis; reason; thread,
   checkpoint and review ids. It is not a human answer-quality grade.
-- ChatGPT's stated assessment of that answer is a separate assistant annotation.
+- ChatGPT's stated assessment of that answer is a separate assistant annotation, supported by the reason text it
+  wrote.
 
 ## Agent trajectories and latency decomposition
 
@@ -332,6 +434,7 @@ Deterministic trajectory metrics for the four recorded live runs, recomputed off
 | Model calls / retrievals | 15 / 15 | 35 / 27 | 15 / 15 | 39 / 32 |
 | Repeated searches (of search requests) | 0/15 | 0/27 | 0/15 | 0/32 |
 | Searches without new evidence (of executed) | – | 9/27 | – | 6/32 |
+| Searches with undelivered new evidence (of executed) | – | 0/27 | – | 0/32 |
 | MRR, first retrieval (12 questions) | 1.0 | 0.875 | 1.0 | 0.75 |
 | Required sources retrieved | 12/12 | 12/12 | 8/12 | 10/12 |
 | Unjustified abstentions | 0/11 | 0/11 | 1/11 | 1/11 |
@@ -452,10 +555,14 @@ A read-only view over saved reports and spans files. It never runs retrieval or 
   - Human annotations, AI assistant reviews (one row per evaluator, with its identity status) and judge results
     each have their own tables. When human or judge grades are missing, the view says so.
   - Human workflow decisions appear in a separate table, as decisions, not grades.
-- **Warnings (13.1):**
+- **Warnings:**
   - reports whose references changed (unless the regrade box is ticked, which labels them *regraded*);
   - annotation sets refused for contradicting fingerprints;
-  - questions excluded for identity.
+  - questions excluded for identity;
+  - (13.2) any malformed report, annotation, decision or span file, named in the warning and skipped. The other
+    files still render.
+- **Stated totals (13.2):** assistant reviews show their stated totals next to the rows they actually graded.
+- **Timeline (13.2):** replayed usage is labelled `recorded_input_tokens`, apart from incurred usage.
 - **Inspection:**
   - failed cases with reasons;
   - a span timeline per trace;
@@ -464,7 +571,8 @@ A read-only view over saved reports and spans files. It never runs retrieval or 
 
 ## Demonstrations (outputs in `~/.ledgerwizard/rag_eval`, outside Git)
 
-Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 outputs are kept.
+Checkpoint 13.1 and 13.2 outputs have the labels `*_checkpoint-13.1_*` and `*_checkpoint-13.2_*`; earlier
+outputs are kept.
 
 - **A. Historical comparison** (`*_historical_comparison.json`). The four live configurations, recorded. References:
   `original_via_recorded_commit` for the 8.1 report, `original` for the others:
@@ -478,8 +586,9 @@ Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 
   | Est. cost | $0.0062 | $0.0119 | $0.0041 | $0.0118 |
   | Mean latency | 2.9 s | 5.7 s | 2.6 s | 6.1 s |
 
-  One run per configuration and 15 questions: no difference is claimed to be statistically significant. The run
-  also includes the Claude vs ChatGPT agreement given above.
+  One run per configuration and 15 questions: no difference is claimed to be statistically significant. 13.2: the
+  comparison lists ChatGPT's stated totals and named cases next to Claude's grades, and computes no agreement
+  statistic between them.
 - **B. Regression detection** (`*_regression_detection.json`):
   - a changed aggregate citation verdict: 14 exact, 1 `not_reproduced`;
   - a changed prompt fingerprint: `incompatible`;
@@ -493,13 +602,36 @@ Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 
     `original_via_recorded_commit` for the 8.1 report.
 - **C. Local traces including interrupt and resume** (`*_observability_demo.json`, spans in
   `~/.ledgerwizard/telemetry`): see above.
-- **D. Judge mechanics** (`*_judge_mechanics.json`):
-  - Scripted verdicts: correct, partially correct, incorrect, appropriate abstention, and one malformed verdict
-    (→ `invalid_response`).
-  - Agreement on the 4 judged questions: 4/4 with Claude's review (kappa 1.0) and 3/4 with ChatGPT's (kappa 0.556).
-    Identity is *partially verifiable*: the transcribed reviews have no fingerprints, while the judge set has
-    them.
-  - **These are mechanics, not empirical judge results.**
+- **D. Judge mechanics** (13.1, `*_judge_mechanics.json`): scripted verdicts for correct, partially correct,
+  incorrect, appropriate abstention and a malformed verdict (→ `invalid_response`).
+  - **Withdrawn in 13.2:** the agreement figures reported then (4/4 with Claude, 3/4 with ChatGPT) relied on
+    scripted verdicts and on the copied ChatGPT rows. They are not measurements.
+- **E. Judge runner** (13.2, `*_checkpoint-13.2_judge_runner_demo.json`, plus the mock run report
+  `*_mock_judge_run.json`):
+  - **Mock run over the 60 candidates of the four historical configurations:** 60 eligible, 60 invocations, 4
+    annotation sets with identity *verified*. References: `original_via_recorded_commit` for the 8.1 report,
+    `original` for the others. Estimated cost $0.
+  - **One global budget of 20 across the 4 reports:** 15 + 5 + 0 + 0 judged, stopped "invocation limit 20 reached
+    before …", 40 not run.
+  - **Refusals before any call:**
+    - unauthorized live run: exit 2, no live client built, nothing written;
+    - unusable destination: 0 invocations;
+    - SDK retries 2: refused, with the observed value recorded.
+  - **Limits:**
+    - invocation limit 2: 2 judged;
+    - estimated cost limit $0.001: 4 judged, then stopped before the next call.
+  - **Failures:**
+    - a missing answer is skipped with its reason;
+    - a malformed verdict is an `invalid_response` and keeps its 1,200 input tokens;
+    - a provider failure stops the run as fatal, with 0 tokens (unknown) and 1 failed request;
+    - an interruption keeps 1 verdict, the running exchange (marked `interrupted`) and 13 candidates not run.
+  - These use the mock stand-in and scripted doubles. **They are mechanics, not judge quality.**
+- **F. Review reproduction** (13.2, `*_checkpoint-13.2_review_reproduction.json`): the review's diagnostic cases
+  against the corrected code; see [Checkpoint 13.2 corrections](#checkpoint-132-corrections).
+- **G. Rehearsal of live experiment A in mock mode** (`rag_eval/cp13.2_rehearsal/`): the exact command with mock
+  generation, LangGraph over the real stdio MCP server, real local models and tracing.
+  - 15 questions, 0 API calls, all retrieval over `mcp (stdio)`, 165 local spans in 15 traces.
+  - It took 92 s, mostly server start-up per question.
 
 ## Checkpoint 13.1 corrections
 
@@ -513,10 +645,39 @@ Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 
 | F6 | any single `submit_verdict` block counted, even in a truncated response; one failure status | complete tool-use response with exactly one call; `invalid_response` vs `provider_failure` vs verdict; usage kept; rubric separates correctness, grounding and conflict | `test_unit_cp13_1.py` (F6), `test_unit_evals.py` |
 | F7 | ChatGPT's review labelled `unspecified_reviewer`; the CP12.2 approval stored as a human grade | ChatGPT is an `assistant_review` with its own id; the approval is a `WorkflowDecision`; no human grades remain | `test_unit_cp13_1.py` (F7) |
 
-## Regression (Checkpoint 13.1)
+## Checkpoint 13.2 corrections
 
-- **Tests:** full offline suite 1,188 passed and 11 skipped (the smoke tests); unit coverage 100% line and branch
-  (1,020 unit tests); 11/11 smoke tests with real models and Qdrant.
+Finding ids refer to the independent review of 13.1 (`2026-12-03T14-48-47_checkpoint-13.1_independent_review.md`,
+outside Git). Each status is reproduced by the review's case against the corrected code
+(`*_checkpoint-13.2_review_reproduction.json`) and by focused tests (`tests/test_unit_cp13_2.py`,
+`tests/test_judge_transport.py`).
+
+| | Finding | Status in 13.2 |
+|---|---|---|
+| F1 | ChatGPT rows copied from Claude's; kappa not independent | corrected outside Git: stated totals + 4 named cases; 0 rows identical to Claude's; agreement figures withdrawn |
+| F2 | report folder checked after all calls | destination written before any call (0 calls when unusable); atomic rewrite per question; stop on a write failure |
+| F3 | no bounded live judge runner | `ledger-wizard-rag-eval judge`: mock default, authorization, global invocation and cost limits, retries 0, recording, partial saving |
+| F4 | `compare --baseline` regraded with unverified references | `resolve_references` with Git history; status recorded; changed references refused; 8.1 baseline graded 15/15 with its own references |
+| F5 | in-flight interruption not counted | marked `interrupted`; counted in `interrupted_requests` and `usage_unknown_requests` (fake HTTP: 2 attempts → 1 response + 1 interrupted) |
+| F6 | replay did not cover metric inputs | separate trajectory verdict; 6 emptied contexts → 6 `different` while the request/result verdict stays exact |
+| F7 | format-2 trace without a snapshot replayed as exact | `missing`, counted as a difference |
+| F8 | duplicate ids not rejected | refused when loading, grading and starting runs |
+| F9 | one malformed file blanked the view | each file is loaded on its own; the bad file is named in a warning |
+| F10 | invocation-limit refusal counted as a conversion failure | excluded; refusals counted as `refused_invocations` |
+| F11 | undelivered evidence counted as "no new evidence" | a separate metric; historical figures unchanged (0 such searches) |
+| F12 | configured SDK retries presented as effective | `configured_sdk_max_retries` vs `observed_sdk_max_retries`; observed value recorded before a refusal |
+| F13 | dirty state ignored untracked files | untracked files under the source paths make the state dirty (`untracked_source_files`) |
+| F14 | documentation mismatches | corrected ("cited" metric, judge inputs, replay provider attribute now set, data rule for the read-only view, agreement) |
+| F15 | an interrupted comparison wrote no summary | summary written before, during and after; remaining configurations `not_run` |
+| F16 | narrower guarantees than stated | documented under Limitations below |
+
+## Regression (Checkpoint 13.2)
+
+- **Tests:** full offline suite 1,219 passed and 11 skipped (the smoke tests); unit coverage 100% line and branch
+  (1,050 unit tests); 11/11 smoke tests with real models and Qdrant. One new integration test runs the judge
+  through the real SDK over a fake HTTP transport.
+- **Trajectory verdict:** 31 question-runs `identical` and 30 `partially_comparable` (native agentic: no top-level
+  `undelivered` field recorded); 0 `different`.
 - **Replays:**
   - 7/7 accounting traces exact;
   - 61/61 RAG question-runs exact;
@@ -527,6 +688,9 @@ Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 
   - recursion limits 1–20 with review off and on: at most one turn record and three model calls;
   - memory block at most 1,258 characters.
 - **Network:** zero network attempts in every scripted run, and zero live API calls (no judge calls).
+- **OpenTelemetry demo (13.2):** 9 traces (two of them replays), with the raw JSON lines saved next to the summary
+  (`*_checkpoint-13.2_observability_spans.jsonl`). The 19 replay spans have 0 `gen_ai.usage.*` attributes, and
+  every replay chat span carries provider `ledgerwizard.replay`. No span carries content.
 
 ## Limitations
 
@@ -551,4 +715,79 @@ Checkpoint 13.1 outputs have the label `*_checkpoint-13.1_*`; the Checkpoint 13 
   - Telemetry is opt-in and local only. The app and CLIs do not enable it by default.
   - The GenAI conventions are Development status and may change.
   - MCP spans are host-side only: no context propagation into the server process.
-- **Costs** are estimates from configured prices, not billing.
+- **Costs** are estimates from configured prices, not billing. They are rounded to six decimals per question, and
+  run totals are sums of rounded costs, so they can differ by about $0.000001 from price × total tokens.
+- **What provenance checks independently** (review F16.1):
+  - In a replay, the current manifest takes the retrieval, agent, pipeline, generation and SDK-retry values from
+    the recording's own configuration, so those facts are equal by construction. Accounting replay likewise takes
+    the model and limits from the trace.
+  - The facts checked against the current code and files are: scenario fingerprints, prompt and tool fingerprints,
+    the model id and inference settings (RAG), embedding and reranker identity, and chunking.
+- **A cached snapshot's identity is its directory name:** the Hugging Face commit, not a hash of the model files. A
+  file changed inside that directory goes unnoticed.
+- **Derived HTTP attempts are not wire-level counts.** They are an upper bound inferred from invocations and
+  zero retries.
+- **Missing provider usage is unknown, not zero.** It is counted in `responses_without_usage` and
+  `usage_unknown_requests`.
+- **Telemetry attribution follows the execution context the caller supplies.** A scripted client run with
+  generation `live` outside `replaying()` would be labelled as an Anthropic call. All project replay paths use
+  `replaying()`.
+- **Citation denominators:** "answers with verified citations" counts citation-free abstentions in its denominator.
+  Recorded usage (replays, re-analysis) is labelled as recorded and never counted as incurred.
+- **Persistence** covers the failures the code observes (an unusable destination, a failed write, an
+  interruption), not every possible crash or storage fault.
+- **Reference recovery** through a recorded commit works for the repository's dataset file. A changed copy elsewhere
+  is labelled `unverifiable`.
+
+## Proposed live experiments (not run)
+
+Both need explicit authorization. All figures are local estimates from the configured prices (Haiku: $0.10 per
+million input tokens, $0.50 per million output tokens; `.env`).
+
+### A. The 15 questions through LangGraph with MCP retrieval and local tracing
+
+```
+uv run ledger-wizard-rag-eval run --pipeline langgraph --retrieval mcp --trace --top-k 5 --max-calls 90 --max-cost 0.05 --live --authorize-live-api-calls
+```
+
+- **Model and settings:** `claude-haiku-5-5`, thinking disabled, effort low, `max_tokens` 2048, RAG timeout 60 s,
+  SDK retries 0, observed on the client.
+- **Retrieval:** hybrid with reranking, 20 candidates, top-k 5, context budget 3,000. It runs through the stdio MCP
+  server, with one server and in-memory index per question and the cached local models.
+- **Agent limits:** 6 model calls, 5 searches and a soft 30,000 API tokens per question. The prompts are unchanged.
+- **Maximum invocations:** 90 (15 × 6).
+- **Estimated cost:**
+  - The recorded native agentic top-5 run (same prompts and limits) took 35 calls and 80,627 / 7,743 tokens, about
+    **$0.012**.
+  - The pre-check refuses a question whose worst case ($0.0097) would reach $0.05, so the run stays below about
+    **$0.05** by its own estimate. The soft token budget can overshoot within one call.
+- **Recording:**
+  - the report goes to `~/.ledgerwizard/rag_eval/*_live_rag_eval.json`, written before the first call and after
+    each question;
+  - spans go to `~/.ledgerwizard/telemetry/*_eval_spans.jsonl`; their path is in the report.
+- **Stops:** the call or cost limit, the first API error, a model-integration or retrieval-infrastructure failure
+  (including any MCP failure; there is no local fallback), a refused SDK-retry setting, a persistence failure, or
+  an interruption.
+- **Afterwards, offline:** `replay` of the report (local retrieval; the Local/MCP identity was verified separately),
+  and `analyze`.
+
+### B. The judge over the 60 historical candidates
+
+```
+uv run ledger-wizard-rag-eval judge "standard-k5=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T20-26-27_live_rag_eval.json" "agentic-k5=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-08-27_normal_agentic_live_rag_eval.json" "standard-k1=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-09-54_restricted_standard_live_rag_eval.json" "agentic-k1=$env:USERPROFILE\.ledgerwizard\rag_eval\2026-12-01T22-10-33_restricted_agentic_live_rag_eval.json" --judge-model claude-haiku-5-5 --max-calls 60 --max-cost 0.03 --max-tokens 512 --timeout 60 --live --authorize-live-api-calls
+```
+
+- **Model and settings:** `claude-haiku-5-5`, thinking disabled, effort low, `max_tokens` 512, timeout 60 s, SDK
+  retries 0. Rubric `judge-v3`.
+- **Candidates:** 60, all with recorded model answers. References: `original_via_recorded_commit` (8.1) or
+  `original`.
+- **Maximum invocations:** 60.
+- **Estimated cost:** about 95,600 estimated input tokens in total (chars/3), about **$0.014** at 150 output tokens
+  per verdict, at most **$0.025** at 512; the cost budget is $0.03.
+- **Recording:** `~/.ledgerwizard/rag_eval/*_live_judge_run.json`, written before the first call and after each
+  verdict. It holds raw requests and responses, usage, error categories and 4 `llm_judge` annotation sets with
+  report and candidate fingerprints.
+- **Stops:** either limit, a provider or integration failure, a refused invocation, a persistence failure, or an
+  interruption. Invalid responses are recorded and the run continues.
+- **What it can show:** judge-versus-assistant agreement (Claude's 60 grades; ChatGPT's 4 named cases). Neither is
+  ground truth, and no human grades exist.

@@ -28,16 +28,24 @@ class Question:
     question: str
 
 
+def _raw_questions(path: Path) -> list[dict[str, Any]]:
+    """The dataset's questions; a repeated id is refused (it would overwrite a reference or a grade)."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
+    ids = [q["id"] for q in raw]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ValueError(f"the dataset {Path(path).name} repeats question ids: {', '.join(duplicates)}")
+    return raw
+
+
 def load_questions(path: Path = DATASET) -> list[Question]:
     """Only what generation may see: id, scenario, category and the question text."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return [Question(q["id"], q["scenario"], q["category"], q["question"]) for q in raw]
+    return [Question(q["id"], q["scenario"], q["category"], q["question"]) for q in _raw_questions(path)]
 
 
 def load_references(path: Path = DATASET) -> dict[str, dict[str, Any]]:
     """Reference fields for grading; call only after generation."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return {q["id"]: {k: q[k] for k in REFERENCE_FIELDS} for q in raw}
+    return {q["id"]: {k: q[k] for k in REFERENCE_FIELDS} for q in _raw_questions(path)}
 
 
 # ------------------------------------------------------------------ reference integrity (Checkpoint 13.1)

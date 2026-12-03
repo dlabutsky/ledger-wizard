@@ -10,7 +10,7 @@ LedgerWizard is an AI-engineering project in two parts:
 
 **Status:** v0.10.0, adding durable LangGraph conversations: SQLite checkpointing, thread-scoped memory and
 human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval). Evaluation and observability
-(Checkpoints 13 and 13.1) is on branch `feature/evals-observability`, pending review.
+(Checkpoints 13, 13.1 and 13.2) is on branch `feature/evals-observability`, pending review.
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -65,6 +65,8 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   - Usage and cost reconciled from recorded exchanges, including failures after a response, which are kept as
     explicit failed-question records.
   - Grading uses the references a run was graded with, and annotations are tied to the candidates they grade.
+  - Durable reports (written before the first call and after each question) and a bounded LLM-judge runner
+    (`ledger-wizard-rag-eval judge`; mock by default, live only with explicit authorization; not run live).
   - Replay of citation verdicts and of accounting final results.
   - Deterministic metrics with denominators; human, assistant and judge annotations kept apart.
   - Local-only OpenTelemetry spans (GenAI conventions, no content; replays are labelled as replays).
@@ -220,8 +222,9 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
 ## Limitations (summary)
 
 - **Small evidence base:** tiny synthetic datasets, one live run per configuration (61 recorded RAG question-runs
-  over 15 unique questions), and answer correctness from AI assistant reviews (Claude Code, ChatGPT). No human
-  grades exist yet, and the LLM judge has only run with scripted verdicts.
+  over 15 unique questions), and answer correctness from AI assistant reviews (Claude Code per question; ChatGPT
+  only as stated totals and named cases). No human grades exist yet, and the LLM judge has only run with the mock
+  stand-in and scripted verdicts.
 - **Prompt injection is mitigated, not prevented.** Read-only tools, scenario isolation, deterministic validation,
   citation checks and bounds limit what injected text can do. Delimiting and "untrusted" labels alone do not
   stop it.
@@ -264,7 +267,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 5. Memory, persistence and human-in-the-loop: checkpointed conversation threads and interrupt/resume review
    (v0.10.0).
 6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing
-   (Checkpoints 13 and 13.1, in review).
+   (Checkpoints 13, 13.1 and 13.2, in review).
 
 ## License
 

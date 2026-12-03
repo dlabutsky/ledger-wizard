@@ -38,7 +38,8 @@ EvaluatorType = Literal["human", "assistant_review", "unspecified_reviewer", "ll
 class Annotation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question_id: str
-    correctness: Literal["correct", "partially_correct", "incorrect", "not_assessable"]
+    # ``not_recorded``: the source names the case but states no correctness grade (never inferred from totals)
+    correctness: Literal["correct", "partially_correct", "incorrect", "not_assessable", "not_recorded"]
     # ``not_recorded``: the source review did not state this aspect (it is never guessed)
     completeness: Literal["complete", "partial", "incomplete", "not_applicable", "not_recorded"]
     evidence_support: Literal["supported", "partially_supported", "unsupported", "not_applicable", "not_recorded"]
@@ -54,6 +55,15 @@ class Evaluator(BaseModel):
     rubric_version: str = RUBRIC_VERSION
 
 
+class StatedTotals(BaseModel):
+    """Totals a review stated for a whole run without per-question grades (13.2). They are reported as stated and
+    never converted into per-question annotations."""
+    model_config = ConfigDict(extra="forbid")
+    correct: int
+    of: int
+    basis: str
+
+
 class AnnotationSet(BaseModel):
     model_config = ConfigDict(extra="forbid")
     report: str  # file name of the saved report the annotations grade
@@ -62,6 +72,7 @@ class AnnotationSet(BaseModel):
     source: str  # where the grades come from (a review document, a session, a judge run)
     annotations: list[Annotation]
     report_sha256: str | None = None  # SHA-256 of the report file (``report_fingerprint``); None: not recorded
+    stated_totals: StatedTotals | None = None  # aggregate stated by the source, when it graded no individual rows
 
     @model_validator(mode="after")
     def _unique_questions(self) -> AnnotationSet:
@@ -88,12 +99,25 @@ class WorkflowDecision(BaseModel):
     review_id: str = ""
 
 
-def load_decision_dir(directory: Path) -> list[WorkflowDecision]:
-    """Every ``*.json`` workflow decision in a directory (none if it does not exist)."""
+def _load_dir(directory: Path, load: Any, errors: list[str] | None) -> list[Any]:
+    """Load every ``*.json`` file of a directory; with ``errors``, a malformed file is reported there and skipped."""
     if not Path(directory).is_dir():
         return []
-    return [WorkflowDecision.model_validate(json.loads(p.read_text(encoding="utf-8")))
-            for p in sorted(Path(directory).glob("*.json"))]
+    out = []
+    for p in sorted(Path(directory).glob("*.json")):
+        try:
+            out.append(load(p))
+        except (OSError, ValueError) as exc:  # JSON and validation errors are ValueErrors
+            if errors is None:
+                raise
+            errors.append(f"{p.name}: {type(exc).__name__}: {str(exc).splitlines()[0]}")
+    return out
+
+
+def load_decision_dir(directory: Path, errors: list[str] | None = None) -> list[WorkflowDecision]:
+    """Every ``*.json`` workflow decision in a directory (none if it does not exist)."""
+    return _load_dir(directory, lambda p: WorkflowDecision.model_validate(json.loads(p.read_text(encoding="utf-8"))),
+                     errors)
 
 
 def report_fingerprint(path: Path) -> str:
@@ -138,11 +162,9 @@ def load_annotation_set(path: Path) -> AnnotationSet:
     return AnnotationSet.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def load_annotation_dir(directory: Path) -> list[AnnotationSet]:
+def load_annotation_dir(directory: Path, errors: list[str] | None = None) -> list[AnnotationSet]:
     """Every ``*.json`` annotation set in a directory (none if it does not exist)."""
-    if not Path(directory).is_dir():
-        return []
-    return [load_annotation_set(p) for p in sorted(Path(directory).glob("*.json"))]
+    return _load_dir(directory, load_annotation_set, errors)
 
 
 def _rate(n: int, of: int) -> dict[str, Any]:
@@ -156,13 +178,14 @@ def summarize(annotation_set: AnnotationSet, question_ids: list[str] | None = No
     """Counts per label with denominators (``not_applicable`` / ``not_recorded`` leave a denominator);
     ``question_ids`` (the report's runs) gives the ungraded count and excludes annotations for unknown ids."""
     rows = [a for a in annotation_set.annotations if question_ids is None or a.question_id in question_ids]
-    assessable = [a for a in rows if a.correctness != "not_assessable"]
+    assessable = [a for a in rows if a.correctness not in ("not_assessable", "not_recorded")]
     abstention = [a for a in rows if a.abstention not in SKIP]
     graded = {a.question_id for a in rows}
     return {
         "evaluator": annotation_set.evaluator.model_dump(), "run_label": annotation_set.run_label,
         "report": annotation_set.report, "annotated": len(rows),
         "excluded_unknown_ids": len(annotation_set.annotations) - len(rows),
+        "stated_totals": None if annotation_set.stated_totals is None else annotation_set.stated_totals.model_dump(),
         "ungraded": None if question_ids is None else len([q for q in question_ids if q not in graded]),
         "correctness": dict(Counter(a.correctness for a in rows)),
         "correct": _rate(sum(a.correctness == "correct" for a in assessable), len(assessable)),

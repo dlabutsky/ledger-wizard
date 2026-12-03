@@ -211,7 +211,8 @@ def test_grade_handles_missing_retrieval_and_answers():
         # Checkpoint 13 additions
         "answerable": True, "abstention_acceptable": False, "required_source_recall": 0.0, "reciprocal_rank": 0.0,
         "citations": 0, "citations_verified": 0, "missing_required_citation": False, "infrastructure_error": True,
-        "repeated_searches": 0, "executed_searches": 0, "searches_without_new_evidence": 0}
+        "repeated_searches": 0, "executed_searches": 0, "searches_without_new_evidence": 0,
+        "searches_with_undelivered_evidence": 0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
     assert grade([], {})["summary"]["mean_latency_ms"] == 0.0
 
@@ -296,7 +297,8 @@ def cli_env(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "LiveClient", lambda s, timeout_s, max_retries: calls.live_clients.append(
         (timeout_s, max_retries)) or "LIVE")
 
-    def fake_run(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir):
+    def fake_run(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir,
+                 **kw):
         calls.runs.append((reranker, sorted(scenarios), [q.id for q in questions], config, make_client(), out_dir))
         summary = {"questions": len(questions), "status_acceptable": 1, "required_sources_retrieved": 1,
                    "required_sources_in_context": 1, "citations_all_verified": 1, "citation_free_abstentions": 0,
@@ -350,7 +352,7 @@ def test_cli_authorized_live_run_uses_rag_timeout_and_no_retries(cli_env, capsys
 def test_cli_reports_a_stopped_run(cli_env, capsys, monkeypatch):
     original = cli.run_evaluation
 
-    def stopped(*args):
+    def stopped(*args, **kw):
         report, path = original(*args)
         return report | {"stopped": "cost limit"}, path
 

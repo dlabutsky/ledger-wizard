@@ -33,10 +33,13 @@ def manifest(**overrides):
 
 
 def test_git_state_records_commit_and_dirty_flag(monkeypatch):
-    outputs = iter(["abc123\n", " M file.py\n"])
+    outputs = iter(["abc123\n", " M file.py\n", ""])
     monkeypatch.setattr(provenance.subprocess, "run",
                         lambda *a, **k: SimpleNamespace(stdout=next(outputs)))
-    assert git_state() == {"commit": "abc123", "dirty": True}
+    assert git_state() == {"commit": "abc123", "dirty": True, "modified_tracked": True,
+                           "untracked_source_files": 0}
+    outputs = iter(["abc123\n", "", "src/ledger_wizard/new_module.py\n"])  # clean tree, one new source file
+    assert git_state()["dirty"] is True and git_state.__name__ == "git_state"
 
 
 def test_git_state_is_unknown_without_git(monkeypatch):
@@ -44,7 +47,7 @@ def test_git_state_is_unknown_without_git(monkeypatch):
         raise subprocess.SubprocessError("no git")
 
     monkeypatch.setattr(provenance.subprocess, "run", fail)
-    assert git_state() == {"commit": None, "dirty": None}
+    assert git_state() == {"commit": None, "dirty": None, "modified_tracked": None, "untracked_source_files": None}
     m = manifest()
     assert m["unavailable"]["git"] == "Git was not available"
 
@@ -92,7 +95,7 @@ def test_manifest_separates_recorded_facts_from_unavailable_ones(tmp_path):
     assert m["report"] == {"kind": "rag_eval", "schema_version": 3} and rec["dataset"]["question_ids"] == ["q1"]
     assert rec["model"]["inference"] == {"thinking": "disabled", "effort": "low", "max_tokens": 2048,
                                          "rag_timeout_s": 60.0, "rag_max_retries": 0,
-                                         "sdk_max_retries": "not_applicable"}
+                                         "configured_sdk_max_retries": "not_applicable"}
     assert "model.provider_version" in m["unavailable"] and "embedding.revision" not in m["unavailable"]
     unknown = manifest(reranker={"name": "x", "source": "x", "revision": None, "revision_basis": "2 snapshots"})
     assert unknown["unavailable"]["reranker.revision"] == "2 snapshots"
@@ -123,7 +126,7 @@ def test_unknown_current_facts_are_never_verified_and_not_applicable_ones_are_sk
     unknown_now = manifest(reranker={"name": "x", "source": "x", "revision": None})
     out = compare_manifests(manifest(), unknown_now)
     assert (out["status"], out["unverifiable"]) == ("partially_verifiable", ["reranker.revision"])
-    assert "agent.max_llm_calls" in out["not_applicable"] and "model.inference.sdk_max_retries" in out["not_applicable"]
+    assert "agent.max_llm_calls" in out["not_applicable"] and "model.inference.configured_sdk_max_retries" in out["not_applicable"]
     no_reranker = manifest(reranker=None)
     assert "reranker.name" in compare_manifests(no_reranker, no_reranker)["not_applicable"]
     added = compare_manifests(no_reranker, manifest())  # recorded without a reranker, used now
@@ -132,9 +135,9 @@ def test_unknown_current_facts_are_never_verified_and_not_applicable_ones_are_sk
     live = manifest(generation="live", sdk_max_retries=0)
     retries = compare_manifests(manifest(generation="live", sdk_max_retries=2), live)
     assert retries["status"] == "incompatible" and {d["field"] for d in retries["differences"]} == {
-        "model.inference.sdk_max_retries"}
+        "model.inference.configured_sdk_max_retries"}
     assert compare_manifests(manifest(generation="live", sdk_max_retries=None), live)["unverifiable"] == [
-        "model.inference.sdk_max_retries"]
+        "model.inference.configured_sdk_max_retries"]
     assert compare_manifests(manifest(), live)["differences"][0]["field"] == "model.generation"
     source = compare_manifests(manifest(embedding={"name": "e", "source": "other", "revision": "r1"}), manifest())
     assert [d["field"] for d in source["differences"]] == ["embedding.source"]
@@ -142,9 +145,9 @@ def test_unknown_current_facts_are_never_verified_and_not_applicable_ones_are_sk
 
 def test_manifest_versions_are_checked():
     current = manifest()
-    assert current["manifest_version"] == 2
+    assert current["manifest_version"] == 3
     old = compare_manifests(manifest() | {"manifest_version": 1}, current)
     assert old["status"] == "verified_compatible" and old["manifest_version"]["supported"]
     future = compare_manifests(manifest() | {"manifest_version": 99}, current)
     assert (future["status"], future["verified_equal"], future["manifest_version"]) == (
-        "partially_verifiable", 0, {"recorded": 99, "current": 2, "supported": False})
+        "partially_verifiable", 0, {"recorded": 99, "current": 3, "supported": False})

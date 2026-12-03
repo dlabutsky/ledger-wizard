@@ -20,6 +20,7 @@ FINAL_RESULT = {
     "identical": "identical to the recorded snapshot",
     "different": "DIFFERS from the recorded snapshot",
     "unavailable": "not compared (this trace has no final-result snapshot; it is never rebuilt from current code)",
+    "missing": "MISSING: this format-2 trace should carry a final-result snapshot but does not",
 }
 
 

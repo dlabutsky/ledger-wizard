@@ -47,6 +47,9 @@ in order.
   are labelled as replays and carry recorded usage only (`ledgerwizard.recorded_usage.*`).
 - **Failure records** (13.1): a question whose pipeline raised is kept with its exchanges and failure category. Its
   replay must reproduce the same category to be exact.
+- **Trajectory** (13.2): a second, separate verdict compares retrieval hits and ranks, delivered context, search
+  records, undelivered evidence, termination and counters (timings excluded) on the fields the recording has:
+  `identical`, `different` or `partially_comparable`. "Exact" keeps its earlier meaning (request and result).
 
 ## Native vs LangGraph parity
 
@@ -85,6 +88,11 @@ and the LangGraph graph. It reports two things separately.
   excluded.
 - **Which candidate:** annotations and judge verdicts can carry report and candidate fingerprints. Agreement is
   refused when they contradict each other.
+- **Only supported grades** (13.2): an annotation exists only for a case its source graded. Aggregate totals a
+  review stated are kept as stated totals and never turned into per-question rows. That is why no per-question
+  agreement between Claude Code and ChatGPT is reported.
+- **Durability** (13.2): reports are written before the first model call and after every question or verdict; a
+  failed write stops further calls.
 - **Counting:** the 61 question-runs repeat 15 unique questions. Rates always carry their denominator, and no
   difference is claimed to be statistically significant.
 

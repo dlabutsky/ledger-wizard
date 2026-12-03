@@ -113,7 +113,8 @@ def historical_comparison(runs: list[tuple[str, Path]], dataset: Path = DATASET,
              "output_tokens": a["usage"]["output_tokens"], "est_cost_usd": a["usage"]["est_cost_usd"],
              "latency_ms": a["metrics"]["latency_ms"],
              "references": a["references"]["status"],
-             "answer_quality": {kind: [s["correct"] | {"evaluator": s["evaluator"]["id"]} for s in sets]
+             "answer_quality": {kind: [s["correct"] | {"evaluator": s["evaluator"]["id"], "annotated": s["annotated"],
+                                                       "stated_totals": s["stated_totals"]} for s in sets]
                                 for kind, sets in a["annotations"].items()}}
             for a in analyses]
     return {"runs": rows, "analyses": analyses, "trade_offs": trade_offs(rows),

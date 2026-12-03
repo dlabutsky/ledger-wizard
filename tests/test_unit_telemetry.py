@@ -82,7 +82,8 @@ def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
     (replayed,) = find(records, "replay chat claude-haiku-5-5")
     assert replayed["kind"] == "internal" and "gen_ai.operation.name" not in replayed["attributes"]
     assert replayed["attributes"]["ledgerwizard.recorded_usage.output_tokens"] == 300
-    assert not any(k.startswith("gen_ai.usage") or k == "gen_ai.provider.name" for k in replayed["attributes"])
+    assert not any(k.startswith("gen_ai.usage") for k in replayed["attributes"])
+    assert replayed["attributes"]["gen_ai.provider.name"] == "ledgerwizard.replay"
     assert names(records, replay) == ["replay chat claude-haiku-5-5", "execute_tool submit_proposal",
                                       "validate accounting"]
 

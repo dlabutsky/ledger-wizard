@@ -361,13 +361,14 @@ def render_trace_info(result: RunResult) -> None:
     else:
         st.success("**Exact reproduction** — compatible inputs and identical execution results "
                    "(same tool results and termination).")
-    if rep.final_result == "different":
+    if rep.final_result in ("different", "missing"):
         st.error("The final financial result differs from the recorded snapshot:\n"
                  + "\n".join(f"- {d}" for d in rep.final_result_differences))
     st.caption({"identical": "Final result: identical to the recorded snapshot (statements, balances, statuses).",
                 "different": "Final result: differs from the recorded snapshot.",
                 "unavailable": "Final result: not compared; this trace was recorded before final-result snapshots "
-                               "existed (it is never rebuilt from current code)."}[rep.final_result]
+                               "existed (it is never rebuilt from current code).",
+                "missing": "Final result: the snapshot this trace format requires is missing."}[rep.final_result]
                + (f" Provenance: {rep.provenance['status'].replace('_', ' ')}." if rep.provenance else ""))
 
 
@@ -1277,12 +1278,18 @@ def eval_comparison_rows(analyses: list[dict]) -> list[dict]:
     return rows
 
 
+def _stated(totals: dict | None) -> str:
+    """Set-level totals a review stated without per-question grades (never turned into annotations)."""
+    return "" if not totals else f"{totals['correct']}/{totals['of']} correct (stated; {totals['basis']})"
+
+
 def quality_rows(analyses: list[dict], kinds: tuple[str, ...]) -> list[dict]:
     """Annotation-based answer quality, one row per run and evaluator, only for the given evaluator types."""
     return [{"Run": a["label"], "Evaluator": s["evaluator"]["id"], "Type": kind,
              "Rubric": s["evaluator"]["rubric_version"], "Correct": fraction(s["correct"]),
              "Correct or partial": fraction(s["correct_or_partial"]),
              "Appropriate abstentions": fraction(s["appropriate_abstentions"]), "Ungraded runs": s["ungraded"],
+             "Stated totals": _stated(s.get("stated_totals")),
              "Identity": s["identity"].replace("_", " ")}
             for a in analyses for kind in kinds for s in a["annotations"].get(kind, [])]
 
@@ -1299,6 +1306,11 @@ def category_rows(analysis: dict) -> list[dict]:
             for cat, m in analysis["by_category"].items()]
 
 
+def _detail_label(key: str) -> str:
+    """Short label for a span attribute; recorded (replayed) usage is labelled apart from incurred usage."""
+    return ("recorded_" if ".recorded_usage." in key else "") + key.split(".")[-1]
+
+
 def timeline_rows(spans: list[dict], trace_id: str) -> list[dict]:
     keep = ("ledgerwizard.execution", "gen_ai.request.model", "gen_ai.usage.input_tokens",
             "gen_ai.usage.output_tokens", "ledgerwizard.recorded_usage.input_tokens",
@@ -1306,7 +1318,7 @@ def timeline_rows(spans: list[dict], trace_id: str) -> list[dict]:
             "ledgerwizard.retrieval.hits", "ledgerwizard.turn_status")
     return [{"Span": "  " * r["depth"] + r["name"], "Start ms": r["start_ms"], "Duration ms": r["duration_ms"],
              "Status": r["status"], "Error": r["error_type"] or "",
-             "Details": ", ".join(f"{k.split('.')[-1]}={r['attributes'][k]}" for k in keep if k in r["attributes"])}
+             "Details": ", ".join(f"{_detail_label(k)}={r['attributes'][k]}" for k in keep if k in r["attributes"])}
             for r in span_rows(spans, trace_id)]
 
 
@@ -1324,17 +1336,22 @@ def render_evals() -> None:
                                 key="eval_reports")
         regrade = st.checkbox("Regrade reports whose references changed, under the current dataset (labelled as "
                               "regraded, not a reproduction)", value=False, key="eval_regrade")
-        reports = {n: load_report(base / n) for n in chosen}
-        sets = load_annotation_dir(base / "annotations")
-        history, analyses = GitHistory(), []
-        for n, r in reports.items():
+        problems: list[str] = []
+        sets = load_annotation_dir(base / "annotations", problems)
+        history, analyses, reports = GitHistory(), [], {}
+        for n in chosen:  # one malformed file is reported and skipped; the others still render
             try:
+                r = load_report(base / n)
                 references = resolve_references(r, DATASET, regrade, history)
+                analyses.append(analyze_report(r, references, n.split("_rag_eval")[0], sets, n,
+                                               report_fingerprint(base / n)))
+                reports[n] = r
             except ReferenceMismatch as exc:
                 st.warning(f"{n}: {exc}")
-                continue
-            analyses.append(analyze_report(r, references, n.split("_rag_eval")[0], sets, n,
-                                           report_fingerprint(base / n)))
+            except (OSError, ValueError, KeyError, TypeError) as exc:  # JSON errors are ValueErrors
+                problems.append(f"{n}: {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}")
+        for problem in problems:
+            st.warning(f"Could not read {problem} (skipped; the other files are shown).")
         for a in analyses:
             for rej in a["rejected_annotations"]:
                 st.warning(f"{a['label']}: annotations by {rej['evaluator']['id']} were not used: "
@@ -1366,7 +1383,10 @@ def render_evals() -> None:
                 st.dataframe(judged, hide_index=True)
             else:
                 st.caption("No judge verdicts for these runs (no live judge has been run).")
-            decisions = load_decision_dir(base / "decisions")
+            decision_problems: list[str] = []
+            decisions = load_decision_dir(base / "decisions", decision_problems)
+            for problem in decision_problems:
+                st.warning(f"Could not read decision file {problem} (skipped).")
             if decisions:
                 st.markdown("**Human workflow decisions** (approvals in the review workflow; not answer grading)")
                 st.dataframe([{"Report": d.report, "Question": d.question_id, "Decision": d.decision,
@@ -1393,7 +1413,10 @@ def render_spans() -> None:
         return
     file = st.selectbox("Saved spans (local OpenTelemetry export)", files, format_func=lambda f: f.name,
                         key="spans_file")
-    spans = load_spans(file)
+    span_problems: list[str] = []
+    spans = load_spans(file, span_problems)
+    for problem in span_problems:
+        st.warning(f"Skipped a malformed span record: {problem}.")
     found = traces(spans)
     if not found:
         st.caption("This file holds no complete trace.")

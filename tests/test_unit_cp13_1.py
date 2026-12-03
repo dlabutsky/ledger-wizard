@@ -92,7 +92,9 @@ def test_a_standard_rag_failure_after_the_response_keeps_the_exchange_and_its_us
         1, 1, 1200, 80)
     assert report["usage"]["input_tokens"] == 1200 and report["total_estimated_cost_usd"] == u["est_cost_usd"] > 0
     assert report["invocation_budget"] == {"limit": 6, "used": 1, "remaining": 5}
-    assert (u["transport_attempts"], u["transport_basis"]) == (1, "derived: SDK retries 0 (observed on the SDK client)")
+    assert (u["derived_transport_attempts"], u["transport_basis"]) == (
+        1, "derived (upper bound): SDK retries 0 observed on the client")
+    assert u["observed_http_attempts"] is None and report["status"] == "stopped" and report["not_run"] == ["q-none"]
     assert json.loads(path.read_text(encoding="utf-8"))["questions"][0]["result"]["failure"] == failure
 
 
@@ -111,7 +113,7 @@ def test_a_post_response_failure_stops_the_whole_comparison(tmp_path, dataset, s
     ("limit", "invocation_limit", "before_provider_response"),
 ])
 def test_failure_categories_are_preserved(tmp_path, dataset, stubbed, monkeypatch, scenario, category, stage):  # noqa: F811
-    def fake_ask(client, embedder, reranker, sc, question, config, settings, recorder, generation):
+    def fake_ask(client, embedder, reranker, sc, question, config, settings, recorder, generation, backend=None):
         if scenario == "api_raised":
             recorder.create(system="s", messages=[], tools=[])
         if scenario == "limit":
@@ -129,7 +131,7 @@ def test_failure_categories_are_preserved(tmp_path, dataset, stubbed, monkeypatc
 
 
 def test_an_interrupt_keeps_the_running_questions_exchanges(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
-    def interrupted(client, embedder, reranker, sc, question, config, settings, recorder, generation):
+    def interrupted(client, embedder, reranker, sc, question, config, settings, recorder, generation, backend=None):
         recorder.create(system="s", messages=[], tools=[])
         raise KeyboardInterrupt
 
@@ -150,12 +152,16 @@ def test_live_evaluation_refuses_sdk_retries_and_reports_what_is_observable(tmp_
     ok, _ = run(tmp_path / "ok", dataset, RunConfig(generation="live", max_calls=6), NoRetries)
     assert ok["transport"] == {"sdk_max_retries": 0, "configured_sdk_max_retries": 0,
                                "basis": "observed on the SDK client"}
-    assert ok["usage"]["transport_attempts"] == ok["usage"]["logical_invocations"] == 2
+    assert ok["usage"]["derived_transport_attempts"] == ok["usage"]["logical_invocations"] == 2
+    assert ok["manifest"]["recorded"]["model"]["inference"]["observed_sdk_max_retries"] == 0
     unobservable, _ = run(tmp_path / "u", dataset, RunConfig(generation="live", max_calls=6), FakeLiveClient)
     assert unobservable["transport"]["basis"] == "not observable on this client"
-    assert unobservable["usage"]["transport_attempts"] is None  # never assumed
+    # not observable on the client: derived only from the configured value, and labelled so
+    assert unobservable["grading"]["per_question"]["q-total"]["usage"]["transport_basis"] == (
+        "derived (upper bound): SDK retries 0 configured; not observed on the client")
+    assert unobservable["manifest"]["recorded"]["model"]["inference"]["observed_sdk_max_retries"] is None
     mock, _ = run(tmp_path / "m", dataset)
-    assert mock["usage"]["transport_attempts"] == 0 and mock["transport"]["basis"] == "no transport: stand-in model"
+    assert mock["usage"]["derived_transport_attempts"] == 0 and mock["transport"]["basis"] == "no transport: stand-in model"
 
 
 def test_the_live_client_exposes_the_sdks_retry_setting(monkeypatch):
@@ -172,8 +178,10 @@ def test_recorded_transport_of_older_reports_and_derived_attempts():
     assert recorded_transport({"config": {"generation": "live"}}) == {"sdk_max_retries": None,
                                                                       "basis": "not recorded"}
     configured = recorded_transport({"config": {"generation": "live", "sdk_max_retries": 0}})
-    assert configured["basis"].startswith("configured in the report") and configured["sdk_max_retries"] == 0
-    assert transport_attempts(3, "replay", configured) == (3, f"derived: SDK retries 0 ({configured['basis']})")
+    assert configured["basis"].startswith("configured in the report") and configured["sdk_max_retries"] is None
+    assert configured["configured_sdk_max_retries"] == 0  # configured, never presented as observed
+    assert transport_attempts(3, "replay", configured) == (
+        3, "derived (upper bound): SDK retries 0 configured; not observed on the client")
     assert transport_attempts(3, "live", {"sdk_max_retries": 2}) == (None, "unknown: SDK retries = 2")
     assert transport_attempts(3, "live", None) == (None, "unknown: SDK retries not recorded")
 
@@ -219,10 +227,10 @@ def test_rag_manifests_record_verified_revisions_only_from_the_loaders_cache(tmp
     cfg = {"pipeline": "standard", "rerank": True, "generation": "live", "sdk_max_retries": 0, "mode": "hybrid"}
     m = rag_manifest(cfg, Settings(), [], EMBEDDER, reranker)["recorded"]
     assert m["reranker"]["revision"] == "cc33" and m["embedding"]["revision"] is None  # fake embedder: no cache
-    assert m["model"]["inference"]["sdk_max_retries"] == 0
+    assert m["model"]["inference"]["configured_sdk_max_retries"] == 0
     off = rag_manifest(cfg | {"rerank": False, "generation": "mock"}, Settings(), [], SimpleNamespace(), None)
     assert off["recorded"]["reranker"] is None and off["recorded"]["embedding"]["name"] is None
-    assert off["recorded"]["model"]["inference"]["sdk_max_retries"] == "not_applicable"
+    assert off["recorded"]["model"]["inference"]["configured_sdk_max_retries"] == "not_applicable"
 
 
 def test_legacy_manifests_keep_unknown_facts_unknown(tmp_path, dataset, stubbed):  # noqa: F811
@@ -231,7 +239,7 @@ def test_legacy_manifests_keep_unknown_facts_unknown(tmp_path, dataset, stubbed)
     legacy["config"] = {k: v for k, v in legacy["config"].items() if k not in ("embedding", "reranker")}
     rec = recorded_manifest(legacy)["recorded"]
     assert rec["embedding"] == {} and rec["reranker"] == {}  # used but not recorded: unknown, not "not applicable"
-    assert rec["model"]["inference"]["sdk_max_retries"] == "not_applicable"  # a mock run made no SDK call
+    assert rec["model"]["inference"]["configured_sdk_max_retries"] == "not_applicable"  # a mock run: no SDK call
     no_rerank = recorded_manifest(legacy | {"config": legacy["config"] | {"rerank": False}})["recorded"]
     assert no_rerank["reranker"] is None
 

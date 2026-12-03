@@ -133,12 +133,15 @@ def _replay(path: Path, trace: dict) -> RunResult:
     result = build_result(scenario, run)
     recorded = trace["run"]
     snapshot = trace.get("final_result")  # None for format-1 traces: never rebuilt from current code
-    final_diffs = [] if snapshot is None else snapshot_differences(snapshot, final_result_snapshot(result))
+    required = trace.get("format", 1) >= 2  # format 2+ always records a snapshot: a missing one is a difference
+    final_diffs = (snapshot_differences(snapshot, final_result_snapshot(result)) if snapshot is not None
+                   else ["final_result: missing from a format-2 trace"] if required else [])
     result.replay = ReplayReport(
         trace=str(path), recorded_at=recorded["started_at"], recorded_mode=recorded["mode"],
         recorded_model=recorded["model"], compatibility=compatibility_issues(trace, scenario),
         differences=compare_runs(recorded, run),
-        final_result="unavailable" if snapshot is None else ("different" if final_diffs else "identical"),
+        final_result=("missing" if required else "unavailable") if snapshot is None else (
+            "different" if final_diffs else "identical"),
         final_result_differences=final_diffs,
         provenance=compare_manifests(recorded_trace_manifest(trace),
                                      trace_manifest(scenario, replay_settings(trace), recorded["model"]),

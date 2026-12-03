@@ -63,7 +63,8 @@ class ReplayReport(BaseModel):
     compatibility: list[str]  # input/configuration differences vs the recording; empty = compatible
     differences: list[str]  # execution-result differences of the re-executed run; empty = identical
     # Final-result snapshot comparison (format-2 traces): identical | different | unavailable (format 1)
-    final_result: Literal["identical", "different", "unavailable"] = "unavailable"
+    # "missing": a format-2 (or later) trace without its snapshot, which counts as a difference (13.2)
+    final_result: Literal["identical", "different", "unavailable", "missing"] = "unavailable"
     final_result_differences: list[str] = []
     # Provenance of the recording vs now (``provenance.compare_manifests``); reported next to the status above
     provenance: dict[str, Any] | None = None
@@ -115,17 +116,21 @@ def build_trace(scenario: Scenario, settings: Settings, run: AgentRun, final_res
 
 def trace_manifest(scenario: Scenario, settings: Settings, model: str | None = None,
                    client: Any = None) -> dict[str, Any]:
-    """The provenance manifest of an accounting run (see ``ledger_wizard.provenance``). Live runs record the SDK
-    retry setting the client exposes (the accounting agent keeps the SDK default; None when not exposed)."""
+    """The provenance manifest of an accounting run (see ``ledger_wizard.provenance``). The accounting agent does not
+    configure SDK retries (``sdk_default``); for live runs the value the client exposes is recorded as observed (None
+    when it exposes none)."""
+    live = settings.mode == "live"
+    manifest = build_manifest(kind="accounting_trace", schema_version=TRACE_FORMAT, scenarios=[scenario],
+                              prompt=SYSTEM_PROMPT, tools=TOOL_SCHEMAS, pipeline={"name": "accounting_agent"},
+                              settings=settings, generation=settings.mode, model=model,
+                              agent={"max_iterations": settings.max_iterations,
+                                     "max_submit_retries": settings.max_submit_retries,
+                                     "token_budget": settings.token_budget},
+                              sdk_max_retries="sdk_default" if live else NOT_APPLICABLE)
     retries = getattr(client, "max_retries", None)
-    return build_manifest(
-        sdk_max_retries=(retries if isinstance(retries, int) and not isinstance(retries, bool) else None)
-        if settings.mode == "live" else NOT_APPLICABLE,kind="accounting_trace", schema_version=TRACE_FORMAT, scenarios=[scenario],
-                          prompt=SYSTEM_PROMPT, tools=TOOL_SCHEMAS, pipeline={"name": "accounting_agent"},
-                          settings=settings, generation=settings.mode, model=model,
-                          agent={"max_iterations": settings.max_iterations,
-                                 "max_submit_retries": settings.max_submit_retries,
-                                 "token_budget": settings.token_budget})
+    manifest["recorded"]["model"]["inference"]["observed_sdk_max_retries"] = (
+        (retries if isinstance(retries, int) and not isinstance(retries, bool) else None) if live else NOT_APPLICABLE)
+    return manifest
 
 
 def recorded_trace_manifest(trace: dict[str, Any]) -> dict[str, Any]:

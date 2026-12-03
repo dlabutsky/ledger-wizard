@@ -39,8 +39,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-MANIFEST_VERSION = 2  # 2 (13.1): artifact revision basis, effective SDK retries, explicit not-applicable facts
-SUPPORTED_MANIFEST_VERSIONS = (1, 2)
+MANIFEST_VERSION = 3  # 2 (13.1): artifact revisions, explicit not-applicable facts; 3 (13.2): configured vs observed
+SUPPORTED_MANIFEST_VERSIONS = (1, 2, 3)  # SDK retries, untracked source files in the Git state
 NOT_APPLICABLE = "not_applicable"
 REPO = Path(__file__).resolve().parents[2]
 PACKAGES = ("anthropic", "langchain-core", "langchain-anthropic", "langgraph", "langgraph-checkpoint-sqlite", "mcp",
@@ -56,7 +56,7 @@ ALWAYS_UNAVAILABLE = {
 COMPARED = ("dataset.sha256", "dataset.question_ids", "scenarios", "prompt_sha256", "tools_sha256", "pipeline.name",
             "model.id", "model.generation", "model.inference.thinking", "model.inference.effort",
             "model.inference.max_tokens", "model.inference.rag_timeout_s", "model.inference.rag_max_retries",
-            "model.inference.sdk_max_retries", "embedding.name", "embedding.source", "embedding.revision",
+            "model.inference.configured_sdk_max_retries", "embedding.name", "embedding.source", "embedding.revision",
             "reranker.name", "reranker.source", "reranker.revision", "retrieval.mode", "retrieval.top_k",
             "retrieval.candidates", "retrieval.rrf_k", "retrieval.rerank", "retrieval.context_budget", "chunking",
             "agent.max_llm_calls", "agent.max_searches", "agent.token_budget")
@@ -72,8 +72,13 @@ def sha256_json(value: Any) -> str:
     return sha256_text(json.dumps(value, sort_keys=True))
 
 
+SOURCE_PATHS = ("src", "app.py", "evaluation", "data", "pyproject.toml", "uv.lock")
+
+
 def git_state(repo: Path = REPO) -> dict[str, Any]:
-    """Commit and dirty flag of the working tree, or None for each when Git is not available."""
+    """Commit, modified tracked files and untracked files under the source paths (``SOURCE_PATHS``: a new module
+    that is not added yet still changes what runs), or None for each when Git is not available. ``dirty`` is true
+    when either kind exists."""
     def git(*args: str) -> str | None:
         try:
             return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=10,
@@ -82,7 +87,10 @@ def git_state(repo: Path = REPO) -> dict[str, Any]:
             return None
 
     commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no")
-    return {"commit": commit, "dirty": None if status is None else bool(status)}
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", *SOURCE_PATHS)
+    count = None if untracked is None else len([line for line in untracked.splitlines() if line.strip()])
+    return {"commit": commit, "dirty": None if status is None or count is None else bool(status) or count > 0,
+            "modified_tracked": None if status is None else bool(status), "untracked_source_files": count}
 
 
 def package_versions(names: tuple[str, ...] = PACKAGES) -> dict[str, str | None]:
@@ -139,8 +147,9 @@ def build_manifest(*, kind: str, schema_version: int, dataset: Path | None = Non
                    chunking: dict[str, Any] | None = None, agent: dict[str, Any] | None = None,
                    sdk_max_retries: Any = NOT_APPLICABLE) -> dict[str, Any]:
     """The current run's provenance. Sections that do not apply are None; facts that could not be observed are
-    None and listed in ``unavailable`` with a reason. ``sdk_max_retries`` is the effective SDK retry setting of
-    live model calls (``NOT_APPLICABLE`` without live calls, None if unknown)."""
+    None and listed in ``unavailable`` with a reason. ``sdk_max_retries`` is the *configured* SDK retry setting of
+    live model calls (``NOT_APPLICABLE`` without live calls, None if unknown); the setting observed on the client is
+    added by the caller once a client exists (``observed_sdk_max_retries``), never assumed."""
     unavailable = dict(ALWAYS_UNAVAILABLE)
     git = git_state()
     if git["commit"] is None:
@@ -161,7 +170,7 @@ def build_manifest(*, kind: str, schema_version: int, dataset: Path | None = Non
             "id": model or settings.model, "generation": generation,
             "inference": {"thinking": settings.thinking, "effort": settings.effort, "max_tokens": settings.max_tokens,
                           "rag_timeout_s": settings.rag_timeout_s, "rag_max_retries": settings.rag_max_retries,
-                          "sdk_max_retries": sdk_max_retries}},
+                          "configured_sdk_max_retries": sdk_max_retries}},
         "embedding": embedding, "reranker": reranker, "retrieval": retrieval, "chunking": chunking, "agent": agent,
         "pricing": None if settings is None else {
             "prices": {"input_per_mtok": settings.price_in_per_mtok, "output_per_mtok": settings.price_out_per_mtok},

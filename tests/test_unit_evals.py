@@ -231,7 +231,8 @@ def test_judge_failures_are_never_negative_verdicts():
 
 
 def test_judge_mechanics_annotation_and_agreement_pipeline():
-    report = {"questions": [entry(q) for q in CASES]}
+    report = {"questions": [entry(q, answer={"status": "insufficient_evidence", "answer": "n/a"})
+                            if q == "abstain" else entry(q) for q in CASES]}
     client = ScriptedClient(list(CASES.values()))
     results = judge_report(report, {q: {"expected_answer": "x"} for q in CASES}, client)
     summary = judge_summary(results)

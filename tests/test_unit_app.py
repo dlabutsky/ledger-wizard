@@ -363,6 +363,7 @@ def main_env(monkeypatch, st, scenario_unit, result):
     searched, asked = [], []
     monkeypatch.setattr(app, "render_semantic_search", lambda sc: searched.append(sc.name))  # tested separately
     monkeypatch.setattr(app, "render_rag", lambda sc, settings: asked.append(sc.name))  # tested separately
+    monkeypatch.setattr(app, "render_evals", lambda: None)  # tested separately
     st.radio.return_value = "unit"
     return SimpleNamespace(st=st, calls=calls, replays=replays, searched=searched, asked=asked)
 
@@ -379,7 +380,7 @@ def test_main_before_run_shows_inputs_and_hints(main_env):
 def test_main_hint_on_each_result_tab(monkeypatch, main_env):
     main_env.st.button.return_value = False
     made = []
-    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-6:]
+    main_env.st.tabs.side_effect = lambda labels: made.extend(MagicMock() for _ in labels) or made[-7:]
     app.main()
     for tab in made[1:4]:  # agent run, entries, statements
         tab.info.assert_called_once_with("Press **▶ Run agent** in the sidebar.")

@@ -30,6 +30,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent, TextResourceContents
 from pydantic import BaseModel, ValidationError
 
+from ledger_wizard import telemetry
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
@@ -173,7 +174,14 @@ class McpRetrieval:
         return "" if ready.ready else f"retrieval preflight failed (MCP): {ready.detail}"
 
     def search(self, query: str, doc_type: str | None) -> RetrievalResult:
-        """One ``search_documents`` tool call, validated and converted to the local retrieval result."""
+        """One ``search_documents`` tool call, validated and converted to the local retrieval result. Traced as a
+        host-side ``retrieval`` CLIENT span (the round trip seen by the host, not server-side work)."""
+        with telemetry.retrieval_span("mcp (stdio)", ledgerwizard__mcp__tool=TOOL_NAME) as found:
+            result = self._search(query, doc_type)
+            telemetry.record_retrieval(found, result)
+            return result
+
+    def _search(self, query: str, doc_type: str | None) -> RetrievalResult:
         entry: dict[str, Any] = {"tool": TOOL_NAME, "query": query, "doc_type": doc_type}
         self.calls.append(entry)
         started = time.perf_counter()

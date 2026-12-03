@@ -43,6 +43,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
@@ -194,6 +195,25 @@ def _deliver(pack: ContextPack, pending: list[ContextSource], hits: list[RankedH
     return shown
 
 
+def _agentic_attributes(result: AgenticResult, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    gen = result.generation
+    return {"ledgerwizard__outcome": result.outcome, "ledgerwizard__termination": result.termination,
+            "ledgerwizard__citation_state": result.citation_state, "ledgerwizard__model_calls": result.llm_calls,
+            "ledgerwizard__tool_calls": result.tool_calls, "ledgerwizard__searches": len(result.searches),
+            "gen_ai__request__model": gen.model if gen else None,
+            "gen_ai__usage__input_tokens": gen.input_tokens if gen else None,
+            "gen_ai__usage__output_tokens": gen.output_tokens if gen else None,
+            "ledgerwizard__est_cost_usd": gen.est_cost_usd if gen else None,
+            "error_type": result.termination if result.termination not in ("submitted", "") else None}
+
+
+def _agent_start(name: str) -> Any:
+    return lambda *a, **k: {"gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": name,
+                            "ledgerwizard__pipeline": name, "ledgerwizard__generation": k.get("generation", "mock"),
+                            "ledgerwizard__retrieval__top_k": k.get("top_k", 5)}
+
+
+@telemetry.instrument("invoke_agent agentic_rag", start=_agent_start("agentic_rag"), end=_agentic_attributes)
 def ask_agentic(
     client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
     mode: str = "hybrid", reranker: Reranker | None = None, top_k: int = 5, candidates: int = 20, rrf_k: int = 60,
@@ -232,7 +252,8 @@ def ask_agentic(
             break
         t = time.perf_counter()
         try:
-            response = model_client.create(system=AGENT_SYSTEM_PROMPT, messages=messages, tools=TOOLS)
+            response = telemetry.traced_client(model_client, generation).create(
+                system=AGENT_SYSTEM_PROMPT, messages=messages, tools=TOOLS)
         except Exception as exc:
             result.termination, result.error = "api_error", f"generation failed: {type(exc).__name__}: {exc}"
             break
@@ -296,6 +317,9 @@ def ask_agentic(
     return finalize(result, scenario, settings, all_hits, retrieval_ms, started)
 
 
+@telemetry.instrument("validate answer", end=lambda r, *a, **k: {
+    "ledgerwizard__outcome": r.outcome, "ledgerwizard__citation_state": r.citation_state,
+    "ledgerwizard__citations": len(r.citations)})
 def finalize(result: AgenticResult, scenario: Scenario, settings: Settings, all_hits: list[RankedHit],
              retrieval_ms: float, started: float) -> AgenticResult:
     """Turn a finished run (``termination`` set) into its outcome: cost, undelivered evidence, merged hits,
@@ -341,6 +365,9 @@ def unknown_tool(name: str) -> str:
     return f"unknown tool {name!r}; use {SEARCH_TOOL_NAME} or {TOOL_NAME}"
 
 
+@telemetry.instrument("execute_tool submit_answer", start=lambda *a, **k: {
+    "gen_ai__operation__name": "execute_tool", "gen_ai__tool__name": "submit_answer"},
+    end=lambda r, *a, **k: {"ledgerwizard__tool__is_error": r[0] is None})
 def validate_answer(args: Any) -> tuple[RagAnswer | None, str]:
     """Validate a submit_answer call: (answer, tool result text); the answer is None if the input is invalid."""
     try:
@@ -367,11 +394,20 @@ def local_search(client: QdrantClient, embedder: Embedder, scenario: Scenario, m
                  reranker: Reranker | None, rrf_k: int, chunking: ChunkingConfig, collection: str) -> Search:
     """In-process retrieval (``search.retrieve``) behind the boundary; an MCP client can stand in for it."""
     def search(query: str, doc_type: str | None) -> RetrievalResult:
-        return retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k,  # type: ignore[arg-type]
-                        chunking, collection)
+        with telemetry.retrieval_span("local", ledgerwizard__retrieval__mode=mode,
+                                      ledgerwizard__retrieval__top_k=top_k) as found:
+            r = retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k,  # type: ignore[arg-type]
+                         chunking, collection)
+            telemetry.record_retrieval(found, r)
+            return r
     return search
 
 
+@telemetry.instrument("execute_tool search_documents", start=lambda *a, **k: {
+    "gen_ai__operation__name": "execute_tool", "gen_ai__tool__name": "search_documents"},
+    end=lambda r, args, result, *a, **k: {"ledgerwizard__search__status": result.searches[-1].status,
+                                          "ledgerwizard__search__number": result.searches[-1].number,
+                                          "ledgerwizard__tool__is_error": r[1]})
 def execute_search(args: Any, result: AgenticResult, seen: dict, scenario: Scenario, doc_types: list[str],
                    pack: ContextPack, all_hits: list[RankedHit], agent: AgentConfig,
                    search: Search) -> tuple[str | None, bool]:

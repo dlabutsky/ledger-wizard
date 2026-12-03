@@ -48,8 +48,9 @@ class CrossEncoderReranker:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
         from tokenizers import Tokenizer
 
+        self.cache_dir = Path(cache_dir or default_cache_dir())  # reported in provenance manifests
         self._model = TextCrossEncoder(
-            RERANK_MODEL, cache_dir=str(cache_dir or default_cache_dir()), providers=["CPUExecutionProvider"]
+            RERANK_MODEL, cache_dir=str(self.cache_dir), providers=["CPUExecutionProvider"]
         )
         # FastEmbed truncates pairs at 512 tokens; an untruncated copy lets us refuse instead of truncating.
         self._tokenizer = Tokenizer.from_str(self._model.model.tokenizer.to_str())

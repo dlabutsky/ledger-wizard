@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 class Settings:
     mode: str = "mock"  # "mock" (scripted responses, no API) or "live"
     model: str = "claude-haiku-5-5"
-    thinking: str = "disabled"  # "disabled" or "adaptive"
+    thinking: str = "disabled"  # "disabled" | "adaptive" | "between_tools" (Claude Sonnet 5.5's thinking-off setting)
     effort: str = "low"
     max_tokens: int = 2048
     max_iterations: int = 10

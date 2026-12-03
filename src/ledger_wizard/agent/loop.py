@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.agent.prompts import NUDGE, SYSTEM_PROMPT, task_message
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, Toolbox
@@ -78,7 +79,8 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
         run.iterations += 1
         call_start = time.perf_counter()
         try:
-            response = client.create(system=SYSTEM_PROMPT, messages=messages, tools=TOOL_SCHEMAS)
+            response = telemetry.traced_client(client, mode).create(system=SYSTEM_PROMPT, messages=messages,
+                                                                    tools=TOOL_SCHEMAS)
         except Exception as exc:  # SDK already retries transient errors
             run.termination = "api_error"
             run.error = f"{type(exc).__name__}: {exc}"
@@ -104,7 +106,10 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
                         output="not executed: a proposal was already accepted", is_error=True,
                     ))
                     continue
-                outcome = toolbox.execute(block.name, block.input)
+                with telemetry.span(f"execute_tool {block.name}", gen_ai__operation__name="execute_tool",
+                                    gen_ai__tool__name=block.name, gen_ai__tool__call__id=block.id) as tool_span:
+                    outcome = toolbox.execute(block.name, block.input)
+                    telemetry.set_attributes(tool_span, ledgerwizard__tool__is_error=outcome.is_error)
                 run.tool_calls.append(
                     ToolCallRecord(
                         iteration=run.iterations,

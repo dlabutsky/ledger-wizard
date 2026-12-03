@@ -32,7 +32,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import Runnable
 
-from ledger_wizard.agent.llm import ModelClient
+from ledger_wizard.agent.llm import ModelClient, thinking_param
 from ledger_wizard.config import Settings
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS
 
@@ -42,8 +42,9 @@ PAYLOAD_PARTS = ("system", "messages", "tools")
 def inference_options(settings: Settings) -> dict[str, Any]:
     """The request fields besides system, messages and tools, exactly as the native ``LiveClient`` sends them."""
     options: dict[str, Any] = {"model": settings.model, "max_tokens": settings.max_tokens}
-    if settings.thinking == "disabled":
-        options["thinking"] = {"type": "disabled"}
+    thinking = thinking_param(settings.thinking)
+    if thinking:
+        options["thinking"] = thinking
     if settings.effort:
         options["output_config"] = {"effort": settings.effort}
     return options
@@ -87,7 +88,7 @@ def chat_model(settings: Settings, transport: ModelClient | None = None, max_ret
     return ProjectChatAnthropic(
         model=settings.model, max_tokens=settings.max_tokens, timeout=settings.rag_timeout_s,
         max_retries=settings.rag_max_retries if max_retries is None else max_retries,
-        thinking={"type": "disabled"} if settings.thinking == "disabled" else None, effort=settings.effort or None,
+        thinking=thinking_param(settings.thinking), effort=settings.effort or None,
         transport=transport, expected_options=inference_options(settings))
 
 

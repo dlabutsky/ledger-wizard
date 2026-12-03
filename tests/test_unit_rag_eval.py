@@ -147,7 +147,10 @@ def test_mock_run_saves_everything_and_grades_after_generation(tmp_path, dataset
     assert path.parent == tmp_path / "out" and path.name.endswith("_mock_rag_eval.json")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved == json.loads(json.dumps(report))
-    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (2, "abc1234", 0, "")
+    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (4, "abc1234", 0, "")
+    assert saved["manifest"]["report"] == {"kind": "rag_eval", "schema_version": 4}
+    assert saved["usage"]["incurred_est_cost_usd"] == 0.0 and saved["usage"]["logical_invocations"] == len(
+        [c for q in saved["questions"] for c in q["model_calls"]])
     assert saved["config"]["reranker"] == "fake-reranker" and saved["config"]["top_k"] == 5
     assert len(saved["prompt_sha256"]) == len(saved["dataset_sha256"]) == 64
     first = saved["questions"][0]
@@ -204,7 +207,12 @@ def test_grade_handles_missing_retrieval_and_answers():
         "abstention_expected": False, "termination": None, "search_requests": 1,
         "unique_documents": 0, "unique_chunks": 0, "context_estimated_tokens": 0, "retrieval_calls": 1,
         "undelivered_chunks": 0,
-        "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0}
+        "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0,
+        # Checkpoint 13 additions
+        "answerable": True, "abstention_acceptable": False, "required_source_recall": 0.0, "reciprocal_rank": 0.0,
+        "citations": 0, "citations_verified": 0, "missing_required_citation": False, "infrastructure_error": True,
+        "repeated_searches": 0, "executed_searches": 0, "searches_without_new_evidence": 0,
+        "searches_with_undelivered_evidence": 0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
     assert grade([], {})["summary"]["mean_latency_ms"] == 0.0
 
@@ -278,7 +286,7 @@ def test_revalidation_reports_changed_verdicts_only(tmp_path, dataset, stubbed):
 
 @pytest.fixture
 def cli_env(monkeypatch, tmp_path):
-    calls = SimpleNamespace(indexed=[], runs=[], replays=[], live_clients=[], counts=None, changed=[])
+    calls = SimpleNamespace(indexed=[], runs=[], replays=[], live_clients=[], counts=None, changed=[], provenance=None)
     monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: Settings(rag_timeout_s=30.0)))
     monkeypatch.setattr(cli, "connect_memory", lambda: "memory")
     monkeypatch.setattr(cli, "load_embedder", lambda: EMBEDDER)
@@ -289,7 +297,8 @@ def cli_env(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "LiveClient", lambda s, timeout_s, max_retries: calls.live_clients.append(
         (timeout_s, max_retries)) or "LIVE")
 
-    def fake_run(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir):
+    def fake_run(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir,
+                 **kw):
         calls.runs.append((reranker, sorted(scenarios), [q.id for q in questions], config, make_client(), out_dir))
         summary = {"questions": len(questions), "status_acceptable": 1, "required_sources_retrieved": 1,
                    "required_sources_in_context": 1, "citations_all_verified": 1, "citation_free_abstentions": 0,
@@ -301,7 +310,10 @@ def cli_env(monkeypatch, tmp_path):
         calls.replays.append((reranker, sorted(scenarios)))
         return {"replayed": 2, "counts": calls.counts or {"exact": 2, "diagnostic": 0, "not_reproduced": 0},
                 "questions": [{"id": "a", "status": "exact", "differences": []},
-                              {"id": "b", "status": "diagnostic", "differences": ["model request differs"]}]}
+                              {"id": "b", "status": "diagnostic", "differences": ["model request differs"]}],
+                "provenance": calls.provenance or {"status": "partially_verifiable", "unverifiable": ["scenarios"],
+                                                   "differences": []},
+                "usage": {"input_tokens": 1200, "output_tokens": 80, "est_cost_usd": 0.00016}}
 
     monkeypatch.setattr(cli, "run_evaluation", fake_run)
     monkeypatch.setattr(cli, "replay_report", fake_replay)
@@ -340,7 +352,7 @@ def test_cli_authorized_live_run_uses_rag_timeout_and_no_retries(cli_env, capsys
 def test_cli_reports_a_stopped_run(cli_env, capsys, monkeypatch):
     original = cli.run_evaluation
 
-    def stopped(*args):
+    def stopped(*args, **kw):
         report, path = original(*args)
         return report | {"stopped": "cost limit"}, path
 
@@ -721,7 +733,7 @@ def test_a_response_conversion_failure_keeps_the_recorded_response_and_its_cost(
 
 def test_retrieval_infrastructure_failures_are_told_apart_from_normal_outcomes():
     def res(outcome, error=""):
-        return SimpleNamespace(outcome=outcome, error=error)
+        return {"outcome": outcome, "error": error}
 
     assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval failed: StaleIndexError: reindex"))
     assert evaluation.infrastructure_failure(res("retrieval_failed", "retrieval preflight failed: LookupError: x"))

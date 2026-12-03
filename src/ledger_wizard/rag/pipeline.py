@@ -17,10 +17,11 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
@@ -96,6 +97,20 @@ def _ms(start: float) -> float:
     return round(1000 * (time.perf_counter() - start), 2)
 
 
+def _ask_attributes(result: RagResult, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    gen = result.generation
+    return {"ledgerwizard__outcome": result.outcome, "ledgerwizard__decided_by": result.decided_by,
+            "ledgerwizard__citation_state": result.citation_state, "gen_ai__request__model": gen.model if gen else None,
+            "gen_ai__usage__input_tokens": gen.input_tokens if gen else None,
+            "gen_ai__usage__output_tokens": gen.output_tokens if gen else None,
+            "ledgerwizard__est_cost_usd": gen.est_cost_usd if gen else None,
+            "error_type": result.outcome if result.outcome.endswith("_failed") else None}
+
+
+@telemetry.instrument("invoke_workflow standard_rag", start=lambda *a, **k: {
+    "gen_ai__operation__name": "invoke_workflow", "ledgerwizard__pipeline": "standard",
+    "ledgerwizard__retrieval__mode": k.get("mode", DEFAULT_MODE), "ledgerwizard__retrieval__top_k": k.get(
+        "top_k", DEFAULT_TOP_K), "ledgerwizard__generation": k.get("generation", "mock")}, end=_ask_attributes)
 def ask(
     client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
     mode: Mode = DEFAULT_MODE, reranker: Reranker | None = None, top_k: int = DEFAULT_TOP_K,
@@ -116,8 +131,11 @@ def ask(
     result = RagResult(question=question, scenario=scenario.name, mode=mode, reranked=reranker is not None,
                        outcome="retrieval_failed", decided_by="error")
     try:
-        result.retrieval = retrieve(client, embedder, scenario, question, mode, top_k, candidates, doc_type, reranker,
-                                    rrf_k, chunking, collection)
+        with telemetry.retrieval_span("local", ledgerwizard__retrieval__mode=mode,
+                                      ledgerwizard__retrieval__top_k=top_k) as found:
+            result.retrieval = retrieve(client, embedder, scenario, question, mode, top_k, candidates, doc_type,
+                                        reranker, rrf_k, chunking, collection)
+            telemetry.record_retrieval(found, result.retrieval)
     except Exception as exc:
         result.error = f"retrieval failed: {type(exc).__name__}: {exc}"
         result.timings_ms = {"retrieval": _ms(started), "total": _ms(started)}
@@ -143,8 +161,8 @@ def ask(
                             else LiveClient(settings, timeout_s=settings.rag_timeout_s,
                                             max_retries=settings.rag_max_retries))
         info = result.generation = GenerationInfo(mode=generation, model=model_client.model)
-        response = model_client.create(system=SYSTEM_PROMPT, messages=[{"role": "user", "content": message}],
-                                       tools=[ANSWER_TOOL])
+        response = telemetry.traced_client(model_client, generation).create(
+            system=SYSTEM_PROMPT, messages=[{"role": "user", "content": message}], tools=[ANSWER_TOOL])
     except Exception as exc:
         result.outcome = "generation_failed"
         result.error = f"generation failed: {type(exc).__name__}: {exc}"
@@ -161,6 +179,8 @@ def ask(
         result.outcome, result.error = "generation_failed", f"generation failed: {problem}"
     else:
         result.answer, result.outcome, result.decided_by = answer, answer.status, "model"
-        result.citations, result.citation_problems = check_citations(answer, pack, scenario)
+        with telemetry.span("validate answer", ledgerwizard__citations=len(answer.citations)) as check:
+            result.citations, result.citation_problems = check_citations(answer, pack, scenario)
+            telemetry.set_attributes(check, ledgerwizard__citation_state=result.citation_state)
     result.timings_ms["total"] = _ms(started)
     return result

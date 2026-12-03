@@ -19,7 +19,9 @@
   answer happens to match. "Exact" means request-and-result reproduction, not reproduction of the whole
   environment: changes that do not alter the request or the result (documents outside the supplied sources,
   inference settings, SDK or provider-side model versions) are recorded in the report but not compared.
-  Comprehensive provenance checks are deferred to the Evals and Observability checkpoint.
+  Since Checkpoint 13 each report carries a provenance manifest (``ledger_wizard.provenance``), and a replay also
+  classifies the recorded manifest against the current one (verified compatible / incompatible / partially
+  verifiable for older reports); that verdict is reported next to, not inside, the exact/diagnostic status.
 * Both pipelines run through the same runner and report format: ``RunConfig.pipeline`` is ``standard``
   (``pipeline.ask``: one retrieval, one model call) or ``agentic`` (``agentic.ask_agentic``: model-directed
   searches, several calls). Every call of a question is recorded, and replay feeds them back in order.
@@ -36,12 +38,24 @@
   previously recorded, compatible Standard RAG report can stand in for the normal standard run (not re-run).
   An API, model-integration or retrieval-infrastructure failure (``report["fatal"]``) stops the whole
   comparison, not only the current configuration.
-* Call counts: ``api_calls`` (report) and ``llm_calls`` (grading) count *attempted* calls, i.e. recorded requests
-  including failed ones; an agentic result's own ``llm_calls`` counts successful responses.
+* Call counts: ``api_calls`` (report) and ``llm_calls`` (grading) count *logical invocations*, i.e. recorded
+  client requests including failed ones; an agentic result's own ``llm_calls`` counts successful responses. A
+  logical invocation is not an observed HTTP attempt: retries inside the SDK are invisible here. Live evaluation
+  therefore requires SDK retries 0 and refuses a client that exposes any other value (``sdk_max_retries``); only
+  then is each invocation at most one HTTP attempt (derived, not observed).
+* Usage (Checkpoint 13): per-question tokens and estimated costs come from the recorded provider responses
+  (``evals.usage``), so a response that a framework failed to convert is still counted and the run totals are the
+  sum of the questions. In live runs an ``InvocationBudget`` refuses any invocation beyond ``max_calls`` at the
+  recording boundary, before it reaches the client.
+* Failures at the evaluation boundary (13.1): an exception escaping a pipeline (e.g. after a successful provider
+  response) no longer discards the question: its recorded exchanges are kept in an explicit failed-question record
+  (``result.failure``: category, stage, error type), its usage is counted, and the run stops as ``fatal``.
 * ``revalidate`` re-checks the saved citations against the saved sources and the current documents, without
   retrieval or models (diagnostic only).
 
-Answer correctness and citation relevance are graded by a human; the automatic grading here is structural.
+Answer correctness and citation relevance are graded by annotations (``evals.annotations``) or, optionally, a judge
+(``evals.judge``); the automatic grading here is structural (``evals.metrics``). Dataset loading, usage accounting,
+metrics, annotations and the judge live in ``rag/evals``; this module keeps execution, recording, replay and parity.
 """
 
 from __future__ import annotations
@@ -50,7 +64,9 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import os
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -60,30 +76,36 @@ from qdrant_client import QdrantClient
 from ledger_wizard.agent.llm import ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
+from ledger_wizard import telemetry
+from ledger_wizard.provenance import NOT_APPLICABLE, build_manifest, compare_manifests, model_artifact
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig, ask_agentic
 from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import ContextPack, ContextSource
+from ledger_wizard.rag.evals.dataset import (  # noqa: F401  (re-exported: the CLI and callers import them here)
+    DATASET,
+    REFERENCE_FIELDS,
+    GitHistory,
+    Question,
+    ReferenceMismatch,
+    load_questions,
+    load_references,
+    resolve_references,
+)
+from ledger_wizard.rag.evals.metrics import citation_state, grade
+from ledger_wizard.rag.evals.usage import question_usage, recorded_transport, report_prices, run_usage
 from ledger_wizard.rag.generation import ANSWER_TOOL, SYSTEM_PROMPT, RagAnswer
 from ledger_wizard.rag.pipeline import Generation, RagResult, ask
-from ledger_wizard.retrieval.embedding import Embedder
+from ledger_wizard.retrieval.chunking import ChunkingConfig
+from ledger_wizard.retrieval.embedding import MODEL_NAME, MODEL_SOURCE, Embedder
 from ledger_wizard.retrieval.rerank import Reranker
 
 REPO = Path(__file__).resolve().parents[3]
-DATASET = REPO / "evaluation" / "rag_questions.json"
-REPORT_FORMAT = 2
-REFERENCE_FIELDS = ("acceptable_statuses", "expected_answer", "expected_sources")
+REPORT_FORMAT = 4  # 3: manifest and usage (13); 4: transport, invocation budget, failure records (13.1)
 
 
 def default_out_dir() -> Path:
-    return Path.home() / ".ledgerwizard" / "rag_eval"
-
-
-@dataclass(frozen=True)
-class Question:
-    id: str
-    scenario: str
-    category: str
-    question: str
+    """``LEDGERWIZARD_EVAL_DIR`` or ``~/.ledgerwizard/rag_eval`` (outside Git)."""
+    return Path(os.environ.get("LEDGERWIZARD_EVAL_DIR") or Path.home() / ".ledgerwizard" / "rag_eval")
 
 
 @dataclass(frozen=True)
@@ -102,6 +124,7 @@ class RunConfig:
     max_searches: int = 5
     token_budget: int = 30_000
     sdk_max_retries: int = 0  # live evaluation never retries a call automatically
+    retrieval: str = "local"  # "local" or "mcp" (LangGraph only; the host supplies the backend)
 
 
 COMPARISON = {"normal": 5, "restricted": 1}  # retrieval setting -> top-k; everything else identical
@@ -109,18 +132,6 @@ COMPARISON = {"normal": 5, "restricted": 1}  # retrieval setting -> top-k; every
 
 def sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def load_questions(path: Path = DATASET) -> list[Question]:
-    """Only what generation may see: id, scenario, category and the question text."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return [Question(q["id"], q["scenario"], q["category"], q["question"]) for q in raw]
-
-
-def load_references(path: Path = DATASET) -> dict[str, dict[str, Any]]:
-    """Reference fields for grading; call only after generation."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return {q["id"]: {k: q[k] for k in REFERENCE_FIELDS} for q in raw}
 
 
 def git_commit() -> str:
@@ -132,13 +143,48 @@ def git_commit() -> str:
         return "unknown"
 
 
-class RecordingClient:
-    """Wraps a model client and keeps each request (system, messages, tools) and raw response or exception."""
+class InvocationLimitExceeded(RuntimeError):
+    """A model invocation was refused before it reached the client: the run's invocation limit is used up."""
 
-    def __init__(self, inner: ModelClient):
-        self.inner, self.model, self.calls = inner, inner.model, []
+
+class InvocationBudget:
+    """The run's limit on logical model invocations, enforced at the recording boundary (the last point this code
+    observes before a request leaves). It is not an HTTP-attempt counter: SDK retries are not observable here,
+    which is why live evaluation requires SDK retries 0."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used = limit, 0
+
+    @property
+    def remaining(self) -> int:
+        return self.limit - self.used
+
+    def take(self) -> None:
+        if self.used >= self.limit:
+            raise InvocationLimitExceeded(f"invocation limit {self.limit} reached; the call was not sent")
+        self.used += 1
+
+
+def sdk_max_retries(client: Any) -> int | None:
+    """The SDK retry setting a model client exposes (``LiveClient.max_retries``), or None if it exposes none."""
+    value = getattr(client, "max_retries", None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class RecordingClient:
+    """Wraps a model client and keeps each request (system, messages, tools) and raw response or exception. With a
+    ``budget``, an invocation beyond the limit is refused before it reaches the inner client (``refused`` is set)."""
+
+    def __init__(self, inner: ModelClient, budget: InvocationBudget | None = None):
+        self.inner, self.model, self.calls, self.budget, self.refused = inner, inner.model, [], budget, False
 
     def create(self, *, system: str, messages: list, tools: list) -> Any:
+        if self.budget is not None:
+            try:
+                self.budget.take()
+            except InvocationLimitExceeded:
+                self.refused = True
+                raise
         record: dict[str, Any] = {"request": json.loads(json.dumps(
             {"system": system, "messages": messages, "tools": tools}, default=str))}
         self.calls.append(record)
@@ -146,6 +192,9 @@ class RecordingClient:
             response = self.inner.create(system=system, messages=messages, tools=tools)
         except Exception as exc:
             record["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        except BaseException as exc:  # e.g. KeyboardInterrupt while the request was in flight: usage unknown
+            record["interrupted"] = type(exc).__name__
             raise
         record["response"] = response.model_dump(mode="json")
         return response
@@ -175,8 +224,20 @@ def result_json(res: RagResult) -> dict[str, Any]:
 
 
 def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, scenario: Scenario, question: str,
-         config: dict[str, Any], settings: Settings, model_client: ModelClient, generation: Generation) -> RagResult:
+         config: dict[str, Any], settings: Settings, model_client: ModelClient, generation: Generation,
+         retrieval_backend: Any = None) -> RagResult:
     pipeline = config.get("pipeline", "standard")
+    if retrieval_backend is not None:  # LangGraph with another retrieval transport (one connection per question)
+        from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+
+        agent = AgentConfig(config["max_llm_calls"], config["max_searches"], config["token_budget"],
+                            config["context_budget"])
+        with retrieval_backend(scenario) as backend:
+            return ask_langgraph(client, embedder, scenario, question, mode=config["mode"],
+                                 reranker=reranker if config["rerank"] else None, top_k=config["top_k"],
+                                 candidates=config["candidates"], rrf_k=config.get("rrf_k", 60), agent=agent,
+                                 generation=generation, settings=settings, model_client=model_client,
+                                 retrieval_backend=backend)
     if pipeline in ("agentic", "langgraph"):
         agent = AgentConfig(config["max_llm_calls"], config["max_searches"], config["token_budget"],
                             config["context_budget"])
@@ -193,94 +254,177 @@ def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, sc
                model_client=model_client)
 
 
-def citation_state(res: dict[str, Any]) -> str:
-    """``RagResult.citation_state`` of a saved result; derived the same way for reports written before the field
-    was saved (Checkpoint 8.1)."""
-    if "citation_state" in res:
-        return res["citation_state"]
-    if res["decided_by"] != "model":
-        return "not_applicable"
-    return "failed" if res["citation_problems"] else ("verified" if res["citations"] else "no_citations")
+FAILURE_CATEGORIES = ("invocation_limit", "api", "model_integration", "unexpected")
 
 
-def infrastructure_failure(res: RagResult) -> bool:
+def failed_result(scenario: str, question: str, config: dict[str, Any], generation: str, recorder: RecordingClient,
+                  exc: BaseException, started: float) -> dict[str, Any]:
+    """An explicit record for a question whose pipeline raised instead of returning a result. The category keeps the
+    original failure: ``invocation_limit`` (refused before sending), ``api`` (the last recorded invocation raised),
+    ``model_integration`` (an exception *after* a successful provider response, e.g. response processing),
+    ``unexpected`` (no model exchange was involved), or ``interrupted`` (KeyboardInterrupt and the like)."""
+    calls = recorder.calls
+    if not isinstance(exc, Exception):
+        category = "interrupted"
+    elif isinstance(exc, InvocationLimitExceeded):
+        category = "invocation_limit"
+    elif calls and "error" in calls[-1]:
+        category = "api"
+    elif calls and "response" in calls[-1]:
+        category = "model_integration"
+    else:
+        category = "unexpected"
+    stage = "after_provider_response" if calls and "response" in calls[-1] else "before_provider_response"
+    error = f"{category} failure: {type(exc).__name__}: {exc}"
+    total = round(1000 * (time.perf_counter() - started), 2)
+    return {"question": question, "scenario": scenario, "mode": config["mode"], "reranked": bool(config.get("rerank")),
+            "outcome": "generation_failed", "decided_by": "error", "answer": None, "citations": [],
+            "citation_problems": [], "retrieval": None, "context": {"sources": []},
+            "generation": {"mode": generation, "model": recorder.model}, "prompt_estimated_tokens": 0,
+            "error": error, "timings_ms": {"total": total}, "termination": "exception", "verified": False,
+            "citation_state": "not_applicable",
+            "failure": {"category": category, "stage": stage, "error_type": type(exc).__name__,
+                        "invocations": len(calls), "provider_responses": sum("response" in c for c in calls)}}
+
+
+def run_question(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, scenario: Scenario,
+                 question: str, config: dict[str, Any], settings: Settings, recorder: RecordingClient,
+                 generation: Generation, retrieval_backend: Any = None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Run one question through ``_ask``; an exception becomes a failed-question record (the recorder keeps every
+    exchange made before it). Returns the result JSON and the failure (None on success)."""
+    started = time.perf_counter()
+    try:
+        return result_json(_ask(client, embedder, reranker, scenario, question, config, settings, recorder,
+                                generation, retrieval_backend)), None
+    except Exception as exc:
+        failed = failed_result(scenario.name, question, config, generation, recorder, exc, started)
+        return failed, failed["failure"]
+
+
+def infrastructure_failure(res: dict[str, Any]) -> bool:
     """Retrieval could not run (invalid settings, missing, stale or incompatible index, service error). Not an
     empty result, an abstention, or a BM25-only query without searchable terms (a property of the question)."""
-    return res.outcome == "retrieval_failed" and "NoSearchableTermsError" not in res.error
+    return res["outcome"] == "retrieval_failed" and "NoSearchableTermsError" not in res["error"]
 
 
-def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Structural grading after generation. Answer correctness and citation relevance stay with a human."""
-    per_question = {}
-    for e in entries:
-        ref, res = references[e["id"]], e["result"]
-        retrieved = {h["hit"]["doc_id"] for h in (res.get("retrieval") or {}).get("hits", [])}
-        in_context = {s["doc_id"] for s in (res.get("context") or {}).get("sources", [])}
-        needed = set(ref["expected_sources"])
-        status = (res.get("answer") or {}).get("status")
-        sources = (res.get("context") or {}).get("sources", [])
-        gen = res.get("generation") or {}
-        searches = res.get("searches")  # agentic only
-        acceptable = ref["acceptable_statuses"]
-        per_question[e["id"]] = {
-            "status": status, "status_acceptable": status in acceptable,
-            "abstention_expected": "answered" not in acceptable and "insufficient_evidence" in acceptable,
-            # None = not applicable (no required source): excluded from coverage denominators
-            "required_sources_retrieved": needed <= retrieved if needed else None,
-            "required_sources_in_context": needed <= in_context if needed else None,
-            "citation_state": citation_state(res), "outcome": res["outcome"], "termination": res.get("termination"),
-            "unique_documents": len(in_context), "unique_chunks": len({s["chunk_id"] for s in sources}),
-            "undelivered_chunks": len(res.get("undelivered") or []),  # agentic: retrieved, never sent
-            "context_estimated_tokens": sum(s["estimated_tokens"] for s in sources),
-            "retrieval_calls": (1 if searches is None
-                                else sum(s["status"] in ("retrieved", "no_terms", "failed") for s in searches)),
-            "search_requests": 1 if searches is None else len(searches),  # incl. repeated, invalid, refused
-            "llm_calls": len(e["model_calls"]), "input_tokens": gen.get("input_tokens", 0),
-            "output_tokens": gen.get("output_tokens", 0), "cost_usd": gen.get("est_cost_usd", 0.0),
-            "latency_ms": res["timings_ms"].get("total", 0.0),
-        }
-    states = [g["citation_state"] for g in per_question.values()]
-    rows = list(per_question.values())
+def transport_record(generation: str, observed: int | None, configured: int) -> dict[str, Any]:
+    """What is known about HTTP attempts of a run: the SDK retry setting observed on the client (live), the
+    configured value, and whether attempts can be derived from invocations (only with retries 0)."""
+    if generation != "live":
+        return {"sdk_max_retries": None, "basis": "no transport: stand-in model"}
+    if observed is None:
+        return {"sdk_max_retries": None, "configured_sdk_max_retries": configured,
+                "basis": "not observable on this client"}
+    return {"sdk_max_retries": observed, "configured_sdk_max_retries": configured,
+            "basis": "observed on the SDK client"}
 
-    def total(key: str) -> float:
-        return round(sum(g[key] for g in rows), 6)
 
-    def mean(key: str) -> float:
-        return round(total(key) / len(rows), 2) if rows else 0.0
+def rag_manifest(config: dict[str, Any], settings: Settings, scenarios: list[Scenario], embedder: Any,
+                 reranker: Any, dataset: Path | None = None, question_ids: list[str] | None = None,
+                 model: str | None = None) -> dict[str, Any]:
+    """The provenance manifest of a RAG run with ``config`` (see ``ledger_wizard.provenance``)."""
+    pipeline = config.get("pipeline", "standard")
+    agentic = pipeline in ("agentic", "langgraph")
+    embedding_name = getattr(embedder, "model_name", None) or config.get("embedding")
+    embedding = model_artifact(embedding_name, getattr(embedder, "cache_dir", None),
+                               MODEL_SOURCE if embedding_name == MODEL_NAME else None)
+    reranker_name = getattr(reranker, "model_name", None) or config.get("reranker")
+    live = config.get("generation") == "live"
+    return build_manifest(
+        kind="rag_eval", schema_version=REPORT_FORMAT, dataset=dataset, question_ids=question_ids,
+        scenarios=scenarios, prompt=AGENT_SYSTEM_PROMPT if agentic else SYSTEM_PROMPT,
+        tools=TOOLS if agentic else ANSWER_TOOL, pipeline={"name": pipeline}, settings=settings,
+        generation=config.get("generation"), model=model,
+        embedding=embedding,
+        reranker=model_artifact(reranker_name, getattr(reranker, "cache_dir", None)) if config.get("rerank") else None,
+        retrieval={k: config.get(k) for k in ("mode", "top_k", "candidates", "rrf_k", "context_budget")}
+        | {"rerank": bool(config.get("rerank")), "transport": config.get("retrieval", "local")},
+        chunking=dataclasses.asdict(ChunkingConfig()),
+        agent={k: config.get(k) for k in ("max_llm_calls", "max_searches", "token_budget")} if agentic else None,
+        sdk_max_retries=config.get("sdk_max_retries") if live else NOT_APPLICABLE)  # configured, not observed
 
-    abstain = [g for g in rows if g["abstention_expected"]]
-    terminations: dict[str, int] = {}
-    for g in rows:
-        if g["termination"]:
-            terminations[g["termination"]] = terminations.get(g["termination"], 0) + 1
-    return {"per_question": per_question, "summary": {
-        "questions": len(per_question),
-        "status_acceptable": sum(g["status_acceptable"] for g in per_question.values()),
-        "required_sources_questions": sum(g["required_sources_retrieved"] is not None for g in rows),
-        "required_sources_retrieved": sum(g["required_sources_retrieved"] is True for g in rows),
-        "required_sources_in_context": sum(g["required_sources_in_context"] is True for g in rows),
-        "abstention_questions": len(abstain),
-        "correct_abstentions": sum(g["status_acceptable"] for g in abstain),
-        "abstained_on_answerable": sum(g["status"] == "insufficient_evidence"
-                                       and "insufficient_evidence" not in references[q]["acceptable_statuses"]
-                                       for q, g in per_question.items()),
-        "citations_all_verified": states.count("verified"), "citation_free_abstentions": states.count("no_citations"),
-        "citations_failed": states.count("failed"), "no_model_answer": states.count("not_applicable"),
-        "limit_reached": sum(g["outcome"] == "limit_reached" for g in rows), "terminations": terminations,
-        "retrieval_calls": total("retrieval_calls"), "search_requests": total("search_requests"),
-        "llm_calls": total("llm_calls"),
-        "input_tokens": total("input_tokens"), "output_tokens": total("output_tokens"), "cost_usd": total("cost_usd"),
-        "mean_unique_documents": mean("unique_documents"), "mean_unique_chunks": mean("unique_chunks"),
-        "mean_context_estimated_tokens": mean("context_estimated_tokens"), "mean_latency_ms": mean("latency_ms"),
-        "answer_correctness": "manual review required", "citation_relevance": "manual review required"}}
+
+def recorded_manifest(report: dict[str, Any]) -> dict[str, Any]:
+    """A report's own manifest, or, for reports written before manifests existed, only the facts the report itself
+    recorded (marked ``legacy``). Nothing is filled in from the current code or environment."""
+    if report.get("manifest"):
+        return report["manifest"]
+    cfg, st = report["config"], report["settings"]
+    # 8.1 reports recorded ``rerank`` as the reranker's model name; later ones as a bool plus ``reranker``.
+    reranker = cfg.get("reranker") or (cfg["rerank"] if isinstance(cfg.get("rerank"), str) else None)
+    cfg = cfg | ({"rerank": bool(cfg["rerank"])} if "rerank" in cfg else {})
+    describe = report.get("git_commit")
+    agentic = cfg.get("pipeline", "standard") in ("agentic", "langgraph")
+    return {"legacy": True, "recorded": {
+        "git": {"describe": describe, "dirty": describe.endswith("-dirty") if describe else None},
+        "dataset": {"sha256": report.get("dataset_sha256"), "question_ids": [q["id"] for q in report["questions"]]},
+        "prompt_sha256": report.get("prompt_sha256"), "tools_sha256": report.get("tool_sha256"),
+        "pipeline": {"name": cfg.get("pipeline", "standard")},
+        "model": {"id": st.get("model"), "generation": cfg.get("generation"),
+                  "inference": {k: st[k] for k in ("thinking", "effort", "max_tokens", "rag_timeout_s",
+                                                   "rag_max_retries") if k in st}
+                  | ({"configured_sdk_max_retries": cfg["sdk_max_retries"] if cfg.get("generation") == "live"
+                      else NOT_APPLICABLE} if "sdk_max_retries" in cfg else {})},
+        # unknown facts stay absent (unknown); only a section that did not apply is None (not applicable)
+        "embedding": {"name": cfg["embedding"]} if cfg.get("embedding") else {},
+        "reranker": ({"name": reranker} if reranker else {}) if cfg.get("rerank") else None,
+        "retrieval": {k: cfg[k] for k in ("mode", "top_k", "candidates", "rrf_k", "rerank", "context_budget")
+                      if k in cfg},
+        "agent": {k: cfg[k] for k in ("max_llm_calls", "max_searches", "token_budget") if k in cfg} if agentic
+        else None,
+        "pricing": {"prices": report_prices(st)},
+    }}
+
+
+class PersistenceError(RuntimeError):
+    """The report could not be written; the run stops before any further model invocation."""
+
+
+class ClientConfigurationError(ValueError):
+    """A live model client is configured in a way evaluation refuses (e.g. SDK retries other than 0)."""
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Write JSON to a temporary file next to ``path`` and replace ``path`` with it (one rename)."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def new_report_path(out_dir: Path, name: str) -> Path:
+    """A path in ``out_dir`` (created if needed) that does not exist yet: an earlier report is never overwritten."""
+    folder = Path(out_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, n = folder / name, 1
+    while path.exists():
+        path, n = folder / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
+    return path
+
+
+def unique_ids(ids: list[str], what: str) -> None:
+    """Refuse duplicate question ids (they would silently overwrite grades and skew denominators)."""
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate question ids in {what}: {', '.join(duplicates)}")
 
 
 def run_evaluation(
     client: QdrantClient, embedder: Embedder, reranker: Reranker | None, scenarios: dict[str, Scenario],
     questions: list[Question], config: RunConfig, settings: Settings, make_model_client: Any,
-    dataset: Path, out_dir: Path, label: str = "",
+    dataset: Path, out_dir: Path, label: str = "", retrieval_backend: Any = None,
+    extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    """Ask each question once; save the report (also when interrupted); grade only after generation."""
+    """Ask each question once; grade only after generation.
+
+    Persistence (13.2): the report destination is created and an initial report written *before* the first model
+    invocation; after every question the report is rewritten atomically. If a write fails, the run stops before any
+    further invocation (``PersistenceError``). On an interruption the completed questions, the running question's
+    exchanges and the list of questions not run are saved. ``retrieval_backend(scenario)`` (LangGraph only) returns a
+    context manager yielding the retrieval backend for one question run, e.g. MCP; ``extra`` is stored in the report
+    (e.g. the telemetry spans file)."""
+    unique_ids([q.id for q in questions], "the question set")
+    if retrieval_backend is not None and config.pipeline != "langgraph":
+        raise ValueError("a retrieval backend (e.g. MCP) is supported for the LangGraph pipeline only")
     cfg = dataclasses.asdict(config)
     agentic = config.pipeline in ("agentic", "langgraph")
     calls_per_question = config.max_llm_calls if agentic else 1
@@ -297,10 +441,41 @@ def run_evaluation(
         "prompt_sha256": sha256(prompt), "tool_sha256": sha256(json.dumps(tools, sort_keys=True)),
         "settings": dataclasses.asdict(settings), "config": cfg | {
             "reranker": getattr(reranker, "model_name", None), "embedding": getattr(embedder, "model_name", None)},
+        "manifest": rag_manifest(cfg, settings, list({q.scenario: scenarios[q.scenario] for q in questions}.values()),
+                                 embedder, reranker, dataset, [q.id for q in questions]),
         "api_calls": 0, "total_estimated_cost_usd": 0.0, "stopped": "", "questions": [],
-    }
+        "transport": transport_record(config.generation, None, config.sdk_max_retries),
+        "status": "running", "not_run": [q.id for q in questions],
+    } | (extra or {})
+    prices = report_prices(report["settings"])
+    budget = InvocationBudget(config.max_calls) if config.generation == "live" else None
     name = f"{report['created']}_{label + '_' if label else ''}{config.generation}_rag_eval.json"
-    path = Path(out_dir) / name
+
+    def persist() -> None:
+        if budget is not None:
+            report["invocation_budget"] = {"limit": budget.limit, "used": budget.used, "remaining": budget.remaining}
+        try:
+            write_json_atomic(path, report)
+        except OSError as exc:
+            raise PersistenceError(f"the report could not be written to {path}: {exc}; no further model "
+                                   "invocation was made") from exc
+
+    try:
+        path = new_report_path(Path(out_dir), name)
+        write_json_atomic(path, report)  # before any model invocation: an unusable destination costs nothing
+    except OSError as exc:
+        raise PersistenceError(f"the report destination {out_dir} is not writable: {exc}; no model was called") \
+            from exc
+    pending: tuple[Question, RecordingClient, float] | None = None
+
+    def account(entry: dict[str, Any]) -> None:
+        report["questions"].append(entry)
+        report["not_run"] = [i for i in report["not_run"] if i != entry["id"]]
+        report["api_calls"] += len(entry["model_calls"]) if config.generation == "live" else 0
+        # Usage of every recorded response counts, also one the pipeline failed to process afterwards.
+        usage = question_usage(entry, prices, config.generation, report["transport"])
+        report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + usage["est_cost_usd"], 6)
+
     try:
         for q in questions:
             if config.generation == "live" and report["api_calls"] + calls_per_question > config.max_calls:
@@ -309,34 +484,58 @@ def run_evaluation(
             if report["total_estimated_cost_usd"] + worst_question >= config.max_cost_usd:
                 report["stopped"] = f"cost limit ${config.max_cost_usd} would be reached by {q.id}"
                 break
-            recorder = RecordingClient(make_model_client())
-            res = _ask(client, embedder, reranker, scenarios[q.scenario], q.question, cfg, settings, recorder,
-                       config.generation)  # only the question text reaches the pipeline
-            report["questions"].append(dataclasses.asdict(q) | {"result": result_json(res),
-                                                                "model_calls": recorder.calls})
-            report["api_calls"] += len(recorder.calls) if config.generation == "live" else 0
-            # Usage of every recorded response counts, also one the pipeline failed to convert afterwards.
-            recorded = [c["response"]["usage"] for c in recorder.calls if "response" in c]
-            recorded_cost = settings.estimate_cost(sum(u["input_tokens"] for u in recorded),
-                                                   sum(u["output_tokens"] for u in recorded))
-            report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + max(
-                res.generation.est_cost_usd if res.generation else 0.0, recorded_cost), 6)
+            model_client = make_model_client()
+            if config.generation == "live":  # an observed retry setting other than 0 is refused before any call
+                observed = sdk_max_retries(model_client)
+                report["transport"] = transport_record("live", observed, config.sdk_max_retries)
+                report["manifest"]["recorded"]["model"]["inference"]["observed_sdk_max_retries"] = observed
+                if observed not in (None, 0):
+                    report["stopped"], report["fatal"] = (
+                        f"refused: live evaluation requires SDK retries 0; the client has max_retries={observed}",
+                        True)
+                    raise ClientConfigurationError(report["stopped"])
+            recorder = RecordingClient(model_client, budget)
+            pending = (q, recorder, time.perf_counter())
+            res, failure = run_question(client, embedder, reranker, scenarios[q.scenario], q.question, cfg, settings,
+                                        recorder, config.generation, retrieval_backend)
+            pending = None  # only the question text reaches the pipeline
+            account(dataclasses.asdict(q) | {"result": res, "model_calls": recorder.calls,
+                                             "refused_invocations": int(recorder.refused)})
+            persist()
+            if failure is not None:  # the exception escaped the pipeline: an explicit failed-question record
+                report["stopped"], report["fatal"] = f"{failure['category']} failure on {q.id}: {res['error']}", True
+                break
+            if recorder.refused:
+                report["stopped"], report["fatal"] = f"invocation limit {config.max_calls} reached on {q.id}", True
+                break
             if any("error" in c for c in recorder.calls):
                 report["stopped"], report["fatal"] = f"API error on {q.id}: {recorder.calls[-1]['error']}", True
                 break
-            if getattr(res, "termination", "") == "api_error":  # failed outside the recorded call (LangChain layer)
-                report["stopped"], report["fatal"] = f"model integration error on {q.id}: {res.error}", True
+            if res.get("termination") == "api_error":  # failed outside the recorded call (LangChain layer)
+                report["stopped"], report["fatal"] = f"model integration error on {q.id}: {res['error']}", True
                 break
             if infrastructure_failure(res):
-                report["stopped"], report["fatal"] = f"retrieval failure on {q.id}: {res.error}", True
+                report["stopped"], report["fatal"] = f"retrieval failure on {q.id}: {res['error']}", True
                 break
-        report["grading"] = grade(report["questions"], load_references(dataset))  # references only now
+        report["grading"] = grade(report["questions"], load_references(dataset), prices,  # references only now
+                                  config.generation, report["transport"])
+        report["usage"] = run_usage([g["usage"] for g in report["grading"]["per_question"].values()], prices)
+        report["status"] = "stopped" if report["stopped"] else "complete"
     except BaseException as exc:
-        report["stopped"] = f"interrupted: {type(exc).__name__}: {exc}"
+        if pending is not None:  # keep the exchanges of the question that was running
+            q, recorder, started = pending
+            account(dataclasses.asdict(q) | {"model_calls": recorder.calls, "refused_invocations": int(
+                recorder.refused), "result": failed_result(q.scenario, q.question, cfg, config.generation,
+                                                           recorder, exc, started)})
+        if not report["stopped"]:
+            report["stopped"] = f"interrupted: {type(exc).__name__}: {exc}"
+        report["status"] = "persistence_failed" if isinstance(exc, PersistenceError) else "interrupted"
+        report["usage"] = run_usage([question_usage(e, prices, config.generation, report["transport"])
+                                     for e in report["questions"]], prices)
+        if not isinstance(exc, PersistenceError):
+            persist()
         raise
-    finally:
-        Path(out_dir).mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    persist()
     return report, path
 
 
@@ -383,55 +582,146 @@ def run_comparison(
     running it again; it must pass ``baseline_problems`` and is regraded with the current grader. The call and
     cost limits of ``config`` cover the new runs together. An API error ends the whole comparison: later
     configurations are not started. ``make_model_client(pipeline)`` builds the clients."""
+    unique_ids([q.id for q in questions], "the question set")
     runs: list[dict[str, Any]] = []
     calls_left, cost_left, stopped = config.max_calls, config.max_cost_usd, ""
     recorded = json.loads(Path(baseline).read_text(encoding="utf-8")) if baseline else None
+    baseline_references = None
     if recorded is not None and (problems := baseline_problems(recorded, config, settings, questions)):
         raise ValueError("baseline report is not compatible: " + "; ".join(problems))
-    for setting, top_k in COMPARISON.items():
-        for pipeline in ("standard", "agentic"):
-            if stopped:
-                runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "not_run": stopped})
-                continue
-            if recorded is not None and (setting, pipeline) == ("normal", "standard"):
-                graded = grade(recorded["questions"], load_references(dataset))
-                runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(baseline),
-                             "recorded_baseline": recorded.get("created"), "questions": len(recorded["questions"]),
-                             "stopped": "", "summary": graded["summary"]})
-                continue
-            cfg = dataclasses.replace(config, pipeline=pipeline, top_k=top_k, max_calls=calls_left,
-                                      max_cost_usd=cost_left)
-            report, path = run_evaluation(client, embedder, reranker, scenarios, questions, cfg, settings,
-                                          lambda p=pipeline: make_model_client(p), dataset, out_dir,
-                                          label=f"{setting}_{pipeline}")
-            calls_left -= report["api_calls"]
-            cost_left = round(cost_left - report["total_estimated_cost_usd"], 6)
-            runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(path),
-                         "questions": len(report["questions"]), "stopped": report["stopped"],
-                         "summary": report["grading"]["summary"]})
-            if report.get("fatal"):  # API, model-integration or retrieval-infrastructure failure
-                stopped = f"comparison stopped after a failure in {setting}/{pipeline}: {report['stopped']}"
+    baseline_provenance = None
+    if recorded is not None:  # the stricter provenance check: incompatible facts refuse; missing ones are reported
+        current = rag_manifest(dataclasses.asdict(dataclasses.replace(config, pipeline="standard",
+                                                                      top_k=COMPARISON["normal"])),
+                               settings, list({q.scenario: scenarios[q.scenario] for q in questions}.values()),
+                               embedder, reranker, dataset, [q.id for q in questions])
+        baseline_provenance = compare_manifests(recorded_manifest(recorded), current)
+        if baseline_provenance["status"] == "incompatible":
+            raise ValueError("baseline report is not compatible: " + "; ".join(
+                f"{d['field']}: recorded {d['recorded']!r}, now {d['current']!r}"
+                for d in baseline_provenance["differences"]))
+        # the references the baseline was graded with, never silently replaced (13.2): a changed dataset is refused
+        try:
+            baseline_references = resolve_references(recorded, dataset, regrade=False, history=GitHistory(dataset))
+        except ReferenceMismatch as exc:
+            raise ValueError(f"baseline report is not compatible: {exc}") from exc
     summary = {
         "format": REPORT_FORMAT, "created": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S"),
         "git_commit": git_commit(), "generation": config.generation, "model": settings.model,
         "shared": {k: v for k, v in dataclasses.asdict(config).items() if k not in ("pipeline", "top_k")},
-        "stopped": stopped, "baseline": str(baseline) if baseline else None, "runs": runs,
+        "status": "running", "stopped": stopped, "baseline": str(baseline) if baseline else None, "runs": runs,
+        "baseline_provenance": baseline_provenance,
+        "baseline_references": None if baseline_references is None else {
+            k: v for k, v in baseline_references.items() if k != "references"},
         "note": ("Same questions, model, retrieval mode, reranking and candidate depth; only the pipeline and "
                  "top-k differ. Agentic RAG may search several times, so it can accumulate more evidence than "
                  "one retrieval at the same top-k, at the cost of more calls and tokens. A small synthetic "
                  "dataset shows behaviour, not general superiority. Answer correctness and citation relevance "
                  "need manual review."),
     }
-    path = Path(out_dir) / f"{summary['created']}_{config.generation}_rag_compare.json"
-    Path(out_dir).mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:  # the summary exists before any model invocation and is rewritten after every configuration
+        path = new_report_path(Path(out_dir), f"{summary['created']}_{config.generation}_rag_compare.json")
+        write_json_atomic(path, summary)
+    except OSError as exc:
+        raise PersistenceError(f"the report destination {out_dir} is not writable: {exc}; no model was called") \
+            from exc
+    planned = [(setting, top_k, pipeline) for setting, top_k in COMPARISON.items()
+               for pipeline in ("standard", "agentic")]
+    try:
+        for setting, top_k, pipeline in planned:
+            if stopped:
+                runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "not_run": stopped})
+                continue
+            if recorded is not None and (setting, pipeline) == ("normal", "standard"):
+                kept = [e for e in recorded["questions"] if e["id"] in baseline_references["references"]]
+                graded = grade(kept, baseline_references["references"], report_prices(recorded["settings"]),
+                               "replay")
+                runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(baseline),
+                             "recorded_baseline": recorded.get("created"), "questions": len(kept),
+                             "references": baseline_references["status"], "stopped": "",
+                             "summary": graded["summary"]})
+                continue
+            cfg = dataclasses.replace(config, pipeline=pipeline, top_k=top_k, max_calls=calls_left,
+                                      max_cost_usd=cost_left)
+            report, report_path = run_evaluation(client, embedder, reranker, scenarios, questions, cfg, settings,
+                                                 lambda p=pipeline: make_model_client(p), dataset, out_dir,
+                                                 label=f"{setting}_{pipeline}")
+            calls_left -= report["api_calls"]
+            cost_left = round(cost_left - report["total_estimated_cost_usd"], 6)
+            runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(report_path),
+                         "questions": len(report["questions"]), "stopped": report["stopped"],
+                         "summary": report["grading"]["summary"]})
+            if report.get("fatal"):  # API, model-integration or retrieval-infrastructure failure
+                stopped = f"comparison stopped after a failure in {setting}/{pipeline}: {report['stopped']}"
+            summary["stopped"] = stopped
+            write_json_atomic(path, summary)
+        summary["status"] = "stopped" if stopped else "complete"
+    except BaseException as exc:  # interrupted, or a run raised: keep the summary and mark what did not run
+        done = {(r["setting"], r["pipeline"]) for r in runs}
+        reason = f"interrupted: {type(exc).__name__}: {exc}"
+        runs.extend({"setting": st_, "top_k": k, "pipeline": pl, "not_run": reason}
+                    for st_, k, pl in planned if (st_, pl) not in done)
+        summary["status"], summary["stopped"] = "interrupted", stopped or reason
+        try:
+            write_json_atomic(path, summary)
+        except OSError:  # the original exception is the one to report
+            pass
+        raise
+    write_json_atomic(path, summary)
     return summary, path
 
 
 def _verdicts(res: dict[str, Any]) -> dict[str, Any]:
+    """Outcome, answer and every citation verdict: the individual checks, the answer-level problems (e.g. a missing
+    required citation, which leaves the citation list empty) and the aggregate ``citation_state``. Reports saved
+    before 8.2 have no ``citation_state``; it is derived from their saved checks (``citation_state``), never
+    replaced by a current value."""
+    failure = res.get("failure")
     return {"outcome": res["outcome"], "decided_by": res["decided_by"], "answer": res["answer"],
+            "citation_state": citation_state(res), "citation_problems": list(res["citation_problems"]),
             "citations": [{k: c[k] for k in ("chunk_id", "quote", "verified", "problem", "doc_id", "char_start",
-                                             "char_end")} for c in res["citations"]]}
+                                             "char_end")} for c in res["citations"]],
+            "failure": {k: failure[k] for k in ("category", "stage", "error_type")} if failure else None}
+
+
+SEARCH_FIELDS = ("number", "llm_call", "query", "doc_type", "status", "repeat_of", "delivered", "already_provided",
+                 "omitted_for_budget", "undelivered")
+
+
+def _trajectory(res: dict[str, Any]) -> dict[str, Any]:
+    """The deterministic bookkeeping behind the metrics, for the fields this result recorded (13.2): retrieval hits
+    and their ranks, delivered context, search records, undelivered evidence, termination and counters. Timings and
+    scores are left out; a field the result does not have is absent (never filled in)."""
+    def hits(retrieval: Any) -> list[tuple]:
+        return [(h["hit"]["doc_id"], h["hit"]["chunk_index"], h["hit"]["char_start"], h["hit"]["char_end"], h["rank"])
+                for h in (retrieval or {}).get("hits", [])]
+
+    out: dict[str, Any] = {}
+    if "retrieval" in res:
+        out["retrieval_hits"] = hits(res["retrieval"])
+    if "context" in res:
+        out["context"] = [(c["label"], c["chunk_id"], c["doc_id"], c["char_start"], c["char_end"])
+                          for c in (res["context"] or {}).get("sources", [])]
+    if "searches" in res:
+        out["searches"] = [{k: s_[k] for k in SEARCH_FIELDS if k in s_} | {"hits": hits(s_.get("retrieval"))}
+                           for s_ in res["searches"] or []]
+    if "undelivered" in res:
+        out["undelivered"] = [u["chunk_id"] for u in res["undelivered"] or []]
+    out |= {k: res[k] for k in ("termination", "llm_calls", "tool_calls") if k in res}
+    return out
+
+
+def compare_trajectories(recorded: dict[str, Any], replayed: dict[str, Any]) -> dict[str, Any]:
+    """``identical`` / ``different`` / ``partially_comparable`` (equal where both recorded the field, but the
+    recording lacks some of them). Search records are compared on the keys the recording has."""
+    before, after = _trajectory(recorded), _trajectory(replayed)
+    if "searches" in before and "searches" in after:
+        after["searches"] = [{k: v for k, v in a.items() if k in b} for a, b in zip(after["searches"],
+                                                                                   before["searches"], strict=False)]             + after["searches"][len(before["searches"]):]
+    differences = [k for k in before if before[k] != after.get(k)]
+    unavailable = [k for k in after if k not in before]
+    status = "different" if differences else ("partially_comparable" if unavailable else "identical")
+    return {"trajectory": status, "trajectory_differences": differences, "trajectory_not_recorded": unavailable}
 
 
 def replay_report(
@@ -446,8 +736,10 @@ def replay_report(
         recorded = e["model_calls"]
         info = e["result"].get("generation") or {}
         recorder = RecordingClient(ReplayClient(recorded, info.get("model", "none")))
-        res = result_json(_ask(client, embedder, reranker, scenarios[e["scenario"]], e["question"], config,
-                               settings, recorder, info.get("mode", "mock")))
+        # the pipeline gets the recorded generation mode (identical requests); telemetry labels the run a replay
+        with telemetry.replaying(info.get("mode", "mock")):
+            res, _ = run_question(client, embedder, reranker, scenarios[e["scenario"]], e["question"], config,
+                                  settings, recorder, info.get("mode", "mock"))
         replayed = [c["request"] for c in recorder.calls]
         differences = []
         if not recorded and replayed:
@@ -464,10 +756,24 @@ def replay_report(
             differences.append(f"result differs: {', '.join(changed)}")
         request_same = not differences or all(d.startswith("result differs") for d in differences)
         status = "exact" if not differences else ("not_reproduced" if request_same else "diagnostic")
-        results.append({"id": e["id"], "status": status, "differences": differences, "replayed_result": res})
+        results.append({"id": e["id"], "status": status, "differences": differences}
+                       | compare_trajectories(e["result"], res) | {"replayed_result": res})
     counts = {s: sum(r["status"] == s for r in results) for s in ("exact", "diagnostic", "not_reproduced")}
-    return {"replayed": len(results), "counts": counts, "questions": results,
-            "note": "exact = identical model request and identical outcome, answer and citation verdicts"}
+    trajectory_counts = {s: sum(r["trajectory"] == s for r in results)
+                         for s in ("identical", "different", "partially_comparable")}
+    current = rag_manifest(config, settings, list({e["scenario"]: scenarios[e["scenario"]]
+                                                   for e in report["questions"]}.values()), embedder, reranker)
+    recorded_usage = grade(report["questions"], {e["id"]: {"acceptable_statuses": [], "expected_sources": []}
+                                                 for e in report["questions"]}, report_prices(report["settings"]),
+                           "replay", recorded_transport(report))
+    return {"replayed": len(results), "counts": counts, "trajectory_counts": trajectory_counts, "questions": results,
+            "provenance": compare_manifests(recorded_manifest(report), current),
+            "usage": run_usage([g["usage"] for g in recorded_usage["per_question"].values()],
+                               report_prices(report["settings"])) | {"incurred_now_usd": 0.0},
+            "note": "exact = identical model request and identical outcome, answer and citation verdicts (individual "
+                    "checks, answer-level citation problems and the aggregate citation_state); trajectory (a "
+                    "separate verdict) = retrieval hits and ranks, delivered context, search records, undelivered "
+                    "evidence, termination and counters, timings excluded"}
 
 
 DIRECT_CALLER = {"type": "direct"}
@@ -524,9 +830,9 @@ def parity_report(
         recorded = e["model_calls"]
         info = e["result"].get("generation") or {}
         recorder = RecordingClient(ReplayClient(recorded, info.get("model", "none")))
-        res = _ask(client, embedder, reranker, scenarios[e["scenario"]], e["question"], config, settings, recorder,
-                   info.get("mode", "mock"))
-        replayed = result_json(res)
+        with telemetry.replaying(info.get("mode", "mock")):
+            replayed, _ = run_question(client, embedder, reranker, scenarios[e["scenario"]], e["question"], config,
+                                       settings, recorder, info.get("mode", "mock"))
         before, after = _behaviour(e["result"]), _behaviour(replayed)
         native = [c["request"] for c in recorded]
         graph = [c["request"] for c in recorder.calls]
@@ -541,7 +847,7 @@ def parity_report(
             "behaviour_differences": [k for k in before if before[k] != after[k]], "requests": requests,
             "tools_identical": all(r["tools"] == native[0]["tools"] for r in graph) if native else not graph,
             "system_identical": all(r["system"] == native[0]["system"] for r in graph) if native else not graph,
-            "model_calls": [len(native), len(graph)], "events": [ev["node"] for ev in res.events],
+            "model_calls": [len(native), len(graph)], "events": [ev["node"] for ev in replayed.get("events", [])],
         })
     counts = {"behavioural_parity": sum(r["behaviour"] == "parity" for r in results),
               "requests_structurally_identical": sum(r["requests"] == "structurally_identical" for r in results),

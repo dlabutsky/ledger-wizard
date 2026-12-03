@@ -20,6 +20,8 @@ APP = str(Path(__file__).parents[1] / "app.py")
 def offline_qdrant(monkeypatch, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_MODE", "mock")
     monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))  # never the user's real traces
+    monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))  # nor reports or spans
+    monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
     monkeypatch.setattr(cli, "connect", lambda: QdrantClient(":memory:"))
     st.cache_resource.clear()
     yield
@@ -104,7 +106,8 @@ def test_rag_tab_asks_for_indexing_first_without_calling_anything(monkeypatch):
 def test_semantic_search_tab_renders_without_server_or_model():
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert [t.label for t in at.tabs][-2:] == ["🔎 Semantic search", "💬 Ask documents (RAG)"]
+    assert [t.label for t in at.tabs][-3:] == ["🔎 Semantic search", "💬 Ask documents (RAG)",
+                                              "📈 Evaluation & observability"]
     assert any("is not indexed yet" in w.value for w in at.warning)
     assert any("**Dimensions** 384" in m.value for m in at.markdown)
     assert "Example query" in [s.label for s in at.selectbox]

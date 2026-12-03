@@ -23,6 +23,7 @@ from typing import Literal
 
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import Embedder
@@ -160,7 +161,9 @@ def retrieve(
     rerank: dict[str, float] = {}
     if reranker is not None and order:
         t = time.perf_counter()
-        rerank = dict(zip(order, reranker.score(query, [by_id[c].text for c in order]), strict=True))
+        with telemetry.span("rerank", ledgerwizard__reranker=getattr(reranker, "model_name", None),
+                            ledgerwizard__rerank__candidates=len(order)):
+            rerank = dict(zip(order, reranker.score(query, [by_id[c].text for c in order]), strict=True))
         order = sorted(order, key=lambda c: -rerank[c])  # stable: ties keep the retrieval order
         timings["rerank"] = _ms(t)
     timings["total"] = _ms(started)

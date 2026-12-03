@@ -9,6 +9,8 @@ The full list; the README shows a summary.
   - a contradiction issue linked to an independently supported entry
 
   The deterministic guard stays: an issue that names an entry still holds that entry back from the ledger.
+- The seven historical accounting traces predate final-result snapshots: their replay compares execution only,
+  and their final-result comparison is reported as unavailable.
 - Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
 - The token budget is checked before each call, so one response can overshoot it.
 - Bank statement closing balances are recognised in exactly two formats:
@@ -48,8 +50,45 @@ The full list; the README shows a summary.
   [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do).
 - **Parity:** native/LangGraph parity cannot detect a defect in the code both pipelines share (`execute_search`,
   `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
-- **Usage accounting:** if an API response succeeds but LangChain's conversion of it fails, the report's total cost
-  includes that response, but `grade()` takes per-question tokens and cost from the result, which lacks it.
+- Evaluation and observability (see [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#limitations)):
+  - **Grading:**
+    - no human answer-quality grades exist; the recorded RAG question-runs need human grading;
+    - the existing grades are AI assistant reviews by Claude Code and ChatGPT, kept apart, plus one live LLM judge
+      run (13.4, Claude Sonnet 5.5, 60 verdicts, estimated $0.445724);
+    - the CP12.2 approval is a workflow decision, not a grade;
+    - judge quality is measured only as agreement with AI assistant reviews. Correctness agreement over the 60
+      candidates is 57/60 unanimous across four evaluators, which is not proof of correctness. The evaluators share
+      the references, the rubric and the questions, and three of the four are Claude models: the blind reviews make
+      the procedures independent, not the model families;
+    - transcribed reviews carry no candidate fingerprints, so their identity is partially verifiable;
+    - ChatGPT's 9.2 review is represented only by its stated totals and four named cases (13.2). The later blind
+      ChatGPT review of the 60 candidates is a separate evaluator, not a reconstruction of it;
+    - the rubric leaves room on conflicting evidence, completeness for abstentions, prompt injection and partial
+      answers; disagreements cluster there (EVALS_OBSERVABILITY.md);
+    - no result is statistically significant (15 unique questions, one run per configuration), and this is not a
+      production-grade evaluation.
+  - **Historical provenance is partial:** model revisions, scenario fingerprints and some settings were not
+    recorded before Checkpoint 13. A model name does not pin the provider-side model version. A model revision is
+    recorded only from a single cached snapshot in the loader's cache.
+  - **Standard RAG:** an exception after a successful response still propagates out of `ask()`. Evaluation records
+    it as a failed question with its usage (13.1); the app shows the exception.
+  - **SDK retries:** transport retries inside an SDK are not observable. Live evaluation requires retries 0 where
+    the client exposes the setting; otherwise it records them as unobservable. Derived HTTP attempts are an upper
+    bound, not wire-level counts.
+  - **Provenance:** in a replay several manifest facts come from the recording itself (equal by construction); the
+    independently checked ones are listed in EVALS_OBSERVABILITY.md. A cached model revision is a snapshot name, not
+    a hash of the files.
+  - **Usage:** a response without a usage block has unknown, not zero, usage; costs are rounded per question.
+  - **Persistence:** reports survive observed failures (unusable destination, failed write, interruption), not every
+    crash or storage fault.
+  - **Judge runner:** one authorized live run (13.4). It records no per-call latency. Claude Sonnet 5.5 needs
+    `THINKING=between_tools`, because it rejects `disabled`.
+  - **Tracing:**
+    - opt-in and local only;
+    - the GenAI conventions have Development status;
+    - MCP spans are host-side only, and the per-question MCP server start-up is outside the traced pipeline span
+      (13.3: about 5.3 s per question against a 4.4 s mean pipeline);
+    - LangGraph traces show `validate answer` twice (the result is rebuilt by `finalize`).
 - Memory and human review (see [MEMORY_HITL.md](MEMORY_HITL.md#limitations)):
   - a single-user, single-process local demo: thread mutations are serialized by an in-process lock only (no
     cross-process coordination);
@@ -61,12 +100,18 @@ The full list; the README shows a summary.
   - a state-format change makes old threads unusable (no migration);
   - stateful mode has one minimal live run only (12.2: three questions in one conversation, all correct; the first
     answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents).
-- **Deferred to later checkpoints:**
-  - Evals and Observability: aggregate citation-verdict comparison (citation_state, citation_problems) in replay
-    and parity, comprehensive provenance and version fingerprints, usage-accounting reconciliation, richer execution
-    tracing, restructuring the evaluation module, final-result snapshot comparison in accounting replay.
-  - (Done in Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state;
-    see MCP.md. Done in Checkpoint 12: JSON-compatible graph state, SQLite persistence, interrupt/resume review,
-    per-run consent for the accounting agent; see MEMORY_HITL.md.)
+- **Resolved deferred work:**
+  - Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state; see MCP.md.
+  - Checkpoint 12: JSON-compatible graph state, SQLite persistence, interrupt/resume review, and per-run consent
+    for the accounting agent; see MEMORY_HITL.md.
+  - Checkpoint 13:
+    - citation-verdict comparison in replay and parity;
+    - provenance manifests;
+    - usage-accounting reconciliation;
+    - local tracing;
+    - the evaluation module split;
+    - final-result snapshots in accounting replay.
+
+    See EVALS_OBSERVABILITY.md.
 - Not built yet: human approval of accounting entries in the UI (RAG answers can be reviewed), a scenario CLI,
   document upload. Also out of scope: VAT, FX, accruals, fixed assets.

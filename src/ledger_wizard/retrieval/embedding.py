@@ -79,8 +79,9 @@ class BgeEmbedder:
         from fastembed import TextEmbedding
         from tokenizers import Tokenizer
 
+        self.cache_dir = Path(cache_dir or default_cache_dir())  # reported in provenance manifests
         self._model = TextEmbedding(
-            MODEL_NAME, cache_dir=str(cache_dir or default_cache_dir()), providers=["CPUExecutionProvider"]
+            MODEL_NAME, cache_dir=str(self.cache_dir), providers=["CPUExecutionProvider"]
         )
         # FastEmbed's tokenizer truncates at 512 tokens; a copy without truncation lets us *measure*.
         self._tokenizer = Tokenizer.from_str(self._model.model.tokenizer.to_str())

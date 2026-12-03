@@ -66,6 +66,27 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   chunk identity, text at offsets) before it can become evidence; MCP failures end the run as `retrieval_failed`,
   never a fallback to local retrieval. The agent's retrieval boundary is `agentic.Search` (`local_search` default);
   agent state (evidence, budgets, citations) stays in the host. Never modify the user's Claude configuration.
+- `telemetry.py` is a neutral leaf (imports only OpenTelemetry); any layer may import it. Tracing is off unless
+  `telemetry.configure` installs the module-local provider (never the global one, no auto-instrumentation); exporters
+  are in-memory or a local JSON-lines file only (`~/.ledgerwizard/telemetry`, `LEDGERWIZARD_TELEMETRY_DIR`), never a
+  network/cloud exporter. Span attributes never carry prompts, questions, document text, outputs, keys or headers.
+  Exporter failures must not change results. GenAI conventions (status Development) where they apply.
+- Evaluation is split: `rag/evals/` (dataset, usage, metrics, annotations, judge, analysis) and `rag/evaluation.py`
+  (execution, recording, `InvocationBudget`, failure records, replay, parity; CLI unchanged). Usage comes only from recorded exchanges
+  (`evals/usage.py`); replay usage is never incurred; never invent usage. The LLM judge uses the `ModelClient`
+  protocol and runs only on explicit authorization (one authorized live run, CP13.4); a valid verdict needs one complete
+  `submit_verdict` call (`invalid_response` / `provider_failure` are never negative verdicts). Human, assistant-review
+  (one evaluator id per assistant: Claude Code and ChatGPT are never merged) and judge annotations are never mixed;
+  a human approval is a `WorkflowDecision`, never a grade; never record human grades nobody gave. Annotations and
+  agreement must not contradict report/candidate fingerprints. Re-grading a saved report uses
+  `dataset.resolve_references` (its recorded reference version, or an explicit, labelled `--regrade`).
+  `provenance.py` manifests: compare fact by fact (not applicable / known equal / known different / unknown);
+  an unknown applicable fact is never verified; never fill a recorded fact with current metadata; a model revision
+  only from a single cached snapshot in the loader's cache; legacy artifacts get derived manifests marked `legacy`.
+  Evaluation: an exception escaping a pipeline becomes a failed-question record (exchanges and usage kept, fatal
+  stop); limits count logical invocations (`InvocationBudget`); live evaluation refuses SDK retries other than 0.
+  Replay/parity run inside `telemetry.replaying()` (replay spans, recorded usage only); the pipelines still get the
+  recorded generation mode.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -87,9 +108,12 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - `evaluation/retrieval_queries.json` = retrieval relevance judgments, read only by `retrieval/evaluation.py`
   (and tests); never by retrieval, search, app or agent code. Do not tune retrieval on it.
 - `evaluation/rag_questions.json` = RAG question set with acceptable statuses, reference answers and expected
-  sources. Read only by `rag/evaluation.py` (and tests): `load_questions` (id, scenario, category, question) for
-  generation; `load_references` only after all generations, for grading. Never send reference fields to the model;
-  never read the file from the pipeline, app or agent code. Do not tune prompts or retrieval on it.
+  sources. Read only by the evaluation code (`rag/evaluation.py`, `rag/evals/*`, including the judge runner), by
+  the read-only Evaluation & observability view in `app.py` (references via `resolve_references`, for grading saved
+  reports), and by tests: `load_questions` (id, scenario, category, question) for generation; references only after
+  all generations, for grading or judging. Never send reference fields to an answering model (the judge receives
+  the verified reference as untrusted data); never read the file from the answering pipelines, the accounting agent
+  or the app's question-answering paths. Do not tune prompts or retrieval on it.
 - RAG evaluation reports, replays and the 8.1 live baseline live in `~/.ledgerwizard/rag_eval` (outside Git; never
   commit them). They hold requests and raw responses, never API keys or headers.
 - Synthetic documents only. Never commit `.env`, keys, or real financial data.
@@ -99,6 +123,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
 - Default model: cheapest Haiku; thinking off/lowest effort; limits from `.env`
   (MAX_TOKENS=2048, MAX_ITERATIONS=10, MAX_SUBMIT_RETRIES=2, TOKEN_BUDGET). Never auto-raise
   limits or switch to Sonnet/Opus — ask first.
+- `THINKING` is sent exactly as set (`agent.llm.thinking_param`): `disabled` (default) | `adaptive` (omitted) |
+  `between_tools` (Claude Sonnet 5.5's thinking-off setting; Sonnet 5.5 rejects `disabled`); unknown values are refused.
 - Development: targeted reads/changes, no subagents unless necessary, concise reports.
 
 ## Status
@@ -248,7 +274,45 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
   `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
   documents. No further live calls without approval.
+- Checkpoint 13 incl. 13.1-13.4 and the final analysis (Evaluation and Observability; branch
+  feature/evals-observability): approved, merged into main, tagged v0.11.0. Complete. 13-13.2: no live calls. RAG reports format 3 (manifest, prices, per-question usage, `usage`), accounting traces format 2
+  (`final_result` snapshot + manifest; format 1 = final result unavailable). Replay/parity compare citation_state,
+  citation_problems and every citation verdict. `ledger-wizard-rag-eval analyze`, `ledger-wizard-observe demo|show`,
+  Streamlit tab "📈 Evaluation & observability" (read-only). Annotations (outside Git) in
+  `~/.ledgerwizard/rag_eval/annotations`: Claude Code reviews of the 4 live configurations + 10.2/12.2, ChatGPT's
+  9.2 "as asked" grades and 12.2 assessment (assistant_review, own ids); no human grades (13.1 F7). Regression: 7/7 traces exact,
+  61/61 replays exact, 30/30 parity, 4/4 Local/MCP; historical provenance partially verifiable. Outputs
+  `*_checkpoint-13_*` in `~/.ledgerwizard/rag_eval` and spans in `~/.ledgerwizard/telemetry` (keep them).
+  Docs: docs/EVALS_OBSERVABILITY.md. Deps: opentelemetry-sdk 1.45.2 (+ semantic-conventions 0.66b2).
+  13.1 (review corrections F1-F7, no new deps): report format 4 (`transport`, `invocation_budget`, failure records),
+  manifest version 2, reference integrity, annotation fingerprints, replay telemetry, judge contract `judge-v2`,
+  repeated vs no-new-evidence searches. Annotations re-attributed outside Git (ChatGPT = assistant_review; the CP12.2
+  approval in `~/.ledgerwizard/rag_eval/decisions`; superseded files in `annotations/superseded_cp13`). Outputs
+  `*_checkpoint-13.1_*` (incl. the raw spans JSONL) in `~/.ledgerwizard/rag_eval`; keep them.
+  13.2 (independent review F1-F16, no new deps): ChatGPT annotations reduced to its stated totals + 4 named cases
+  (copies in `annotations/superseded_cp13_1`; no Claude-vs-ChatGPT agreement statistic exists); durable reports
+  (written before the first call, atomic per question, `PersistenceError` stops further calls, interrupted runs and
+  comparisons keep partial results and `not_run`); `ledger-wizard-rag-eval judge` (`rag/evals/judge_runner.py`:
+  mock default, live only with `--live --authorize-live-api-calls`, global invocation and estimated-cost limits,
+  retries 0, rubric `judge-v3` with verdict/candidate consistency); baseline references resolved; interrupted /
+  refused invocations and responses without usage counted; replay trajectory verdict (separate from exact);
+  format-2 trace without snapshot = `missing` (a difference); duplicate ids refused; resilient view; undelivered
+  evidence metric; manifest v3 (`configured_sdk_max_retries` vs `observed_sdk_max_retries`; untracked source files
+  make Git state dirty); `run --pipeline langgraph --retrieval mcp --trace` adapter. Outputs `*_checkpoint-13.2_*`
+  (incl. raw spans JSONL, review reproduction, judge runner demo, live experiment plan) and the mock rehearsal in
+  `rag_eval/cp13.2_rehearsal`; keep them.
+  13.3 (approved; one authorized live run): 15 questions, LangGraph + stdio MCP retrieval + local tracing, Haiku;
+  33 calls, ~$0.011227; 26/26 MCP calls ok, 145 spans, 15/15 replay exact (local) and identical (MCP); pipeline mean
+  4.39 s vs ~10 s wall per question (MCP start-up outside the span). 13.4 (approved; one authorized live judge run):
+  Sonnet 5.5, `THINKING=between_tools` (commit 2dd3243; Sonnet 5.5 rejects `disabled`), effort medium, 60 verdicts,
+  0 invalid, ~$0.445724 of the authorized $1.65. Final analysis (no live calls): blind Claude Code and ChatGPT reviews
+  of the 60 candidates imported as separate `assistant_review` sets (`annotations/blind_cp13_4_*`, models unknown,
+  identity verified via the mapping; originals preserved in `rag_eval/cp13_final/`); four-evaluator comparison
+  (correctness unanimous 57/60; blind-vs-blind 58/60, kappa 0.765). Outputs in `rag_eval/*_checkpoint-13.3_*`,
+  `*_checkpoint-13.4_*`, `cp13_final/`; keep them. Release verification: 1,222 offline tests + 100% unit coverage,
+  11/11 smoke, 7/7 traces exact, 76/76 RAG replays exact, 30/30 parity, 4/4 Local/MCP, CP13.3 15/15 via MCP.
+  Released as v0.11.0. No further live calls without approval.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
-- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
-  comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).
+- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs
+  (no human grades exist); any further live judge run (needs approval).

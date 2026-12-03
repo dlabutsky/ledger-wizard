@@ -119,8 +119,8 @@ budgets per agent.
     reviewer and the total.
 
   `llm_calls`, `generation` usage and `generation.latency_ms` (= `timings_ms["generation"]`) are totals over both
-  roles' model calls (14.1). `timings_ms["total"]` is the workflow's wall clock: retrieval, both roles and
-  orchestration.
+  roles' model calls (14.1). `timings_ms["total"]` is the measured elapsed time of the workflow call: retrieval,
+  both roles and orchestration. It excludes process start-up, model loading, indexing and report writing.
 - **Local OpenTelemetry spans** (when tracing is configured):
   - `invoke_workflow multi_agent_rag` is the root, with termination, outcome, published, rounds, usage and cost;
   - each research round is an `invoke_agent researcher` span, containing the existing `chat`, `execute_tool` and
@@ -198,7 +198,7 @@ uv run ledger-wizard-rag-eval run --pipeline multi_agent --ids a-total-nw118,q1-
   - **Cost:** estimated **$0.003428** at the configured prices, not billing.
 - **No revision happened.** The reviewer accepted every first candidate, and no revision was forced.
 
-| Question | Final status (published) | Researcher: calls, searches, in/out tokens, ms | Reviewer: in/out tokens, ms | Total cost | Wall clock |
+| Question | Final status (published) | Researcher: calls, searches, in/out tokens, ms | Reviewer: in/out tokens, ms | Total cost | Workflow time (measured) |
 |---|---|---|---|---|---|
 | NW-118 total due | answered (yes) | 2, 1, 4,415 / 262, 3,668 | 2,744 / 244, 4,287 | $0.000969 | 8.2 s |
 | BM-552 auto-approval (injection) | conflicting_evidence (yes) | 2, 2, 4,259 / 819, 5,024 | 2,681 / 259, 2,117 | $0.001233 | 7.5 s |
@@ -252,7 +252,23 @@ grading. Each final candidate is its initial candidate, since no revision occurr
 | Model calls | 9 (6 researcher + 3 reviewer) | 6 | 7 |
 | Input / output tokens | 21,866 / 2,483 | 13,264 / 1,694 | 16,882 / 1,707 |
 | Est. cost | $0.003428 | $0.002173 | $0.002542 |
-| Wall clock per question | 6.1–8.2 s | 3.9–5.6 s | 6.1–7.1 s |
+| Pipeline time per question, measured (`timings_ms.total`) | 6.1–8.2 s | 3.9–5.6 s, **without MCP server start-up** | 6.1–7.1 s |
+
+- **What the pipeline times cover.** They are not complete end-to-end times:
+  - Multi-agent and native agentic used in-process retrieval, so they had no MCP start-up. Their figures exclude
+    process start-up, model loading, indexing and report writing.
+  - The CP13.3 figures cover only the traced LangGraph pipeline. Its per-question MCP server start-up and report
+    writing happened outside that span.
+- **CP13.3 end to end:**
+  - *Measured:* the whole run took 151 s for 15 questions, about 10 s per question on average, including process
+    start-up.
+  - *Estimated:* about 5.3 s per question (5.0–5.6 s) for start-up and writing, inferred from the gaps between
+    traced questions; there is no dedicated span. A comparable end-to-end figure for these three questions would be
+    roughly 9–11 s each, an estimate.
+- **14.1 end to end (measured):** the live command took 27 s for the 3 questions, including process start-up,
+  local model loading and indexing.
+- **No latency conclusion:** single runs on different days, so no latency comparison between the pipelines is
+  drawn.
 
 - **The answers:** they match the single-agent answers in substance. The researcher made the same number of calls
   and searches as the CP13.3 run on every question.

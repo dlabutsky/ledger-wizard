@@ -53,6 +53,7 @@ from langgraph.runtime import Runtime
 from langsmith import tracing_context
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
@@ -192,7 +193,15 @@ def check_limits(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, An
 def call_model(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]:
     started = time.perf_counter()
     try:
-        ai: AIMessage = runtime.context.chain.invoke({"messages": state["messages"]})
+        deps = runtime.context
+        provider = "anthropic" if deps.generation == "live" else f"ledgerwizard.{deps.generation}"
+        with telemetry.span(f"chat {deps.model}", "client", gen_ai__operation__name="chat",
+                            gen_ai__provider__name=provider, gen_ai__request__model=deps.model) as chat:
+            ai: AIMessage = deps.chain.invoke({"messages": state["messages"]})
+            usage_ = ai.usage_metadata or {}
+            telemetry.set_attributes(chat, gen_ai__usage__input_tokens=usage_.get("input_tokens"),
+                                     gen_ai__usage__output_tokens=usage_.get("output_tokens"),
+                                     gen_ai__response__finish_reasons=[ai.response_metadata.get("stop_reason")])
     except Exception as exc:
         error = f"generation failed: {type(exc).__name__}: {exc}"
         return {"termination": "api_error", "error": error, "note": error}
@@ -458,6 +467,22 @@ def recursion_backstop(agent: AgentConfig) -> int:
     return 4 * agent.max_llm_calls + 10  # backstop only; AgentConfig limits decide
 
 
+def _langgraph_attributes(result: LangGraphResult, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    gen = result.generation
+    return {"ledgerwizard__outcome": result.outcome, "ledgerwizard__termination": result.termination,
+            "ledgerwizard__citation_state": result.citation_state, "ledgerwizard__model_calls": result.llm_calls,
+            "ledgerwizard__searches": len(result.searches), "ledgerwizard__retrieval__transport": result.retrieval_backend,
+            "gen_ai__request__model": gen.model if gen else None,
+            "gen_ai__usage__input_tokens": gen.input_tokens if gen else None,
+            "gen_ai__usage__output_tokens": gen.output_tokens if gen else None,
+            "ledgerwizard__est_cost_usd": gen.est_cost_usd if gen else None,
+            "error_type": result.termination if result.termination not in ("submitted", "") else None}
+
+
+@telemetry.instrument("invoke_agent langgraph_rag", start=lambda *a, **k: {
+    "gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "langgraph_rag", "ledgerwizard__pipeline":
+    "langgraph", "ledgerwizard__generation": k.get("generation", "mock"), "ledgerwizard__retrieval__top_k": k.get(
+        "top_k", 5)}, end=_langgraph_attributes)
 def ask_langgraph(
     client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
     mode: str = "hybrid", reranker: Reranker | None = None, top_k: int = 5, candidates: int = 20, rrf_k: int = 60,

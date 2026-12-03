@@ -57,6 +57,13 @@ from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, se
 from ledger_wizard.mcp_retrieval.server import missing_models
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
 from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
+from ledger_wizard.observability import default_dir as default_telemetry_dir
+from ledger_wizard.observability import review_phases, span_rows, traces
+from ledger_wizard.rag.evals.analysis import analyze_report, describe, load_report
+from ledger_wizard.rag.evals.annotations import load_annotation_dir
+from ledger_wizard.rag.evals.dataset import load_references
+from ledger_wizard.rag.evaluation import default_out_dir
+from ledger_wizard.telemetry import load_spans
 from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import RunResult, replay_trace, run_scenario
 
@@ -354,6 +361,14 @@ def render_trace_info(result: RunResult) -> None:
     else:
         st.success("**Exact reproduction** — compatible inputs and identical execution results "
                    "(same tool results and termination).")
+    if rep.final_result == "different":
+        st.error("The final financial result differs from the recorded snapshot:\n"
+                 + "\n".join(f"- {d}" for d in rep.final_result_differences))
+    st.caption({"identical": "Final result: identical to the recorded snapshot (statements, balances, statuses).",
+                "different": "Final result: differs from the recorded snapshot.",
+                "unavailable": "Final result: not compared; this trace was recorded before final-result snapshots "
+                               "existed (it is never rebuilt from current code)."}[rep.final_result]
+               + (f" Provenance: {rep.provenance['status'].replace('_', ' ')}." if rep.provenance else ""))
 
 
 def render_entry(entry: JournalEntry, assessment: EntryAssessment, ctx: AccountingContext) -> None:
@@ -1236,6 +1251,142 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
         _render_rag_result(result)
 
 
+# ------------------------------------------------------------------ evaluation & observability (read-only)
+
+
+def fraction(r: dict | None) -> str:
+    """'n/of (rate%)' with its denominator; never a bare percentage, and '–' when nothing was measured."""
+    if not r or not r.get("of"):
+        return "–"
+    return f"{r['n']}/{r['of']} ({100 * r['rate']:.0f}%)"
+
+
+def eval_comparison_rows(analyses: list[dict]) -> list[dict]:
+    rows = []
+    for a in analyses:
+        m, u, c = a["metrics"], a["usage"], a["config"]
+        rows.append({"Run": a["label"], "Pipeline": c["pipeline"], "Top-k": c["top_k"], "Questions": m["questions"],
+                     "Status match": fraction(m["status_match"]),
+                     "Required sources in context": fraction(m["required_sources_in_context"]),
+                     "Answers with verified citations": fraction(m["answers_citations_verified"]),
+                     "Citations structurally valid": fraction(m["citations_structurally_valid"]),
+                     "Model calls": u["logical_invocations"], "Input tokens": u["input_tokens"],
+                     "Output tokens": u["output_tokens"], "Est. cost (recorded)": f"${u['est_cost_usd']:.6f}",
+                     "Mean latency ms": m["latency_ms"]["mean"]})
+    return rows
+
+
+def quality_rows(analyses: list[dict], kinds: tuple[str, ...]) -> list[dict]:
+    """Annotation-based answer quality, one row per run and evaluator, only for the given evaluator types."""
+    return [{"Run": a["label"], "Evaluator": s["evaluator"]["id"], "Type": kind,
+             "Rubric": s["evaluator"]["rubric_version"], "Correct": fraction(s["correct"]),
+             "Correct or partial": fraction(s["correct_or_partial"]),
+             "Appropriate abstentions": fraction(s["appropriate_abstentions"]), "Ungraded runs": s["ungraded"]}
+            for a in analyses for kind in kinds for s in a["annotations"].get(kind, [])]
+
+
+def provenance_rows(reports: dict[str, dict]) -> list[dict]:
+    return [{"Report": name} | {k.replace("_", " ").capitalize(): "" if v is None else str(v)
+                                for k, v in describe(r).items()} for name, r in reports.items()]
+
+
+def category_rows(analysis: dict) -> list[dict]:
+    return [{"Category": cat, "Questions": m["questions"], "Status match": fraction(m["status_match"]),
+             "Required sources in context": fraction(m["required_sources_in_context"]),
+             "Answers with verified citations": fraction(m["answers_citations_verified"])}
+            for cat, m in analysis["by_category"].items()]
+
+
+def timeline_rows(spans: list[dict], trace_id: str) -> list[dict]:
+    keep = ("gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
+            "ledgerwizard.outcome", "ledgerwizard.search.status", "ledgerwizard.retrieval.transport",
+            "ledgerwizard.retrieval.hits", "ledgerwizard.turn_status")
+    return [{"Span": "  " * r["depth"] + r["name"], "Start ms": r["start_ms"], "Duration ms": r["duration_ms"],
+             "Status": r["status"], "Error": r["error_type"] or "",
+             "Details": ", ".join(f"{k.split('.')[-1]}={r['attributes'][k]}" for k in keep if k in r["attributes"])}
+            for r in span_rows(spans, trace_id)]
+
+
+def render_evals() -> None:
+    """Saved evaluation reports, annotations and local spans. Reads files only: it never runs a model or retrieval."""
+    st.caption("Read-only: saved evaluation reports, annotation files and local OpenTelemetry spans. Nothing here "
+               "calls a model or runs retrieval. Small datasets: every figure shows its denominator, and no "
+               "difference is claimed to be statistically significant.")
+    base = default_out_dir()
+    names = sorted(p.name for p in base.glob("*_rag_eval.json")) if base.is_dir() else []
+    if not names:
+        st.info(f"No saved evaluation reports in `{base}`. Run `uv run ledger-wizard-rag-eval run` (mock) first.")
+    else:
+        chosen = st.multiselect("Saved evaluation reports", names, default=[n for n in names if "live" in n][:4],
+                                key="eval_reports")
+        reports = {n: load_report(base / n) for n in chosen}
+        references = load_references()
+        sets = load_annotation_dir(base / "annotations")
+        analyses = [analyze_report(r, references, n.split("_rag_eval")[0], sets, n) for n, r in reports.items()]
+        if analyses:
+            st.markdown("**Configuration and provenance** (as recorded; reports before Checkpoint 13 have no manifest)")
+            st.dataframe(provenance_rows(reports), hide_index=True)
+            st.markdown("**Deterministic metrics, calls, tokens, cost and latency** (recorded runs; status match is "
+                        "not answer accuracy; costs are estimates recorded with each run, not billing)")
+            st.dataframe(eval_comparison_rows(analyses), hide_index=True)
+            st.markdown("**Answer quality: human annotations**")
+            human = quality_rows(analyses, ("human",))
+            if human:
+                st.dataframe(human, hide_index=True)
+            else:
+                st.caption("No human annotations exist for these runs; human grading is still needed.")
+            st.markdown("**Answer quality: other reviews** (assistant or unspecified reviewers; not human figures)")
+            others = quality_rows(analyses, ("assistant_review", "unspecified_reviewer"))
+            if others:
+                st.dataframe(others, hide_index=True)
+            else:
+                st.caption("No other reviews for these runs.")
+            st.markdown("**LLM-judge verdicts** (automatic; not ground truth, never merged with the grades above)")
+            judged = quality_rows(analyses, ("llm_judge",))
+            if judged:
+                st.dataframe(judged, hide_index=True)
+            else:
+                st.caption("No judge verdicts for these runs (no live judge has been run).")
+            selected = st.selectbox("Inspect a run", [a["label"] for a in analyses], key="eval_inspect")
+            detail = next(a for a in analyses if a["label"] == selected)
+            st.dataframe(category_rows(detail), hide_index=True)
+            if detail["failed_cases"]:
+                st.markdown(f"**Cases to inspect** ({len(detail['failed_cases'])} of {detail['metrics']['questions']})")
+                st.dataframe([{"Question": f["id"], "Reasons": ", ".join(f["reasons"]), "Status": f["status"],
+                               "Citations": f["citation_state"], "Answer or error": f["answer"]}
+                              for f in detail["failed_cases"]], hide_index=True)
+            else:
+                st.caption("No deterministic failure signals in this run (it may still contain factual errors).")
+    st.divider()
+    render_spans()
+
+
+def render_spans() -> None:
+    folder = default_telemetry_dir()
+    files = sorted(folder.glob("*.jsonl"), reverse=True) if folder.is_dir() else []
+    if not files:
+        st.info(f"No saved spans in `{folder}`. Run `uv run ledger-wizard-observe demo` (offline) to create some.")
+        return
+    file = st.selectbox("Saved spans (local OpenTelemetry export)", files, format_func=lambda f: f.name,
+                        key="spans_file")
+    spans = load_spans(file)
+    found = traces(spans)
+    if not found:
+        st.caption("This file holds no complete trace.")
+        return
+    chosen = st.selectbox("Trace", found, format_func=lambda t: f"{t['name']} · {t['spans']} spans · "
+                                                                f"{t['duration_ms']} ms", key="spans_trace")
+    st.dataframe(timeline_rows(spans, chosen["trace_id"]), hide_index=True)
+    phases = review_phases(spans)
+    if phases:
+        st.markdown("**Stateful runs: original execution vs human review** (waiting time is not inference time)")
+        st.dataframe([{"Conversation": p["conversation"][:8], "Decision": p["decision"],
+                       "Original execution ms": p["original_execution_ms"],
+                       "Original generation ms": p["original_generation_ms"], "Human waiting ms": p["human_waiting_ms"],
+                       "Review execution ms": p["review_execution_ms"], "Linked to turn": p["linked_to_turn"]}
+                      for p in phases], hide_index=True)
+
+
 def main() -> None:
     st.set_page_config(page_title="LedgerWizard", page_icon="📒", layout="wide")
     settings = Settings.from_env()
@@ -1257,9 +1408,9 @@ def main() -> None:
 
     st.header(scenario.title)
     st.caption(scenario.description)
-    tab_in, tab_run, tab_entries, tab_fs, tab_search, tab_rag = st.tabs(
+    tab_in, tab_run, tab_entries, tab_fs, tab_search, tab_rag, tab_evals = st.tabs(
         ["📄 Inputs", "🤖 Agent run", "🧾 Entries & validation", "📊 Provisional statements", "🔎 Semantic search",
-         "💬 Ask documents (RAG)"]
+         "💬 Ask documents (RAG)", "📈 Evaluation & observability"]
     )
     with tab_in:
         render_inputs(scenario)
@@ -1267,6 +1418,8 @@ def main() -> None:
         render_semantic_search(scenario)
     with tab_rag:
         render_rag(scenario, settings)
+    with tab_evals:
+        render_evals()
     if result is None:
         for tab in (tab_run, tab_entries, tab_fs):
             tab.info("Press **▶ Run agent** in the sidebar.")

@@ -147,7 +147,10 @@ def test_mock_run_saves_everything_and_grades_after_generation(tmp_path, dataset
     assert path.parent == tmp_path / "out" and path.name.endswith("_mock_rag_eval.json")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved == json.loads(json.dumps(report))
-    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (2, "abc1234", 0, "")
+    assert (saved["format"], saved["git_commit"], saved["api_calls"], saved["stopped"]) == (3, "abc1234", 0, "")
+    assert saved["manifest"]["report"] == {"kind": "rag_eval", "schema_version": 3}
+    assert saved["usage"]["incurred_est_cost_usd"] == 0.0 and saved["usage"]["logical_invocations"] == len(
+        [c for q in saved["questions"] for c in q["model_calls"]])
     assert saved["config"]["reranker"] == "fake-reranker" and saved["config"]["top_k"] == 5
     assert len(saved["prompt_sha256"]) == len(saved["dataset_sha256"]) == 64
     first = saved["questions"][0]
@@ -204,7 +207,11 @@ def test_grade_handles_missing_retrieval_and_answers():
         "abstention_expected": False, "termination": None, "search_requests": 1,
         "unique_documents": 0, "unique_chunks": 0, "context_estimated_tokens": 0, "retrieval_calls": 1,
         "undelivered_chunks": 0,
-        "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0}
+        "llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0.0,
+        # Checkpoint 13 additions
+        "answerable": True, "abstention_acceptable": False, "required_source_recall": 0.0, "reciprocal_rank": 0.0,
+        "citations": 0, "citations_verified": 0, "missing_required_citation": False, "infrastructure_error": True,
+        "redundant_searches": 0}
     assert g["summary"]["no_model_answer"] == 1 and g["summary"]["mean_unique_chunks"] == 0
     assert grade([], {})["summary"]["mean_latency_ms"] == 0.0
 
@@ -278,7 +285,7 @@ def test_revalidation_reports_changed_verdicts_only(tmp_path, dataset, stubbed):
 
 @pytest.fixture
 def cli_env(monkeypatch, tmp_path):
-    calls = SimpleNamespace(indexed=[], runs=[], replays=[], live_clients=[], counts=None, changed=[])
+    calls = SimpleNamespace(indexed=[], runs=[], replays=[], live_clients=[], counts=None, changed=[], provenance=None)
     monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: Settings(rag_timeout_s=30.0)))
     monkeypatch.setattr(cli, "connect_memory", lambda: "memory")
     monkeypatch.setattr(cli, "load_embedder", lambda: EMBEDDER)
@@ -301,7 +308,10 @@ def cli_env(monkeypatch, tmp_path):
         calls.replays.append((reranker, sorted(scenarios)))
         return {"replayed": 2, "counts": calls.counts or {"exact": 2, "diagnostic": 0, "not_reproduced": 0},
                 "questions": [{"id": "a", "status": "exact", "differences": []},
-                              {"id": "b", "status": "diagnostic", "differences": ["model request differs"]}]}
+                              {"id": "b", "status": "diagnostic", "differences": ["model request differs"]}],
+                "provenance": calls.provenance or {"status": "partially_verifiable", "unverifiable": ["scenarios"],
+                                                   "differences": []},
+                "usage": {"input_tokens": 1200, "output_tokens": 80, "est_cost_usd": 0.00016}}
 
     monkeypatch.setattr(cli, "run_evaluation", fake_run)
     monkeypatch.setattr(cli, "replay_report", fake_replay)

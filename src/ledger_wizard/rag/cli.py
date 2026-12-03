@@ -37,12 +37,15 @@ from ledger_wizard.rag.evaluation import (
     RunConfig,
     default_out_dir,
     load_questions,
+    load_references,
     parity_report,
     replay_report,
     revalidate_report,
     run_comparison,
     run_evaluation,
 )
+from ledger_wizard.rag.evals.analysis import historical_comparison
+from ledger_wizard.rag.evals.annotations import load_annotation_dir
 from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.retrieval.cli import connect_memory, load_embedder, load_reranker
 from ledger_wizard.retrieval.store import index_scenario
@@ -94,6 +97,12 @@ def main(argv: list[str] | None = None) -> int:
     compare = sub.add_parser("compare", parents=[shared], help="Standard vs Agentic RAG at top-k 5 and top-k 1")
     compare.add_argument("--baseline", type=Path, default=None,
                          help="recorded Standard RAG report (top-k 5) to reuse instead of running it again")
+    analyze = sub.add_parser("analyze", help="re-analyze saved reports offline (no retrieval, no model call)")
+    analyze.add_argument("reports", type=Path, nargs="+", help="saved *_rag_eval.json reports (LABEL=PATH or PATH)")
+    analyze.add_argument("--annotations", type=Path, default=None,
+                         help="directory of annotation sets (default: <reports dir>/annotations)")
+    analyze.add_argument("--out", type=Path, default=None, help="write the analysis JSON here")
+    analyze.add_argument("--dataset", type=Path, default=DATASET)
     for name in ("replay", "revalidate", "parity"):
         p = sub.add_parser(name, help=f"{name} a saved report offline")
         p.add_argument("report", type=Path)
@@ -101,6 +110,25 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--save", action="store_true", help="write the replay result next to the report")
     args = parser.parse_args(argv)
     settings = Settings.from_env()
+
+    if args.command == "analyze":
+        runs = [(str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
+                for r in args.reports]
+        sets = load_annotation_dir(args.annotations or runs[0][1].parent / "annotations")
+        out = historical_comparison(runs, load_references(args.dataset), sets)
+        for r in out["runs"]:
+            sm, cov = r["status_match"], r["required_sources_in_context"]
+            quality = "; ".join(f"{kind}: correct {q['n']}/{q['of']}" for kind, qs in r["answer_quality"].items()
+                                for q in qs) or "no annotations"
+            print(f"{r['label']}: status match {sm['n']}/{sm['of']}, required sources in context {cov['n']}/"
+                  f"{cov['of']}, {r['model_calls']} model calls, {r['input_tokens']:,}/{r['output_tokens']:,} tokens,"
+                  f" est. ${r['est_cost_usd']:.6f} (recorded) | {quality}")
+        for line in out["trade_offs"]:
+            print(line)
+        if args.out:
+            args.out.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(f"saved {args.out}")
+        return 0
 
     if args.command == "revalidate":
         report = _load_report(args.report)
@@ -141,6 +169,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{q['id']}: {q['status']}" + (f" ({'; '.join(q['differences'])})" if q["differences"] else ""))
         print(f"exact {out['counts']['exact']}, diagnostic {out['counts']['diagnostic']}, "
               f"not reproduced {out['counts']['not_reproduced']} of {out['replayed']}")
+        prov = out["provenance"]
+        print(f"provenance: {prov['status'].replace('_', ' ')}" + (
+            f" (not recorded: {', '.join(prov['unverifiable'])})" if prov["unverifiable"] else "") + (
+            f"; differs: {', '.join(d['field'] for d in prov['differences'])}" if prov["differences"] else ""))
+        print(f"recorded usage (not incurred now): {out['usage']['input_tokens']:,} in / "
+              f"{out['usage']['output_tokens']:,} out tokens, est. ${out['usage']['est_cost_usd']:.6f}")
         if args.save:
             target = args.report.with_name(args.report.stem + ".replay.json")
             target.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")

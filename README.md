@@ -9,7 +9,8 @@ LedgerWizard is an AI-engineering project in two parts:
   LangGraph-based), each producing cited answers.
 
 **Status:** v0.10.0, adding durable LangGraph conversations: SQLite checkpointing, thread-scoped memory and
-human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval).
+human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval). Evaluation and observability
+(Checkpoint 13) is on branch `feature/evals-observability`, pending review.
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -58,6 +59,14 @@ The goal is to show how to build, constrain, test and evaluate LLM components ho
   - Call, retrieval, token and evidence budgets are enforced in code.
   - An evaluation runner with recording, structural grading, exact/diagnostic replay, native-vs-LangGraph
     behavioural parity, and global stops on API, model-integration or retrieval-infrastructure failures.
+- **Evaluation and observability.**
+  - Versioned provenance manifests: compatible, incompatible or partially verifiable, never filled in from current
+    metadata.
+  - Usage and cost reconciled from recorded exchanges, including conversion failures.
+  - Replay of citation verdicts and of accounting final results.
+  - Deterministic metrics with denominators; human, assistant and judge annotations kept apart.
+  - Local-only OpenTelemetry spans (GenAI conventions, no content).
+  - A read-only Streamlit view over saved reports and traces.
 - **Offline-first testing.** 100% unit line and branch coverage is enforced. No test calls the Claude API, and live
   runs happen only with explicit authorization.
 
@@ -171,7 +180,8 @@ uv run streamlit run app.py   # demo app, mock mode by default
   stdio and shows discovery, resources and structured tool calls. `ask` runs a mock LangGraph question through it.
   See [docs/MCP.md](docs/MCP.md).
 - **Offline evaluation:** `uv run ledger-wizard-rag-eval run --pipeline langgraph` (also `compare`, `replay`,
-  `parity`); reports are written to `~/.ledgerwizard/rag_eval`.
+  `parity`, `analyze`); reports are written to `~/.ledgerwizard/rag_eval`. `uv run ledger-wizard-observe demo`
+  writes local traces to `~/.ledgerwizard/telemetry`; the 📈 tab shows both.
 - **Live mode** needs an API key in `.env` (see `.env.example`). The default mode is `mock`.
   - **RAG** (all three pipelines): every live run needs an explicit choice, either a one-use confirmation in the
     💬 tab (it covers one run of exactly the shown settings and question, or one conversation turn, and resets
@@ -207,8 +217,9 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
 
 ## Limitations (summary)
 
-- **Small evidence base:** tiny synthetic datasets, one live run per configuration, and answer correctness graded
-  by hand.
+- **Small evidence base:** tiny synthetic datasets, one live run per configuration (61 recorded RAG question-runs
+  over 15 unique questions), and answer correctness from assistant review. Human grading is still needed, and the
+  LLM judge has only run with scripted verdicts.
 - **Prompt injection is mitigated, not prevented.** Read-only tools, scenario isolation, deterministic validation,
   citation checks and bounds limit what injected text can do. Delimiting and "untrusted" labels alone do not
   stop it.
@@ -219,8 +230,9 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
   question run.
 - **Conversation memory** is a local single-user, single-process demo: a trusted SQLite file (deletion is
   logical, not forensic erasure), a recency window of 4 answers, and one minimal live run of stateful mode.
-- **Deferred:** provenance verification, usage-accounting reconciliation, remote MCP, PDF/OCR input, VAT, FX and
-  accruals.
+- **Historical provenance is partial:** runs recorded before Checkpoint 13 lack model revisions and scenario
+  fingerprints.
+- **Deferred:** remote MCP, PDF/OCR input, VAT, FX and accruals.
 
 Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -236,6 +248,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 | [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md) | framework implementation, transport paths, parity and live verification |
 | [docs/MCP.md](docs/MCP.md) | MCP server and client, roles, trust boundaries, local vs MCP retrieval, host configuration, verification |
 | [docs/MEMORY_HITL.md](docs/MEMORY_HITL.md) | threads, bounded memory, SQLite checkpoints, interrupt/resume review, consent, demos |
+| [docs/EVALS_OBSERVABILITY.md](docs/EVALS_OBSERVABILITY.md) | provenance manifests, usage accounting, metrics, annotations, judge mechanics, local OpenTelemetry tracing, demos |
 | [docs/EVALUATION_METHODOLOGY.md](docs/EVALUATION_METHODOLOGY.md) | replay verdicts, parity terms, scripted vs real evidence, prompt-injection boundaries, cost accounting |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | all known limitations and deferred work |
 | [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md), [CLAUDE.md](CLAUDE.md) | product brief and development rules |
@@ -248,7 +261,8 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 4. Model Context Protocol: retrieval as a stdio MCP server used by the LangGraph agent (v0.9.0).
 5. Memory, persistence and human-in-the-loop: checkpointed conversation threads and interrupt/resume review
    (v0.10.0).
-6. Next: evals and observability (provenance verification, usage reconciliation).
+6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing
+   (Checkpoint 13, in review).
 
 ## License
 

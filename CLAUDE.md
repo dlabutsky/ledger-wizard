@@ -66,6 +66,17 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   chunk identity, text at offsets) before it can become evidence; MCP failures end the run as `retrieval_failed`,
   never a fallback to local retrieval. The agent's retrieval boundary is `agentic.Search` (`local_search` default);
   agent state (evidence, budgets, citations) stays in the host. Never modify the user's Claude configuration.
+- `telemetry.py` is a neutral leaf (imports only OpenTelemetry); any layer may import it. Tracing is off unless
+  `telemetry.configure` installs the module-local provider (never the global one, no auto-instrumentation); exporters
+  are in-memory or a local JSON-lines file only (`~/.ledgerwizard/telemetry`, `LEDGERWIZARD_TELEMETRY_DIR`), never a
+  network/cloud exporter. Span attributes never carry prompts, questions, document text, outputs, keys or headers.
+  Exporter failures must not change results. GenAI conventions (status Development) where they apply.
+- Evaluation is split: `rag/evals/` (dataset, usage, metrics, annotations, judge, analysis) and `rag/evaluation.py`
+  (execution, recording, `AttemptBudget`, replay, parity; CLI unchanged). Usage comes only from recorded exchanges
+  (`evals/usage.py`); replay usage is never incurred; never invent usage. The LLM judge uses the `ModelClient`
+  protocol and runs only on explicit authorization (no live judge so far). Human, assistant-review, unspecified and
+  judge annotations are never mixed. `provenance.py` manifests: compare leaf by leaf; never fill a recorded fact
+  with current metadata; legacy artifacts get derived manifests marked `legacy`.
 - No user-specific absolute paths in the repo: use `%USERPROFILE%`/`Path.home()`, env vars, or relative paths.
 
 ## Accounting invariants
@@ -248,7 +259,17 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
   `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
   documents. No further live calls without approval.
+- Checkpoint 13 (Evaluation and Observability; branch feature/evals-observability): implemented, awaiting approval.
+  No live calls. RAG reports format 3 (manifest, prices, per-question usage, `usage`), accounting traces format 2
+  (`final_result` snapshot + manifest; format 1 = final result unavailable). Replay/parity compare citation_state,
+  citation_problems and every citation verdict. `ledger-wizard-rag-eval analyze`, `ledger-wizard-observe demo|show`,
+  Streamlit tab "📈 Evaluation & observability" (read-only). Annotations (outside Git) in
+  `~/.ledgerwizard/rag_eval/annotations`: assistant reviews of the 4 live configurations + 10.2/12.2, the 9.2
+  "as asked" grades (unspecified reviewer), human only for the CP12.2 decision. Regression: 7/7 traces exact,
+  61/61 replays exact, 30/30 parity, 4/4 Local/MCP; historical provenance partially verifiable. Outputs
+  `*_checkpoint-13_*` in `~/.ledgerwizard/rag_eval` and spans in `~/.ledgerwizard/telemetry` (keep them).
+  Docs: docs/EVALS_OBSERVABILITY.md. Deps: opentelemetry-sdk 1.45.2 (+ semantic-conventions 0.66b2).
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
-- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;
-  comprehensive provenance verification of RAG replays (Evals and Observability checkpoint).
+- Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs;
+  any live judge run (needs approval).

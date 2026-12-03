@@ -9,6 +9,8 @@ The full list; the README shows a summary.
   - a contradiction issue linked to an independently supported entry
 
   The deterministic guard stays: an issue that names an entry still holds that entry back from the ledger.
+- The seven historical accounting traces predate final-result snapshots: their replay compares execution only,
+  and their final-result comparison is reported as unavailable.
 - Mock runs are scripted and do not react to tool results. They test the plumbing, not the reasoning.
 - The token budget is checked before each call, so one response can overshoot it.
 - Bank statement closing balances are recognised in exactly two formats:
@@ -48,8 +50,21 @@ The full list; the README shows a summary.
   [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do).
 - **Parity:** native/LangGraph parity cannot detect a defect in the code both pipelines share (`execute_search`,
   `validate_answer`, `finalize`). That code has its own deterministic behaviour tests.
-- **Usage accounting:** if an API response succeeds but LangChain's conversion of it fails, the report's total cost
-  includes that response, but `grade()` takes per-question tokens and cost from the result, which lacks it.
+- Evaluation and observability (see [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#limitations)):
+  - **Grading:**
+    - human grading of the 61 recorded RAG question-runs is still missing; their grades are assistant reviews;
+    - the LLM judge has only run with scripted verdicts, so its quality is unmeasured;
+    - no result is statistically significant (15 unique questions, one run per configuration).
+  - **Historical provenance is partial:** model revisions, scenario fingerprints and some settings were not
+    recorded before Checkpoint 13. A model name does not pin the provider-side model version.
+  - **Standard RAG:** an exception after a successful response propagates out of `ask()` instead of becoming a
+    result.
+  - **SDK retries:** transport retries inside an SDK are not observable (evaluation uses retries 0).
+  - **Tracing:**
+    - opt-in and local only;
+    - the GenAI conventions have Development status;
+    - MCP spans are host-side only;
+    - LangGraph traces show `validate answer` twice (the result is rebuilt by `finalize`).
 - Memory and human review (see [MEMORY_HITL.md](MEMORY_HITL.md#limitations)):
   - a single-user, single-process local demo: thread mutations are serialized by an in-process lock only (no
     cross-process coordination);
@@ -61,12 +76,18 @@ The full list; the README shows a summary.
   - a state-format change makes old threads unusable (no migration);
   - stateful mode has one minimal live run only (12.2: three questions in one conversation, all correct; the first
     answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents).
-- **Deferred to later checkpoints:**
-  - Evals and Observability: aggregate citation-verdict comparison (citation_state, citation_problems) in replay
-    and parity, comprehensive provenance and version fingerprints, usage-accounting reconciliation, richer execution
-    tracing, restructuring the evaluation module, final-result snapshot comparison in accounting replay.
-  - (Done in Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state;
-    see MCP.md. Done in Checkpoint 12: JSON-compatible graph state, SQLite persistence, interrupt/resume review,
-    per-run consent for the accounting agent; see MEMORY_HITL.md.)
+- **Resolved deferred work:**
+  - Checkpoint 11: the retrieval boundary `agentic.Search` separates retrieval from agent-owned state; see MCP.md.
+  - Checkpoint 12: JSON-compatible graph state, SQLite persistence, interrupt/resume review, and per-run consent
+    for the accounting agent; see MEMORY_HITL.md.
+  - Checkpoint 13:
+    - citation-verdict comparison in replay and parity;
+    - provenance manifests;
+    - usage-accounting reconciliation;
+    - local tracing;
+    - the evaluation module split;
+    - final-result snapshots in accounting replay.
+
+    See EVALS_OBSERVABILITY.md.
 - Not built yet: human approval of accounting entries in the UI (RAG answers can be reviewed), a scenario CLI,
   document upload. Also out of scope: VAT, FX, accruals, fixed assets.

@@ -251,3 +251,23 @@ def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranke
                              checkpoint_id=paused.checkpoint_id, settings=Settings())
     assert (done.status, done.published, [h["turn"] for h in done.history]) == ("approved", True, [1, 2])
     assert done.result == paused.result and done.result.retrieval.reranked  # the recorded candidate, restored
+
+
+def test_observability_demo_with_real_models_and_mcp(monkeypatch, tmp_path, reranker):
+    """Checkpoint 13: the local OpenTelemetry demo over the real cached models, including the question whose
+    retrieval runs behind the stdio MCP server (host-side retrieval spans; reranking happens in the server)."""
+    import anthropic
+    from qdrant_client import QdrantClient
+
+    from ledger_wizard import observability, telemetry
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: pytest.fail("no API client"))
+    client = QdrantClient(":memory:")
+    try:
+        summary = observability.run_demo(tmp_path, client, BgeEmbedder(), reranker, mcp=True)
+    finally:
+        client.close()
+    spans = telemetry.load_spans(summary["spans_file"])
+    assert summary["outcomes"]["langgraph_mcp"] == "answered" and len(summary["traces"]) == 7
+    transports = {s["attributes"].get("ledgerwizard.retrieval.transport") for s in spans if s["name"] == "retrieval"}
+    assert transports == {"local", "mcp (stdio)"} and any(s["name"] == "rerank" for s in spans)

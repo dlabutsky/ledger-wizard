@@ -36,6 +36,7 @@ Single-user, single-process local demo: the SQLite file is trusted local data (s
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -60,6 +61,7 @@ from langgraph.types import Command, Overwrite, interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
@@ -372,8 +374,11 @@ def record_run(state: ConversationState, runtime: Runtime[GraphDeps]) -> dict[st
     r = _with_backend(_result(state, deps, state["termination"], state["error"]), deps.backend)
     r.events = [dict(e) for e in deps.events]
     s = deps.settings
+    # ``recorded_at`` and the turn's trace ids let a later review decision report the human waiting time and link
+    # its span to this turn (no span stays open while a human decides).
     return {"candidate": {"result": result_to_json(r), "pricing": {"price_in_per_mtok": s.price_in_per_mtok,
-                                                                    "price_out_per_mtok": s.price_out_per_mtok}},
+                                                                    "price_out_per_mtok": s.price_out_per_mtok},
+                          "recorded_at": dt.datetime.now(dt.UTC).isoformat(), "trace": telemetry.current_ids()},
             "note": f"recorded the candidate ({r.outcome}, citations {r.citation_state})"}
 
 
@@ -500,6 +505,21 @@ def _run(graph: Any, graph_input: Any, thread_id: str, deps: GraphDeps, limit: i
         raise _store_error(exc) from exc
 
 
+def _turn_attributes(turn: ThreadTurn, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    r = turn.result
+    return {"ledgerwizard__turn": turn.turn, "ledgerwizard__turn_status": turn.status,
+            "ledgerwizard__recorded": turn.recorded, "ledgerwizard__published": turn.published,
+            "ledgerwizard__outcome": r.outcome if r else None, "ledgerwizard__model_calls": r.llm_calls if r else None,
+            "error_type": "turn_failed" if turn.status in ("failed", "interrupted") else None}
+
+
+def _conversation_start(name: str) -> Any:
+    return lambda saver, thread_id, *a, **k: {"gen_ai__operation__name": "invoke_workflow",
+                                              "gen_ai__conversation__id": thread_id, "ledgerwizard__operation": name,
+                                              "ledgerwizard__review_mode": k.get("review")}
+
+
+@telemetry.instrument("invoke_workflow conversation_turn", start=_conversation_start("turn"), end=_turn_attributes)
 def ask_in_thread(
     saver: BaseCheckpointSaver, thread_id: str, client: QdrantClient, embedder: Embedder, scenario: Scenario,
     question: str, config: ThreadConfig, *, new: bool = False, checkpoint_id: str | None = None,
@@ -574,6 +594,7 @@ def _no_search(query: str, doc_type: str | None) -> Any:
     raise ConversationError("no retrieval is allowed while resuming a review")
 
 
+@telemetry.instrument("human_review decision", start=_conversation_start("review_decision"), end=_turn_attributes)
 def decide_review(
     saver: BaseCheckpointSaver, thread_id: str, scenario: Scenario, decision: Any, *, checkpoint_id: str,
     settings: Settings | None = None,
@@ -601,6 +622,8 @@ def decide_review(
         _require_checkpoint(snap, checkpoint_id)
         _check_decision(decision, snap.interrupts[0].value)
         state, b = snap.values, snap.values["binding"]
+        if telemetry.enabled():  # the decision is its own span, linked to the turn that paused
+            _trace_review(state.get("candidate") or {}, decision.decision)
         agent = AgentConfig(**b["agent"])
         deps = GraphDeps(state["question"], scenario, sorted({d.doc_type for d in scenario.documents if d.doc_type}),
                          agent, {k: b["retrieval"][k] for k in ("mode", "top_k", "candidates", "rrf_k", "reranker")},
@@ -608,6 +631,22 @@ def decide_review(
                          state["model"], started)
         _run(graph, Command(resume=decision.model_dump()), thread_id, deps, recursion_backstop(agent), state)
         return _turn(graph, thread_id, deps.events, started)
+
+
+def _trace_review(candidate: dict[str, Any], verdict: str) -> None:
+    """Attributes of a review-decision span: the decision, the human waiting time (from recording the candidate to
+    this decision) and the original execution time, kept apart from the review's own duration."""
+    current = telemetry.current_span()
+    telemetry.add_link(current, candidate.get("trace"), ledgerwizard__link="paused_turn")
+    waiting_ms = None
+    if candidate.get("recorded_at"):
+        waiting_ms = round((dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(candidate["recorded_at"]))
+                           .total_seconds() * 1000, 1)
+    original = (candidate.get("result") or {}).get("timings_ms", {})
+    telemetry.set_attributes(current, ledgerwizard__review__decision=verdict,
+                             ledgerwizard__review__waiting_ms=waiting_ms,
+                             ledgerwizard__original__total_ms=original.get("total"),
+                             ledgerwizard__original__generation_ms=original.get("generation"))
 
 
 def thread_info(saver: BaseCheckpointSaver, thread_id: str) -> ThreadInfo:

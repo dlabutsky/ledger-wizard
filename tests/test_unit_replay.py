@@ -50,7 +50,9 @@ def test_exact_reproduction_exits_zero_with_ascii_output(monkeypatch, capsys):
     assert seen == [Path("t.json")] and out.isascii()  # no garbled separators on a Windows console
     assert "scenario a_normal | recorded 2026-11-30T10:00:00+00:00 (live, claude-haiku-5-5)" in out
     assert "termination completed | ledger status partial | 2 recorded responses | 3,456 in / 789 out tokens" in out
-    assert "input compatibility: compatible\n  execution results: identical\n  verdict: EXACT REPRODUCTION" in out
+    assert ("input compatibility: compatible\n  execution results: identical\n  final result: not compared (this "
+            "trace has no final-result snapshot; it is never rebuilt from current code)\n  verdict: EXACT "
+            "REPRODUCTION") in out
 
 
 def test_execution_differences_exit_one(monkeypatch, capsys):

@@ -16,6 +16,13 @@ from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import replay_trace
 
 
+FINAL_RESULT = {
+    "identical": "identical to the recorded snapshot",
+    "different": "DIFFERS from the recorded snapshot",
+    "unavailable": "not compared (this trace has no final-result snapshot; it is never rebuilt from current code)",
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ledger-wizard-replay", description=__doc__.splitlines()[0])
     parser.add_argument("trace", nargs="?", type=Path, help="trace file to replay")
@@ -43,6 +50,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  execution results: {'DIFFER' if rep.differences else 'identical'}")
     for diff in rep.differences:
         print(f"    - {diff}")
+    print(f"  final result: {FINAL_RESULT[rep.final_result]}")
+    for diff in rep.final_result_differences:
+        print(f"    - {diff}")
+    if rep.provenance:
+        print(f"  provenance: {rep.provenance['status'].replace('_', ' ')}"
+              + (f" (not recorded: {', '.join(rep.provenance['unverifiable'])})" if rep.provenance["unverifiable"]
+                 else ""))
     print("  verdict: " + {
         "exact": "EXACT REPRODUCTION",
         "not_reproduced": "NOT REPRODUCED (compatible inputs, different execution results)",

@@ -19,7 +19,9 @@
   answer happens to match. "Exact" means request-and-result reproduction, not reproduction of the whole
   environment: changes that do not alter the request or the result (documents outside the supplied sources,
   inference settings, SDK or provider-side model versions) are recorded in the report but not compared.
-  Comprehensive provenance checks are deferred to the Evals and Observability checkpoint.
+  Since Checkpoint 13 each report carries a provenance manifest (``ledger_wizard.provenance``), and a replay also
+  classifies the recorded manifest against the current one (verified compatible / incompatible / partially
+  verifiable for older reports); that verdict is reported next to, not inside, the exact/diagnostic status.
 * Both pipelines run through the same runner and report format: ``RunConfig.pipeline`` is ``standard``
   (``pipeline.ask``: one retrieval, one model call) or ``agentic`` (``agentic.ask_agentic``: model-directed
   searches, several calls). Every call of a question is recorded, and replay feeds them back in order.
@@ -38,10 +40,16 @@
   comparison, not only the current configuration.
 * Call counts: ``api_calls`` (report) and ``llm_calls`` (grading) count *attempted* calls, i.e. recorded requests
   including failed ones; an agentic result's own ``llm_calls`` counts successful responses.
+* Usage (Checkpoint 13): per-question tokens and estimated costs come from the recorded provider responses
+  (``evals.usage``), so a response that a framework failed to convert is still counted and the run totals are the
+  sum of the questions. In live runs an ``AttemptBudget`` refuses any model call beyond ``max_calls`` at the
+  recording boundary, before it is sent.
 * ``revalidate`` re-checks the saved citations against the saved sources and the current documents, without
   retrieval or models (diagnostic only).
 
-Answer correctness and citation relevance are graded by a human; the automatic grading here is structural.
+Answer correctness and citation relevance are graded by annotations (``evals.annotations``) or, optionally, a judge
+(``evals.judge``); the automatic grading here is structural (``evals.metrics``). Dataset loading, usage accounting,
+metrics, annotations and the judge live in ``rag/evals``; this module keeps execution, recording, replay and parity.
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,30 +69,32 @@ from qdrant_client import QdrantClient
 from ledger_wizard.agent.llm import ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
+from ledger_wizard.provenance import build_manifest, compare_manifests, model_artifact
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig, ask_agentic
 from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import ContextPack, ContextSource
+from ledger_wizard.rag.evals.dataset import (  # noqa: F401  (re-exported: the CLI and callers import them here)
+    DATASET,
+    REFERENCE_FIELDS,
+    Question,
+    load_questions,
+    load_references,
+)
+from ledger_wizard.rag.evals.metrics import citation_state, grade
+from ledger_wizard.rag.evals.usage import question_usage, report_prices, run_usage
 from ledger_wizard.rag.generation import ANSWER_TOOL, SYSTEM_PROMPT, RagAnswer
 from ledger_wizard.rag.pipeline import Generation, RagResult, ask
-from ledger_wizard.retrieval.embedding import Embedder
+from ledger_wizard.retrieval.chunking import ChunkingConfig
+from ledger_wizard.retrieval.embedding import MODEL_NAME, MODEL_SOURCE, Embedder, default_cache_dir
 from ledger_wizard.retrieval.rerank import Reranker
 
 REPO = Path(__file__).resolve().parents[3]
-DATASET = REPO / "evaluation" / "rag_questions.json"
-REPORT_FORMAT = 2
-REFERENCE_FIELDS = ("acceptable_statuses", "expected_answer", "expected_sources")
+REPORT_FORMAT = 3  # 3 adds manifest and usage (Checkpoint 13); formats 2 and earlier stay readable
 
 
 def default_out_dir() -> Path:
-    return Path.home() / ".ledgerwizard" / "rag_eval"
-
-
-@dataclass(frozen=True)
-class Question:
-    id: str
-    scenario: str
-    category: str
-    question: str
+    """``LEDGERWIZARD_EVAL_DIR`` or ``~/.ledgerwizard/rag_eval`` (outside Git)."""
+    return Path(os.environ.get("LEDGERWIZARD_EVAL_DIR") or Path.home() / ".ledgerwizard" / "rag_eval")
 
 
 @dataclass(frozen=True)
@@ -111,18 +122,6 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def load_questions(path: Path = DATASET) -> list[Question]:
-    """Only what generation may see: id, scenario, category and the question text."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return [Question(q["id"], q["scenario"], q["category"], q["question"]) for q in raw]
-
-
-def load_references(path: Path = DATASET) -> dict[str, dict[str, Any]]:
-    """Reference fields for grading; call only after generation."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))["questions"]
-    return {q["id"]: {k: q[k] for k in REFERENCE_FIELDS} for q in raw}
-
-
 def git_commit() -> str:
     try:
         out = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty"], capture_output=True,
@@ -132,13 +131,36 @@ def git_commit() -> str:
         return "unknown"
 
 
-class RecordingClient:
-    """Wraps a model client and keeps each request (system, messages, tools) and raw response or exception."""
+class AttemptLimitExceeded(RuntimeError):
+    """A model call was refused before it was sent: the run's attempt limit is used up."""
 
-    def __init__(self, inner: ModelClient):
-        self.inner, self.model, self.calls = inner, inner.model, []
+
+class AttemptBudget:
+    """The run's model-call limit, enforced where calls are observable (the recording boundary)."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used = limit, 0
+
+    def take(self) -> None:
+        if self.used >= self.limit:
+            raise AttemptLimitExceeded(f"attempt limit {self.limit} reached; the call was not sent")
+        self.used += 1
+
+
+class RecordingClient:
+    """Wraps a model client and keeps each request (system, messages, tools) and raw response or exception. With a
+    ``budget``, a call beyond the limit is refused before it reaches the inner client (``refused`` is set)."""
+
+    def __init__(self, inner: ModelClient, budget: AttemptBudget | None = None):
+        self.inner, self.model, self.calls, self.budget, self.refused = inner, inner.model, [], budget, False
 
     def create(self, *, system: str, messages: list, tools: list) -> Any:
+        if self.budget is not None:
+            try:
+                self.budget.take()
+            except AttemptLimitExceeded:
+                self.refused = True
+                raise
         record: dict[str, Any] = {"request": json.loads(json.dumps(
             {"system": system, "messages": messages, "tools": tools}, default=str))}
         self.calls.append(record)
@@ -193,86 +215,61 @@ def _ask(client: QdrantClient, embedder: Embedder, reranker: Reranker | None, sc
                model_client=model_client)
 
 
-def citation_state(res: dict[str, Any]) -> str:
-    """``RagResult.citation_state`` of a saved result; derived the same way for reports written before the field
-    was saved (Checkpoint 8.1)."""
-    if "citation_state" in res:
-        return res["citation_state"]
-    if res["decided_by"] != "model":
-        return "not_applicable"
-    return "failed" if res["citation_problems"] else ("verified" if res["citations"] else "no_citations")
-
-
 def infrastructure_failure(res: RagResult) -> bool:
     """Retrieval could not run (invalid settings, missing, stale or incompatible index, service error). Not an
     empty result, an abstention, or a BM25-only query without searchable terms (a property of the question)."""
     return res.outcome == "retrieval_failed" and "NoSearchableTermsError" not in res.error
 
 
-def grade(entries: list[dict[str, Any]], references: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Structural grading after generation. Answer correctness and citation relevance stay with a human."""
-    per_question = {}
-    for e in entries:
-        ref, res = references[e["id"]], e["result"]
-        retrieved = {h["hit"]["doc_id"] for h in (res.get("retrieval") or {}).get("hits", [])}
-        in_context = {s["doc_id"] for s in (res.get("context") or {}).get("sources", [])}
-        needed = set(ref["expected_sources"])
-        status = (res.get("answer") or {}).get("status")
-        sources = (res.get("context") or {}).get("sources", [])
-        gen = res.get("generation") or {}
-        searches = res.get("searches")  # agentic only
-        acceptable = ref["acceptable_statuses"]
-        per_question[e["id"]] = {
-            "status": status, "status_acceptable": status in acceptable,
-            "abstention_expected": "answered" not in acceptable and "insufficient_evidence" in acceptable,
-            # None = not applicable (no required source): excluded from coverage denominators
-            "required_sources_retrieved": needed <= retrieved if needed else None,
-            "required_sources_in_context": needed <= in_context if needed else None,
-            "citation_state": citation_state(res), "outcome": res["outcome"], "termination": res.get("termination"),
-            "unique_documents": len(in_context), "unique_chunks": len({s["chunk_id"] for s in sources}),
-            "undelivered_chunks": len(res.get("undelivered") or []),  # agentic: retrieved, never sent
-            "context_estimated_tokens": sum(s["estimated_tokens"] for s in sources),
-            "retrieval_calls": (1 if searches is None
-                                else sum(s["status"] in ("retrieved", "no_terms", "failed") for s in searches)),
-            "search_requests": 1 if searches is None else len(searches),  # incl. repeated, invalid, refused
-            "llm_calls": len(e["model_calls"]), "input_tokens": gen.get("input_tokens", 0),
-            "output_tokens": gen.get("output_tokens", 0), "cost_usd": gen.get("est_cost_usd", 0.0),
-            "latency_ms": res["timings_ms"].get("total", 0.0),
-        }
-    states = [g["citation_state"] for g in per_question.values()]
-    rows = list(per_question.values())
+def rag_manifest(config: dict[str, Any], settings: Settings, scenarios: list[Scenario], embedder: Any,
+                 reranker: Any, dataset: Path | None = None, question_ids: list[str] | None = None,
+                 model: str | None = None) -> dict[str, Any]:
+    """The provenance manifest of a RAG run with ``config`` (see ``ledger_wizard.provenance``)."""
+    pipeline = config.get("pipeline", "standard")
+    agentic = pipeline in ("agentic", "langgraph")
+    cache = default_cache_dir()
+    embedding_name = getattr(embedder, "model_name", None) or config.get("embedding")
+    reranker_name = (getattr(reranker, "model_name", None) or config.get("reranker")) if config.get("rerank") else None
+    return build_manifest(
+        kind="rag_eval", schema_version=REPORT_FORMAT, dataset=dataset, question_ids=question_ids,
+        scenarios=scenarios, prompt=AGENT_SYSTEM_PROMPT if agentic else SYSTEM_PROMPT,
+        tools=TOOLS if agentic else ANSWER_TOOL, pipeline={"name": pipeline}, settings=settings,
+        generation=config.get("generation"), model=model,
+        embedding=model_artifact(embedding_name, cache, MODEL_SOURCE if embedding_name == MODEL_NAME else None),
+        reranker=model_artifact(reranker_name, cache),
+        retrieval={k: config.get(k) for k in ("mode", "top_k", "candidates", "rrf_k", "context_budget")}
+        | {"rerank": bool(config.get("rerank"))},
+        chunking=dataclasses.asdict(ChunkingConfig()),
+        agent={k: config.get(k) for k in ("max_llm_calls", "max_searches", "token_budget")} if agentic else None)
 
-    def total(key: str) -> float:
-        return round(sum(g[key] for g in rows), 6)
 
-    def mean(key: str) -> float:
-        return round(total(key) / len(rows), 2) if rows else 0.0
-
-    abstain = [g for g in rows if g["abstention_expected"]]
-    terminations: dict[str, int] = {}
-    for g in rows:
-        if g["termination"]:
-            terminations[g["termination"]] = terminations.get(g["termination"], 0) + 1
-    return {"per_question": per_question, "summary": {
-        "questions": len(per_question),
-        "status_acceptable": sum(g["status_acceptable"] for g in per_question.values()),
-        "required_sources_questions": sum(g["required_sources_retrieved"] is not None for g in rows),
-        "required_sources_retrieved": sum(g["required_sources_retrieved"] is True for g in rows),
-        "required_sources_in_context": sum(g["required_sources_in_context"] is True for g in rows),
-        "abstention_questions": len(abstain),
-        "correct_abstentions": sum(g["status_acceptable"] for g in abstain),
-        "abstained_on_answerable": sum(g["status"] == "insufficient_evidence"
-                                       and "insufficient_evidence" not in references[q]["acceptable_statuses"]
-                                       for q, g in per_question.items()),
-        "citations_all_verified": states.count("verified"), "citation_free_abstentions": states.count("no_citations"),
-        "citations_failed": states.count("failed"), "no_model_answer": states.count("not_applicable"),
-        "limit_reached": sum(g["outcome"] == "limit_reached" for g in rows), "terminations": terminations,
-        "retrieval_calls": total("retrieval_calls"), "search_requests": total("search_requests"),
-        "llm_calls": total("llm_calls"),
-        "input_tokens": total("input_tokens"), "output_tokens": total("output_tokens"), "cost_usd": total("cost_usd"),
-        "mean_unique_documents": mean("unique_documents"), "mean_unique_chunks": mean("unique_chunks"),
-        "mean_context_estimated_tokens": mean("context_estimated_tokens"), "mean_latency_ms": mean("latency_ms"),
-        "answer_correctness": "manual review required", "citation_relevance": "manual review required"}}
+def recorded_manifest(report: dict[str, Any]) -> dict[str, Any]:
+    """A report's own manifest, or, for reports written before manifests existed, only the facts the report itself
+    recorded (marked ``legacy``). Nothing is filled in from the current code or environment."""
+    if report.get("manifest"):
+        return report["manifest"]
+    cfg, st = report["config"], report["settings"]
+    # 8.1 reports recorded ``rerank`` as the reranker's model name; later ones as a bool plus ``reranker``.
+    reranker = cfg.get("reranker") or (cfg["rerank"] if isinstance(cfg.get("rerank"), str) else None)
+    cfg = cfg | ({"rerank": bool(cfg["rerank"])} if "rerank" in cfg else {})
+    describe = report.get("git_commit")
+    agentic = cfg.get("pipeline", "standard") in ("agentic", "langgraph")
+    return {"legacy": True, "recorded": {
+        "git": {"describe": describe, "dirty": describe.endswith("-dirty") if describe else None},
+        "dataset": {"sha256": report.get("dataset_sha256"), "question_ids": [q["id"] for q in report["questions"]]},
+        "prompt_sha256": report.get("prompt_sha256"), "tools_sha256": report.get("tool_sha256"),
+        "pipeline": {"name": cfg.get("pipeline", "standard")},
+        "model": {"id": st.get("model"), "generation": cfg.get("generation"),
+                  "inference": {k: st[k] for k in ("thinking", "effort", "max_tokens", "rag_timeout_s",
+                                                   "rag_max_retries") if k in st}},
+        "embedding": {"name": cfg["embedding"]} if cfg.get("embedding") else None,
+        "reranker": {"name": reranker} if reranker and cfg.get("rerank") else None,
+        "retrieval": {k: cfg[k] for k in ("mode", "top_k", "candidates", "rrf_k", "rerank", "context_budget")
+                      if k in cfg},
+        "agent": {k: cfg[k] for k in ("max_llm_calls", "max_searches", "token_budget") if k in cfg} if agentic
+        else None,
+        "pricing": {"prices": report_prices(st)},
+    }}
 
 
 def run_evaluation(
@@ -297,8 +294,12 @@ def run_evaluation(
         "prompt_sha256": sha256(prompt), "tool_sha256": sha256(json.dumps(tools, sort_keys=True)),
         "settings": dataclasses.asdict(settings), "config": cfg | {
             "reranker": getattr(reranker, "model_name", None), "embedding": getattr(embedder, "model_name", None)},
+        "manifest": rag_manifest(cfg, settings, list({q.scenario: scenarios[q.scenario] for q in questions}.values()),
+                                 embedder, reranker, dataset, [q.id for q in questions]),
         "api_calls": 0, "total_estimated_cost_usd": 0.0, "stopped": "", "questions": [],
     }
+    prices = report_prices(report["settings"])
+    budget = AttemptBudget(config.max_calls) if config.generation == "live" else None
     name = f"{report['created']}_{label + '_' if label else ''}{config.generation}_rag_eval.json"
     path = Path(out_dir) / name
     try:
@@ -309,18 +310,18 @@ def run_evaluation(
             if report["total_estimated_cost_usd"] + worst_question >= config.max_cost_usd:
                 report["stopped"] = f"cost limit ${config.max_cost_usd} would be reached by {q.id}"
                 break
-            recorder = RecordingClient(make_model_client())
+            recorder = RecordingClient(make_model_client(), budget)
             res = _ask(client, embedder, reranker, scenarios[q.scenario], q.question, cfg, settings, recorder,
                        config.generation)  # only the question text reaches the pipeline
-            report["questions"].append(dataclasses.asdict(q) | {"result": result_json(res),
-                                                                "model_calls": recorder.calls})
+            entry = dataclasses.asdict(q) | {"result": result_json(res), "model_calls": recorder.calls}
+            report["questions"].append(entry)
             report["api_calls"] += len(recorder.calls) if config.generation == "live" else 0
             # Usage of every recorded response counts, also one the pipeline failed to convert afterwards.
-            recorded = [c["response"]["usage"] for c in recorder.calls if "response" in c]
-            recorded_cost = settings.estimate_cost(sum(u["input_tokens"] for u in recorded),
-                                                   sum(u["output_tokens"] for u in recorded))
-            report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + max(
-                res.generation.est_cost_usd if res.generation else 0.0, recorded_cost), 6)
+            usage = question_usage(entry, prices, config.generation)
+            report["total_estimated_cost_usd"] = round(report["total_estimated_cost_usd"] + usage["est_cost_usd"], 6)
+            if recorder.refused:
+                report["stopped"], report["fatal"] = f"attempt limit {config.max_calls} reached on {q.id}", True
+                break
             if any("error" in c for c in recorder.calls):
                 report["stopped"], report["fatal"] = f"API error on {q.id}: {recorder.calls[-1]['error']}", True
                 break
@@ -330,7 +331,9 @@ def run_evaluation(
             if infrastructure_failure(res):
                 report["stopped"], report["fatal"] = f"retrieval failure on {q.id}: {res.error}", True
                 break
-        report["grading"] = grade(report["questions"], load_references(dataset))  # references only now
+        report["grading"] = grade(report["questions"], load_references(dataset), prices,  # references only now
+                                  config.generation)
+        report["usage"] = run_usage([g["usage"] for g in report["grading"]["per_question"].values()], prices)
     except BaseException as exc:
         report["stopped"] = f"interrupted: {type(exc).__name__}: {exc}"
         raise
@@ -388,13 +391,25 @@ def run_comparison(
     recorded = json.loads(Path(baseline).read_text(encoding="utf-8")) if baseline else None
     if recorded is not None and (problems := baseline_problems(recorded, config, settings, questions)):
         raise ValueError("baseline report is not compatible: " + "; ".join(problems))
+    baseline_provenance = None
+    if recorded is not None:  # the stricter provenance check: incompatible facts refuse; missing ones are reported
+        current = rag_manifest(dataclasses.asdict(dataclasses.replace(config, pipeline="standard",
+                                                                      top_k=COMPARISON["normal"])),
+                               settings, list({q.scenario: scenarios[q.scenario] for q in questions}.values()),
+                               embedder, reranker, dataset, [q.id for q in questions])
+        baseline_provenance = compare_manifests(recorded_manifest(recorded), current)
+        if baseline_provenance["status"] == "incompatible":
+            raise ValueError("baseline report is not compatible: " + "; ".join(
+                f"{d['field']}: recorded {d['recorded']!r}, now {d['current']!r}"
+                for d in baseline_provenance["differences"]))
     for setting, top_k in COMPARISON.items():
         for pipeline in ("standard", "agentic"):
             if stopped:
                 runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "not_run": stopped})
                 continue
             if recorded is not None and (setting, pipeline) == ("normal", "standard"):
-                graded = grade(recorded["questions"], load_references(dataset))
+                graded = grade(recorded["questions"], load_references(dataset), report_prices(recorded["settings"]),
+                               "replay")
                 runs.append({"setting": setting, "top_k": top_k, "pipeline": pipeline, "report": str(baseline),
                              "recorded_baseline": recorded.get("created"), "questions": len(recorded["questions"]),
                              "stopped": "", "summary": graded["summary"]})
@@ -416,6 +431,7 @@ def run_comparison(
         "git_commit": git_commit(), "generation": config.generation, "model": settings.model,
         "shared": {k: v for k, v in dataclasses.asdict(config).items() if k not in ("pipeline", "top_k")},
         "stopped": stopped, "baseline": str(baseline) if baseline else None, "runs": runs,
+        "baseline_provenance": baseline_provenance,
         "note": ("Same questions, model, retrieval mode, reranking and candidate depth; only the pipeline and "
                  "top-k differ. Agentic RAG may search several times, so it can accumulate more evidence than "
                  "one retrieval at the same top-k, at the cost of more calls and tokens. A small synthetic "
@@ -429,7 +445,12 @@ def run_comparison(
 
 
 def _verdicts(res: dict[str, Any]) -> dict[str, Any]:
+    """Outcome, answer and every citation verdict: the individual checks, the answer-level problems (e.g. a missing
+    required citation, which leaves the citation list empty) and the aggregate ``citation_state``. Reports saved
+    before 8.2 have no ``citation_state``; it is derived from their saved checks (``citation_state``), never
+    replaced by a current value."""
     return {"outcome": res["outcome"], "decided_by": res["decided_by"], "answer": res["answer"],
+            "citation_state": citation_state(res), "citation_problems": list(res["citation_problems"]),
             "citations": [{k: c[k] for k in ("chunk_id", "quote", "verified", "problem", "doc_id", "char_start",
                                              "char_end")} for c in res["citations"]]}
 
@@ -466,8 +487,17 @@ def replay_report(
         status = "exact" if not differences else ("not_reproduced" if request_same else "diagnostic")
         results.append({"id": e["id"], "status": status, "differences": differences, "replayed_result": res})
     counts = {s: sum(r["status"] == s for r in results) for s in ("exact", "diagnostic", "not_reproduced")}
+    current = rag_manifest(config, settings, list({e["scenario"]: scenarios[e["scenario"]]
+                                                   for e in report["questions"]}.values()), embedder, reranker)
+    recorded_usage = grade(report["questions"], {e["id"]: {"acceptable_statuses": [], "expected_sources": []}
+                                                 for e in report["questions"]}, report_prices(report["settings"]),
+                           "replay")
     return {"replayed": len(results), "counts": counts, "questions": results,
-            "note": "exact = identical model request and identical outcome, answer and citation verdicts"}
+            "provenance": compare_manifests(recorded_manifest(report), current),
+            "usage": run_usage([g["usage"] for g in recorded_usage["per_question"].values()],
+                               report_prices(report["settings"])) | {"incurred_now_usd": 0.0},
+            "note": "exact = identical model request and identical outcome, answer and citation verdicts (individual "
+                    "checks, answer-level citation problems and the aggregate citation_state)"}
 
 
 DIRECT_CALLER = {"type": "direct"}

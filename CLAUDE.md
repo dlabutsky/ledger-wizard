@@ -66,6 +66,14 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   chunk identity, text at offsets) before it can become evidence; MCP failures end the run as `retrieval_failed`,
   never a fallback to local retrieval. The agent's retrieval boundary is `agentic.Search` (`local_search` default);
   agent state (evidence, budgets, citations) stays in the host. Never modify the user's Claude configuration.
+- `rag/multi_agent.py` (+ `multi_agent_demos.py`): researcher = the unchanged stateless LangGraph graph (reused
+  building blocks, never copied), reviewer = one model call with its own prompt and strict `submit_review` tool,
+  supervisor = the pure `decide` rule (never a model). At most one revision (continues the researcher conversation;
+  feedback is untrusted data in the submit_answer tool result; the question never changes). The reviewer gets no
+  references or grades and cannot override a failed citation check; only accepted terminations publish, all
+  candidates stay visible. Limits (`MultiAgentLimits`) are shared by both roles and rounds. One `ModelClient`
+  serves both roles (recording/replay unchanged). Local retrieval only; no threads, interrupts or MCP; app demo is
+  offline only.
 - `telemetry.py` is a neutral leaf (imports only OpenTelemetry); any layer may import it. Tracing is off unless
   `telemetry.configure` installs the module-local provider (never the global one, no auto-instrumentation); exporters
   are in-memory or a local JSON-lines file only (`~/.ledgerwizard/telemetry`, `LEDGERWIZARD_TELEMETRY_DIR`), never a
@@ -316,3 +324,17 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs
   (no human grades exist); any further live judge run (needs approval).
+- Checkpoint 14 incl. 14.1 (Bounded Multi-Agent Collaboration; branch feature/multi-agent): approved, merged into
+  main, tagged v0.12.0, the final functional release. Complete.
+  `ask_multi_agent` (researcher + reviewer + deterministic supervisor, `MultiAgentLimits` 10 calls / 6 searches /
+  40,000 tokens soft / 4,000 evidence, 4 research calls per round, 1 revision), `--pipeline multi_agent` in
+  `ledger-wizard-rag-eval` (recording, budget, replay unchanged), Streamlit fourth pipeline option (offline demo,
+  six scripted demonstrations). No live calls; a 3-question live check is prepared in docs/MULTI_AGENT.md (needs
+  authorization). This is the final functional checkpoint.
+  14.1 (corrections + authorized live check, once): F1 multi-agent replay compares the workflow record (candidates,
+  reviews, handoffs, publication, route, limits, per-role usage; timing excluded); F2 reviewer rules (transparent
+  arithmetic, completeness as asked); F3 generation latency over both roles (per role; wall clock separate), revision
+  instruction in the prompt fingerprint (the CP14 mock report now replays diagnostic/incompatible, by design);
+  F4 scripted acceptance demo answers EUR 800.00. Live: 3 questions, 9 calls, 21,866/2,483 tokens, ~$0.003428, all
+  accepted without revision, replay 3/3 exact. Outputs in `~/.ledgerwizard/rag_eval/cp14.1/` and the report
+  `2026-12-03T22-33-03_live_rag_eval.json` (keep them). No further live calls without approval.

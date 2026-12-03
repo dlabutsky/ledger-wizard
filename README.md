@@ -278,7 +278,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing, a
    live LangGraph + MCP verification and a live LLM judge compared with assistant reviews (v0.11.0).
 7. Bounded multi-agent review: researcher, reviewer and a deterministic supervisor with one revision and shared
-   limits (Checkpoint 14, in review; offline only).
+   limits (Checkpoint 14 and 14.1, in review; one 3-question live verification).
 
 ## License
 

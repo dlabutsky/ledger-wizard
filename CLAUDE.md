@@ -330,3 +330,10 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   `ledger-wizard-rag-eval` (recording, budget, replay unchanged), Streamlit fourth pipeline option (offline demo,
   six scripted demonstrations). No live calls; a 3-question live check is prepared in docs/MULTI_AGENT.md (needs
   authorization). This is the final functional checkpoint.
+  14.1 (corrections + authorized live check, once): F1 multi-agent replay compares the workflow record (candidates,
+  reviews, handoffs, publication, route, limits, per-role usage; timing excluded); F2 reviewer rules (transparent
+  arithmetic, completeness as asked); F3 generation latency over both roles (per role; wall clock separate), revision
+  instruction in the prompt fingerprint (the CP14 mock report now replays diagnostic/incompatible, by design);
+  F4 scripted acceptance demo answers EUR 800.00. Live: 3 questions, 9 calls, 21,866/2,483 tokens, ~$0.003428, all
+  accepted without revision, replay 3/3 exact. Outputs in `~/.ledgerwizard/rag_eval/cp14.1/` and the report
+  `2026-12-03T22-33-03_live_rag_eval.json` (keep them). No further live calls without approval.

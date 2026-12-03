@@ -114,7 +114,8 @@ The full list; the README shows a summary.
 
     See EVALS_OBSERVABILITY.md.
 - Multi-agent review (see [MULTI_AGENT.md](MULTI_AGENT.md#trade-offs-and-limitations)):
-  - offline stand-ins and scripted demonstrations only; no live multi-agent run exists (a small one is prepared);
+  - one small authorized live run (14.1: 3 questions, all accepted on the first review, 9 calls, ~$0.0034); no
+    live revision exists, so the reviewer's handling of a weak candidate is exercised only offline;
   - reviewer approval is a second model's opinion, not proof of correctness and not a human approval. Both roles
     share the model family and the excerpts, so their errors can be correlated;
   - at least one extra model call per question; one revision at most; no MCP, memory or human-review integration.

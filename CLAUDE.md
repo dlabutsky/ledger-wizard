@@ -274,8 +274,8 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
   `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
   documents. No further live calls without approval.
-- Checkpoint 13 (Evaluation and Observability; branch feature/evals-observability): implemented, awaiting approval.
-  No live calls. RAG reports format 3 (manifest, prices, per-question usage, `usage`), accounting traces format 2
+- Checkpoint 13 incl. 13.1-13.4 and the final analysis (Evaluation and Observability; branch
+  feature/evals-observability): approved, merged into main, tagged v0.11.0. Complete. 13-13.2: no live calls. RAG reports format 3 (manifest, prices, per-question usage, `usage`), accounting traces format 2
   (`final_result` snapshot + manifest; format 1 = final result unavailable). Replay/parity compare citation_state,
   citation_problems and every citation verdict. `ledger-wizard-rag-eval analyze`, `ledger-wizard-observe demo|show`,
   Streamlit tab "📈 Evaluation & observability" (read-only). Annotations (outside Git) in
@@ -311,7 +311,7 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   (correctness unanimous 57/60; blind-vs-blind 58/60, kappa 0.765). Outputs in `rag_eval/*_checkpoint-13.3_*`,
   `*_checkpoint-13.4_*`, `cp13_final/`; keep them. Release verification: 1,222 offline tests + 100% unit coverage,
   11/11 smoke, 7/7 traces exact, 76/76 RAG replays exact, 30/30 parity, 4/4 Local/MCP, CP13.3 15/15 via MCP.
-  Awaiting release approval (no merge/tag yet).
+  Released as v0.11.0. No further live calls without approval.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload; human grading of the recorded RAG runs

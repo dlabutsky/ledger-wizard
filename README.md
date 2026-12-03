@@ -8,10 +8,9 @@ LedgerWizard is an AI-engineering project in two parts:
 - **Question answering:** the same documents can be queried with three RAG pipelines (standard, native agentic and
   LangGraph-based), each producing cited answers.
 
-**Status:** v0.10.0, adding durable LangGraph conversations: SQLite checkpointing, thread-scoped memory and
-human-in-the-loop review (previous release v0.9.0: Model Context Protocol retrieval). Evaluation and observability
-(Checkpoint 13, including two small authorized live experiments) is on branch `feature/evals-observability`,
-pending release approval.
+**Status:** v0.11.0, adding evaluation and observability: provenance manifests, reconciled usage, local
+OpenTelemetry tracing, a bounded LLM-judge runner and two small authorized live experiments (previous release
+v0.10.0: durable LangGraph conversations with memory and human-in-the-loop review).
 
 **Scope is intentionally limited:**
 - synthetic documents and three small records from the FinBalance benchmark;
@@ -271,8 +270,7 @@ Full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 5. Memory, persistence and human-in-the-loop: checkpointed conversation threads and interrupt/resume review
    (v0.10.0).
 6. Evaluation and observability: provenance manifests, usage reconciliation, local OpenTelemetry tracing, a
-   live LangGraph + MCP verification and a live LLM judge compared with assistant reviews (Checkpoint 13, in
-   review).
+   live LangGraph + MCP verification and a live LLM judge compared with assistant reviews (v0.11.0).
 
 ## License
 

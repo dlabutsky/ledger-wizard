@@ -59,7 +59,8 @@ The full list; the README shows a summary.
     storage does not mean nothing leaves the machine;
   - memory is a recency window of 4 answered turns;
   - a state-format change makes old threads unusable (no migration);
-  - stateful mode has not been run live.
+  - stateful mode has one minimal live run only (12.2: three questions in one conversation, all correct; the first
+    answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents).
 - **Deferred to later checkpoints:**
   - Evals and Observability: aggregate citation-verdict comparison (citation_state, citation_problems) in replay
     and parity, comprehensive provenance and version fingerprints, usage-accounting reconciliation, richer execution

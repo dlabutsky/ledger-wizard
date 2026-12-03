@@ -241,7 +241,13 @@ Approved plan & progress: see "Status" below; keep this file current at each che
   authoritative status display, failed-attempt display, stale-click refusal; one-use consent for stateless RAG;
   backend/run configuration check (also stateless); canonical history renderer bound; mock history passed
   explicitly; host exceptions preserved across MCP cleanup. State format `ledgerwizard.conversation/2`. Outputs
-  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval`.
+  `*_checkpoint-12.1_*` in `~/.ledgerwizard/rag_eval`. 12.1 approved.
+- Checkpoint 12.2 (authorized minimal live verification; docs only): one thread, three Haiku questions (SI-0042
+  total, paid, outstanding), turns 1-2 published, turn 3 paused, restored after reopening SQLite and approved by the
+  user (0 model calls, 0 searches); 3 correct answers, 8 structurally valid citations, 6 API attempts, 15,666 in /
+  1,763 out tokens, ~$0.002447. Reports + dedicated DB in `~/.ledgerwizard/rag_eval` (`*_checkpoint-12.2_*`,
+  `cp12.2_live/`; keep them). Caveats: answer 1 already contained the follow-up amounts; top-k 5 retrieved all five
+  documents. No further live calls without approval. Not merged, not tagged.
 - The accounting scope is frozen. Accounting live mode depends on `LEDGERWIZARD_MODE` (local default: mock) and a
   one-run confirmation in the sidebar.
 - Deferred: accounting approval buttons, PDF ingestion, scenario CLI, upload, final-result snapshot comparison in replay;

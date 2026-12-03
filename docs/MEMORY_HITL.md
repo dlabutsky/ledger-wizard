@@ -12,8 +12,8 @@ parity check. Its prompts are unchanged, and its recorded model requests and ret
 Dependencies added: `langgraph-checkpoint-sqlite` 3.1.3, which brings `aiosqlite` 0.22.1 and `sqlite-vec` 0.1.9.
 The installed `langgraph` 1.2.25 and `langgraph-checkpoint` 4.3.2 are unchanged.
 
-**Stateful mode has not been run with a real language model.** All results below come from the offline stand-in or
-scripted responses.
+Most results below come from the offline stand-in or scripted responses. One minimal authorized live run with a
+real model (three questions, Checkpoint 12.2) is described in [Live verification](#live-verification-checkpoint-122).
 
 ## Memory is not retrieval context
 
@@ -319,13 +319,60 @@ Reports are saved outside Git in `~/.ledgerwizard/rag_eval/`:
   - checkpoint write and read failures, a missing collection;
   - MCP cleanup on pause and host exceptions inside the MCP context.
 
+## Live verification (Checkpoint 12.2)
+
+One authorized live run with `claude-haiku-5-5` (thinking disabled, effort low, `max_tokens` 2048, SDK retries 0,
+RAG timeout 60 s) checked memory and human review with a real model. It asked three questions, once each, in one new
+thread for scenario `a_normal`. Settings were the defaults: local hybrid retrieval with the reranker, top-k 5 of 20
+candidates, RRF k 60, and the usual `AgentConfig` limits.
+
+| Turn | Question | Review | Answer | Citations |
+|---|---|---|---|---|
+| 1 | What is the total amount of invoice SI-0042? | no | EUR 3,000.00 | 2, verified |
+| 2 | How much of it has already been paid? | no | EUR 1,200.00 | 3, verified |
+| 3 | And how much is still outstanding? | yes: paused, then approved by the user | EUR 1,800.00 | 3, verified |
+
+- **Reference resolution through memory:** two follow-ups, correctly resolved. Neither question names the invoice,
+  yet every search in turns 2 and 3 used `SI-0042`, which the request contained only in the history block.
+- **Answers:** three correct, checked by hand against the scenario documents. Eight citations were structurally
+  valid, each taken from evidence delivered in its own turn.
+- **Persistence:**
+  - Each turn ran in a new process, with the dedicated SQLite database reopened and services rebuilt. Each continued
+    from the thread's actual latest checkpoint.
+  - Turn 1 received no history; turns 2 and 3 received only the host-owned history block (692 and 1,040
+    characters).
+- **Human review:**
+  - The turn-3 candidate was restored in another new process with all checks identical: status, review payload,
+    checkpoint, candidate, citations, counters, execution metadata and the original cost estimate.
+  - The user approved it after an independent review. `Command(resume=...)` then made 0 model calls and 0 searches.
+  - After reopening the database once more, the thread showed `approved`, exactly one turn-3 record, three memory
+    pairs, and an unchanged candidate.
+  - A repeated approval was refused and changed nothing.
+- **Usage:** 6 API attempts (all HTTP 200, within a cap of 18), 15,666 input and 1,763 output tokens. The estimated
+  cost is USD 0.002447, from the configured prices, not provider billing.
+- Requests and responses were captured at ChatAnthropic's real SDK transport (bodies only, no headers or
+  credentials) by temporary instrumentation that has since been removed. Reports and the database are outside Git
+  in `~/.ledgerwizard/rag_eval/`: `*_checkpoint-12.2_live_memory_hitl.json` (at the pending review),
+  `*_checkpoint-12.2_live_memory_hitl_final.json` and `cp12.2_live/`.
+
+**Limitations of this evidence:**
+- It is one run of three questions in one small scenario.
+- The first answer already mentioned the amounts the two follow-ups asked about (EUR 1,200.00 paid, EUR 1,800.00
+  outstanding), so memory carried them forward. Turns 2 and 3 still retrieved and cited current-turn evidence for
+  every figure, as the citation checks require. One turn-2 query reused the remembered EUR 1,200.00.
+- Top-k 5 retrieved all five documents of the scenario in every turn, so retrieval was not selective here.
+- Citation validity is structural; correctness was judged by hand.
+- It does not show that memory or review improves accuracy in general, and it does not measure run-to-run
+  variation.
+
 ## Limitations
 
 - One process only: there is no cross-process lock (see above).
 - The SQLite file is trusted local data: it is not encrypted, signed or expired, and deletion is logical.
 - Checkpoints grow with every node. Nothing prunes them except deleting a thread.
 - Memory is a fixed recency window, not relevance-based.
-- The offline stand-in uses history only through identifiers; stateful mode has not been run with a real model.
+- The offline stand-in uses history only through identifiers. The only live evidence is one run of three
+  questions (12.2): no measure of run-to-run variation or general accuracy.
 - A change of the state format makes older threads unusable rather than migrating them. Conversations saved before
   12.1 (format `/1`) can be listed and deleted, but not continued.
 - Deferred to Checkpoint 13 (Evals and Observability):

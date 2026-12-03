@@ -140,6 +140,12 @@ All live runs used Haiku. Costs are estimates from the configured prices.
     back).
   - Live, 3 questions were all correct (7 API calls): two through ChatAnthropic's own transport and one through
     the recorded evaluation path. See [docs/LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md).
+- **Conversation memory and human review (one live run, 6 API attempts, about $0.0024):**
+  - Three questions in one thread; two follow-ups without the invoice number were resolved through memory.
+  - Three correct answers and 8 structurally valid citations.
+  - The third answer paused for review, was restored after reopening SQLite, and was approved with no model call.
+  - The first answer already contained the follow-up amounts, and top-k 5 retrieved all five scenario documents.
+    See [docs/MEMORY_HITL.md](docs/MEMORY_HITL.md#live-verification-checkpoint-122).
 
 None of this measures run-to-run variation or shows that one approach is generally better; the frameworks add
 visibility, not accuracy.
@@ -212,7 +218,7 @@ The methodology and its limits are in [docs/EVALUATION_METHODOLOGY.md](docs/EVAL
 - **MCP:** a stdio, local-only server. Only the LangGraph pipeline uses it, and it starts one server process per
   question run.
 - **Conversation memory** is a local single-user, single-process demo: a trusted SQLite file (deletion is
-  logical, not forensic erasure), a recency window of 4 answers, no live run of stateful mode yet.
+  logical, not forensic erasure), a recency window of 4 answers, and one minimal live run of stateful mode.
 - **Deferred:** provenance verification, usage-accounting reconciliation, remote MCP, PDF/OCR input, VAT, FX and
   accruals.
 

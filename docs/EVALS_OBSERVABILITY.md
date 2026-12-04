@@ -348,7 +348,8 @@ uv run ledger-wizard-retrieval eval                      # retrieval table, in-m
 
 - **Where the artifacts live:** the recorded traces, reports, judge run and annotations are outside the repository
   (`~/.ledgerwizard`), by design: they contain full requests and responses.
-- **Public replay:** a curated, checksummed evidence pack for public replay has been prepared but not published.
+- **Public replay:** a curated, checksummed evidence pack with an offline verifier is attached to the
+  [v0.13.0 release](https://github.com/dlabutsky/ledger-wizard/releases/tag/v0.13.0) as `ledgerwizard-evidence-v0.13.0.zip`.
 - **Requirements:** replays need the cached embedding and reranker models, and never call the API.
 - **What a replay shows:** that the current code reproduces the recorded requests and results. It is not new
   evidence about how a model would answer today.

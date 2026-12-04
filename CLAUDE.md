@@ -1,6 +1,7 @@
 # LedgerWizard — development rules
 
-AI accounting and document-question-answering project (portfolio, functionally complete since v0.12.0). Product
+AI accounting and document-question-answering project (portfolio; final release v0.13.0, completed).
+Architecture with diagrams: `docs/ARCHITECTURE_GUIDE.md`. Product
 brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `docs/LIMITATIONS.md`.
 
 ## Commands
@@ -103,7 +104,8 @@ brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `
   untrusted data). Do not tune prompts or retrieval on either file.
 - Recorded traces, reports, replays, annotations and telemetry live in `~/.ledgerwizard` (outside Git). Never
   commit them; never modify or delete them — they are the replay baseline (7 traces, 79 live question-runs, the
-  judge run). A curated public evidence pack is prepared outside the repository; publishing it needs approval.
+  judge run). The curated public evidence pack is built outside the repository and published only as a GitHub
+  Release asset (`ledgerwizard-evidence-v0.13.0.zip` and its `.sha256`), never committed.
 - Synthetic documents only. Never commit `.env`, keys or real financial data.
 
 ## Cost rules

@@ -3,7 +3,10 @@
 One entry per release. The detailed development history is in the Git history: commits, tagged merge commits and
 feature branches. Costs are estimates from the configured prices. Live runs used `claude-haiku-5-5` unless stated.
 
-## Unreleased: final cleanup
+## v0.13.0 — 2026-12-04: final release
+The final release of the completed project: correctness fixes from the independent audit, a simpler structure, and
+the public evidence pack. No new functionality; recorded requests and results are unchanged (7/7 accounting traces,
+79/79 live RAG question-runs exact on replay, 30/30 native-to-LangGraph parity).
 - **Correctness fixes from the independent audit:**
   - statement tables use the scenario currency;
   - the agentic pipelines refuse thinking modes they cannot resend;
@@ -11,8 +14,15 @@ feature branches. Costs are estimates from the configured prices. Live runs used
   - oversized amounts become validation findings;
   - a refusal ends the agentic loops;
   - stale docstrings are corrected.
-- **Documentation:** consolidated into a reference set; this changelog replaces the checkpoint narrative.
+- **Simpler interfaces:** `RetrievalSettings` is the one source of retrieval defaults and `Retrieval` carries a run's
+  services; `rag/dispatch.answer` is the single dispatch over the four RAG pipelines.
+- **Modular app:** `app.py` is a small entry point; the views live in `ledger_wizard/ui`.
+- **Tests:** organized by component, with shared doubles in support modules; no test module imports another.
 - **Tooling:** Ruff lint and formatting in CI.
+- **Documentation:** consolidated into a reference set; an [architecture guide](docs/ARCHITECTURE_GUIDE.md) with
+  diagrams; corrected evaluator attribution (the original developer-side answer review was an AI assistant's).
+- **Evidence pack:** [`ledgerwizard-evidence-v0.13.0.zip`](https://github.com/dlabutsky/ledger-wizard/releases/download/v0.13.0/ledgerwizard-evidence-v0.13.0.zip) on the v0.13.0 release,
+  with an offline verifier; its SHA-256 is a separate release asset.
 
 ## v0.12.0 — 2026-12-04: bounded multi-agent review
 - **Workflow:** an optional researcher–reviewer workflow. The researcher is the unchanged LangGraph agent, the

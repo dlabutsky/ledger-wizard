@@ -4,6 +4,9 @@
 
 **An LLM proposes; deterministic code decides; every recorded run can be replayed.**
 
+**Status:** v0.13.0 is the final release of this completed portfolio project. New here? Read the
+[architecture guide](docs/ARCHITECTURE_GUIDE.md).
+
 Bookkeeping from documents is a good test of whether a language model can be trusted with consequential work. The
 task is to turn a bundle of invoices, bank statements, remittance advices and supplier e-mails into double-entry
 journal entries, and to answer questions about the same documents. Mistakes are expensive. The documents also contain
@@ -144,7 +147,10 @@ from configured prices.
 - **No difference here is statistically significant.**
 
 Details and the full methodology are in [docs/EVALS_OBSERVABILITY.md](docs/EVALS_OBSERVABILITY.md). The recorded
-runs live outside the repository; a curated evidence pack for public replay is prepared but not yet published.
+runs live outside the repository. A curated evidence pack with an offline verifier is attached to the
+[v0.13.0 release](https://github.com/dlabutsky/ledger-wizard/releases/tag/v0.13.0):
+[ledgerwizard-evidence-v0.13.0.zip](https://github.com/dlabutsky/ledger-wizard/releases/download/v0.13.0/ledgerwizard-evidence-v0.13.0.zip) (its SHA-256 is the separate
+`ledgerwizard-evidence-v0.13.0.zip.sha256` asset).
 
 ## Limitations
 
@@ -160,6 +166,7 @@ The full list is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 | Document | Contents |
 |---|---|
+| [ARCHITECTURE_GUIDE.md](docs/ARCHITECTURE_GUIDE.md) | diagrams of every component, in learning order, with links to the code |
 | [ACCOUNTING_AGENT.md](docs/ACCOUNTING_AGENT.md) | validation rules, scenarios, traces and replay, the live baseline |
 | [RETRIEVAL.md](docs/RETRIEVAL.md), [VECTOR_SEARCH_SETUP.md](docs/VECTOR_SEARCH_SETUP.md) | chunking, search, reranking, retrieval evaluation; local setup |
 | [RAG.md](docs/RAG.md), [AGENTIC_RAG.md](docs/AGENTIC_RAG.md), [LANGCHAIN_LANGGRAPH.md](docs/LANGCHAIN_LANGGRAPH.md) | the three pipelines and their comparison |

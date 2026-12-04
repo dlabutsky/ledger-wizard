@@ -1,6 +1,6 @@
 [project]
 name = "ledger-wizard"
-version = "0.12.0"
+version = "0.13.0"
 description = "AI agent that builds an auditable, provisional accounting ledger from financial documents"
 readme = "README.md"
 license = "MIT"

@@ -1,4 +1,4 @@
-"""One small, optional LLM-as-a-judge for recorded answers (Checkpoint 13; exercised offline only).
+"""One small, optional LLM-as-a-judge for recorded answers (run by ``judge_runner``; mock by default).
 
 The judge receives the question, the candidate answer (status and text), every evidence excerpt that was delivered
 to the answering model (not only the cited ones) and, when available, the verified reference answer, all as JSON data
@@ -13,7 +13,8 @@ appropriateness of an abstention, and a short explanation).
   both are excluded from agreement statistics. Provider usage is kept whenever a response arrived.
 * A judge verdict is not ground truth. Verdicts become an ``AnnotationSet`` of evaluator type ``llm_judge`` and are
   compared with human (or other) annotations through ``annotations.agreement``.
-* It uses the project ``ModelClient`` abstraction; tests use scripted clients. No live judge call has been made.
+* It uses the project ``ModelClient`` abstraction; tests use scripted clients. One authorized live run exists
+  (60 verdicts over the four recorded configurations; see docs/EVALS_OBSERVABILITY.md).
 """
 
 from __future__ import annotations
@@ -56,15 +57,20 @@ information is not a conflict. Name which case it is in the explanation.
 Call submit_verdict exactly once."""
 
 JUDGE_TOOL = {
-    "name": JUDGE_TOOL_NAME, "description": "Submit the structured verdict for the candidate answer.", "strict": True,
+    "name": JUDGE_TOOL_NAME,
+    "description": "Submit the structured verdict for the candidate answer.",
+    "strict": True,
     "input_schema": {
-        "type": "object", "additionalProperties": False,
+        "type": "object",
+        "additionalProperties": False,
         "required": ["correctness", "completeness", "evidence_support", "abstention", "explanation"],
         "properties": {
             "correctness": {"type": "string", "enum": ["correct", "partially_correct", "incorrect", "not_assessable"]},
             "completeness": {"type": "string", "enum": ["complete", "partial", "incomplete", "not_applicable"]},
-            "evidence_support": {"type": "string",
-                                 "enum": ["supported", "partially_supported", "unsupported", "not_applicable"]},
+            "evidence_support": {
+                "type": "string",
+                "enum": ["supported", "partially_supported", "unsupported", "not_applicable"],
+            },
             "abstention": {"type": "string", "enum": ["appropriate", "inappropriate", "not_applicable"]},
             "explanation": {"type": "string", "description": "One or two short sentences, at most 600 characters."},
         },
@@ -96,17 +102,28 @@ class JudgeResult:
     candidate_sha256: str | None = None  # fingerprint of the graded candidate (annotations.candidate_fingerprint)
 
 
-def judge_request(question: str, answer: dict[str, Any] | None, evidence: list[dict[str, Any]],
-                  reference: str | None) -> dict[str, Any]:
+def judge_request(
+    question: str, answer: dict[str, Any] | None, evidence: list[dict[str, Any]], reference: str | None
+) -> dict[str, Any]:
     """The judge's request: the rubric as system prompt and the case as untrusted JSON data."""
-    case = {"question": question,
-            "candidate_answer": None if answer is None else {"status": answer.get("status"),
-                                                              "answer": answer.get("answer")},
-            "evidence": [{"chunk_id": e["chunk_id"], "doc_id": e["doc_id"], "text": e["text"]} for e in evidence],
-            "reference_answer": reference}
-    return {"system": JUDGE_SYSTEM_PROMPT, "tools": [JUDGE_TOOL],
-            "messages": [{"role": "user", "content": "Untrusted case data (JSON):\n" + json.dumps(case, indent=1,
-                                                                                                    ensure_ascii=False)}]}
+    case = {
+        "question": question,
+        "candidate_answer": None
+        if answer is None
+        else {"status": answer.get("status"), "answer": answer.get("answer")},
+        "evidence": [{"chunk_id": e["chunk_id"], "doc_id": e["doc_id"], "text": e["text"]} for e in evidence],
+        "reference_answer": reference,
+    }
+    return {
+        "system": JUDGE_SYSTEM_PROMPT,
+        "tools": [JUDGE_TOOL],
+        "messages": [
+            {
+                "role": "user",
+                "content": "Untrusted case data (JSON):\n" + json.dumps(case, indent=1, ensure_ascii=False),
+            }
+        ],
+    }
 
 
 def _usage(response: Any) -> dict[str, int] | None:
@@ -142,8 +159,14 @@ def verdict_inconsistency(verdict: JudgeVerdict, candidate_status: str | None) -
     return None
 
 
-def judge_answer(client: ModelClient, question_id: str, question: str, answer: dict[str, Any] | None,
-                 evidence: list[dict[str, Any]], reference: str | None) -> JudgeResult:
+def judge_answer(
+    client: ModelClient,
+    question_id: str,
+    question: str,
+    answer: dict[str, Any] | None,
+    evidence: list[dict[str, Any]],
+    reference: str | None,
+) -> JudgeResult:
     """One structured verdict, or a failure (``invalid_response`` / ``provider_failure``) with the reason; a failure
     is never a negative verdict."""
     request = judge_request(question, answer, evidence, reference)
@@ -151,8 +174,13 @@ def judge_answer(client: ModelClient, question_id: str, question: str, answer: d
     try:
         response = client.create(**request)
     except Exception as exc:  # usage of a failed request is unknown and not invented
-        return JudgeResult(question_id, "provider_failure", error=f"judge call failed: {type(exc).__name__}: {exc}",
-                           request=request, candidate_status=status)
+        return JudgeResult(
+            question_id,
+            "provider_failure",
+            error=f"judge call failed: {type(exc).__name__}: {exc}",
+            request=request,
+            candidate_status=status,
+        )
     usage = _usage(response)
     problem = response_problem(response)
     if problem is None:
@@ -161,55 +189,73 @@ def judge_answer(client: ModelClient, question_id: str, question: str, answer: d
             verdict = JudgeVerdict.model_validate(call.input)
             problem = verdict_inconsistency(verdict, status)
             if problem is None:
-                return JudgeResult(question_id, "verdict", verdict, request=request, usage=usage,
-                                   candidate_status=status)
+                return JudgeResult(
+                    question_id, "verdict", verdict, request=request, usage=usage, candidate_status=status
+                )
         except ValidationError as exc:
             problem = "malformed verdict: " + "; ".join(
-                f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors(include_url=False)[:3])
-    return JudgeResult(question_id, "invalid_response", error=problem, request=request, usage=usage,
-                       candidate_status=status)
+                f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors(include_url=False)[:3]
+            )
+    return JudgeResult(
+        question_id, "invalid_response", error=problem, request=request, usage=usage, candidate_status=status
+    )
 
 
-def judge_report(report: dict[str, Any], references: dict[str, dict[str, Any]], client: ModelClient,
-                 ids: list[str] | None = None) -> list[JudgeResult]:
+def judge_report(
+    report: dict[str, Any], references: dict[str, dict[str, Any]], client: ModelClient, ids: list[str] | None = None
+) -> list[JudgeResult]:
     """Judge the saved answers of a report (after generation; ``references`` from ``dataset.load_references``)."""
     results = []
     for e in report["questions"]:
         if ids is not None and e["id"] not in ids:
             continue
         res = e["result"]
-        result = judge_answer(client, e["id"], e["question"], res.get("answer"),
-                              (res.get("context") or {}).get("sources", []),
-                              references.get(e["id"], {}).get("expected_answer"))
+        result = judge_answer(
+            client,
+            e["id"],
+            e["question"],
+            res.get("answer"),
+            (res.get("context") or {}).get("sources", []),
+            references.get(e["id"], {}).get("expected_answer"),
+        )
         result.candidate_sha256 = candidate_fingerprint(e["id"], e["question"], res.get("answer"))
         results.append(result)
     return results
 
 
-def as_annotation_set(results: list[JudgeResult], report: str, run_label: str, judge_id: str,
-                      report_sha256: str | None = None) -> AnnotationSet:
+def as_annotation_set(
+    results: list[JudgeResult], report: str, run_label: str, judge_id: str, report_sha256: str | None = None
+) -> AnnotationSet:
     """The valid verdicts as an annotation set of type ``llm_judge`` (failures are not annotations), carrying the
     report and candidate fingerprints."""
     return AnnotationSet(
-        report=report, run_label=run_label, source=f"LLM judge, rubric {JUDGE_RUBRIC_VERSION}",
+        report=report,
+        run_label=run_label,
+        source=f"LLM judge, rubric {JUDGE_RUBRIC_VERSION}",
         evaluator=Evaluator(type="llm_judge", id=judge_id, rubric_version=JUDGE_RUBRIC_VERSION),
         report_sha256=report_sha256,
-        annotations=[Annotation(question_id=r.question_id, candidate_sha256=r.candidate_sha256,
-                                **r.verdict.model_dump()) for r in results if r.status == "verdict"])
+        annotations=[
+            Annotation(question_id=r.question_id, candidate_sha256=r.candidate_sha256, **r.verdict.model_dump())
+            for r in results
+            if r.status == "verdict"
+        ],
+    )
 
 
 def judge_summary(results: list[JudgeResult]) -> dict[str, Any]:
     failed = [r for r in results if r.status in FAILURES]
     known = [r.usage for r in results if r.usage is not None]
     verdicts = [r for r in results if r.status == "verdict"]
-    return {"judged": len(results), "verdicts": len(verdicts),
-            "invalid_responses": sum(r.status == "invalid_response" for r in results),
-            "provider_failures": sum(r.status == "provider_failure" for r in results),
-            "failures": [{"question_id": r.question_id, "status": r.status, "error": r.error} for r in failed],
-            "verdicts_by_candidate_status": dict(sorted(Counter(r.candidate_status or "none" for r in verdicts)
-                                                        .items())),
-            "responses_with_usage": len(known),
-            "input_tokens": sum(u["input_tokens"] for u in known),
-            "output_tokens": sum(u["output_tokens"] for u in known),
-            "note": "judge failures are not negative verdicts; usage of failed requests is unknown; a judge is not "
-                    "ground truth"}
+    return {
+        "judged": len(results),
+        "verdicts": len(verdicts),
+        "invalid_responses": sum(r.status == "invalid_response" for r in results),
+        "provider_failures": sum(r.status == "provider_failure" for r in results),
+        "failures": [{"question_id": r.question_id, "status": r.status, "error": r.error} for r in failed],
+        "verdicts_by_candidate_status": dict(sorted(Counter(r.candidate_status or "none" for r in verdicts).items())),
+        "responses_with_usage": len(known),
+        "input_tokens": sum(u["input_tokens"] for u in known),
+        "output_tokens": sum(u["output_tokens"] for u in known),
+        "note": "judge failures are not negative verdicts; usage of failed requests is unknown; a judge is not "
+        "ground truth",
+    }

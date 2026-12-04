@@ -4,117 +4,40 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from conftest import make_context, make_documents
-from test_unit_app import fake_streamlit, texts
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import LONG, message
-from test_unit_rag import SCENARIO as RAG_SCENARIO
-from test_unit_rag import ranked as rag_ranked
+from rag_support import LONG, SCENARIO, Model, answer, message, ranked, search
+from ui_support import (
+    AGENTIC,
+    AGENTIC_LIVE,
+    AGENTIC_MOCK,
+    APP_SCENARIO,
+    LANGGRAPH,
+    LIVE_LABEL,
+    MCP_BACKEND,
+    MOCK_LABEL,
+    STANDARD,
+    app_ranked,
+    make_result,
+    patch_ui,
+    texts,
+)
 
 import app
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, langgraph_agentic
 from ledger_wizard.rag.agentic import AgentConfig
 from ledger_wizard.rag.citations import CitationCheck
-from ledger_wizard.rag.context import build_context
-from ledger_wizard.rag.generation import Citation, RagAnswer
-from ledger_wizard.rag.pipeline import GenerationInfo, RagResult
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
-from ledger_wizard.retrieval.store import IndexStatus, SearchHit
+from ledger_wizard.retrieval.search import Retrieval, RetrievalResult
+from ledger_wizard.retrieval.store import IndexStatus
+from ledger_wizard.ui import answers as answers_ui
+from ledger_wizard.ui import common as common_ui
 
 pytestmark = pytest.mark.unit
-MOCK_LABEL, LIVE_LABEL = list(app.GENERATION_LABELS)
-STANDARD, AGENTIC, LANGGRAPH, MULTI_AGENT = list(app.PIPELINE_LABELS)
-AGENTIC_MOCK, AGENTIC_LIVE = list(app.AGENTIC_GENERATION_LABELS)
-LOCAL_BACKEND, MCP_BACKEND = list(app.BACKEND_LABELS)
-STATELESS, STATEFUL = list(app.MEMORY_LABELS)
-SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
-
-
-def ranked(doc_index, rank, start=0, end=None, **kw):
-    d = SCENARIO.documents[doc_index]
-    end = len(d.text) if end is None else end
-    return RankedHit(SearchHit(0.5, "unit", d.doc_id, d.doc_type, kw.pop("chunk", 0), start, end, d.text[start:end], 9),
-                     rank=rank, score=kw.pop("score", 0.03), **kw)
-
-
-def make_result(outcome="answered", decided_by="model", gen="mock", problems=(), error="", hits=None, budget=3000,
-                checks=None, answer_text="EUR 1,000.00"):
-    hits = hits if hits is not None else [ranked(0, 1, dense_rank=1, bm25_rank=2, rerank_score=2.5),
-                                          ranked(2, 2, dense_rank=2, bm25_rank=None, rerank_score=-1.0)]
-    retrieval = RetrievalResult("hybrid", True, hits, len(hits), {"retrieval": 12.0, "total": 12.0})
-    pack = build_context(hits, SCENARIO, budget)
-    status = outcome if outcome in ("answered", "insufficient_evidence", "conflicting_evidence") else "answered"
-    cid = pack.sources[0].chunk_id if pack.sources else "x"
-    answer = None if outcome.endswith("failed") else RagAnswer(
-        status=status, answer=answer_text, citations=[Citation(chunk_id=cid, quote="Total due: EUR 1,000.00")])
-    if checks is None:
-        checks = [CitationCheck(cid, "Total due: EUR 1,000.00", not problems, problems[0] if problems else "", "D001",
-                                120, 143)] if answer else []
-    info = None if decided_by == "pipeline" or gen is None else GenerationInfo(
-        gen, "extractive-mock" if gen == "mock" else "claude-haiku-5-5", *((0, 0, 0.0) if gen == "mock"
-                                                                          else (1500, 90, 0.000195)), 210.0, "tool_use")
-    return RagResult(question="What is due?", scenario="unit", mode="hybrid", reranked=True, outcome=outcome,
-                     decided_by=decided_by, answer=answer, citations=checks, citation_problems=list(problems),
-                     retrieval=None if outcome == "retrieval_failed" else retrieval,
-                     context=None if outcome == "retrieval_failed" else pack, generation=info,
-                     prompt_estimated_tokens=1234, error=error,
-                     timings_ms={"retrieval": 12.0, "generation": 210.0, "total": 225.0})
-
-
-@pytest.fixture
-def ui(monkeypatch):
-    st = fake_streamlit()
-    col = MagicMock(name="column")
-    st.columns.side_effect = lambda spec: [col] * spec
-    env = SimpleNamespace(st=st, col=col, client=MagicMock(name="qdrant"), status=IndexStatus("indexed", 3), asked=[],
-                          result=make_result(), clicks=False, method="Hybrid", generation=MOCK_LABEL,
-                          pipeline=STANDARD, asked_agentic=[], backend=LOCAL_BACKEND, memory=STATELESS,
-                          boxes={"Rerank": True, "I": False}, question="What is due?",
-                          numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
-                          model_cached=True, reranker_cached=True, load_error=None)
-    st.text_input.side_effect = lambda label, **kw: env.question
-    st.radio.side_effect = lambda label, options, **kw: {"Retrieval method": env.method, "Pipeline": env.pipeline,
-                                                         "Retrieval backend": env.backend,
-                                                         "Memory": env.memory}.get(label, env.generation)
-    st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
-    st.button.side_effect = lambda label, **kw: env.clicks
-    col.number_input.side_effect = lambda label, **kw: env.numbers[label]
-
-    def status(c, e, sc, ch):
-        if isinstance(env.status, Exception):
-            raise env.status
-        return env.status
-
-    def fake_ask(client, embedder, scenario, question, **kw):
-        env.asked.append((embedder, scenario.name, question, kw))
-        return env.result
-
-    def load_embedder():
-        if env.load_error:
-            raise env.load_error
-        return "EMBEDDER"
-
-    monkeypatch.setattr(app, "st", st)
-    monkeypatch.setattr(app, "get_qdrant", lambda: env.client)
-    monkeypatch.setattr(app, "get_embedder", load_embedder)
-    monkeypatch.setattr(app, "get_reranker", lambda: "RERANKER")
-    monkeypatch.setattr(app, "is_model_cached", lambda: env.model_cached)
-    monkeypatch.setattr(app, "is_reranker_cached", lambda: env.reranker_cached)
-    monkeypatch.setattr(app, "index_status", status)
-    def fake_ask_agentic(client, embedder, scenario, question, **kw):
-        env.asked_agentic.append((embedder, scenario.name, question, kw))
-        return env.result
-
-    monkeypatch.setattr(app, "ask", fake_ask)
-    monkeypatch.setattr(app, "ask_agentic", fake_ask_agentic)
-    return env
 
 
 SETTINGS = Settings(model="claude-haiku-5-5")
 
 
-def render(ui, click=False, scenario=SCENARIO):
+def render(ui, click=False, scenario=APP_SCENARIO):
     ui.clicks = click
     app.render_rag(scenario, SETTINGS)
     ui.clicks = False
@@ -128,7 +51,7 @@ def ask_disabled(ui):
 
 
 def test_unreachable_qdrant(ui, monkeypatch):
-    monkeypatch.setattr(app, "get_qdrant", MagicMock(side_effect=ConnectionError("refused")))
+    patch_ui(monkeypatch, get_qdrant=MagicMock(side_effect=ConnectionError("refused")))
     render(ui)
     assert "Qdrant is not reachable" in texts(ui.st.error)
     ui.st.button.assert_not_called()
@@ -166,17 +89,24 @@ def test_live_generation_needs_explicit_consent(ui):
     ui.generation = LIVE_LABEL
     render(ui)
     consent = ui.st.checkbox.call_args_list[-1].args[0]
-    assert consent == ("I allow one live API call to `claude-haiku-5-5` (thinking disabled, effort low, "
-                       "max_tokens 2048) for this run")
+    assert consent == (
+        "I allow one live API call to `claude-haiku-5-5` (thinking disabled, effort low, max_tokens 2048) for this run"
+    )
     assert ask_disabled(ui)
     ui.boxes["I"] = True
     render(ui)
     assert not ask_disabled(ui)
 
 
-@pytest.mark.parametrize("method, rerank, model, reranker, disabled", [
-    ("Hybrid", True, False, True, True), ("Dense", False, False, True, True), ("BM25", False, False, False, False),
-    ("BM25", True, True, False, True)])
+@pytest.mark.parametrize(
+    "method, rerank, model, reranker, disabled",
+    [
+        ("Hybrid", True, False, True, True),
+        ("Dense", False, False, True, True),
+        ("BM25", False, False, False, False),
+        ("BM25", True, True, False, True),
+    ],
+)
 def test_missing_models_block_asking(ui, method, rerank, model, reranker, disabled):
     ui.method, ui.boxes["Rerank"], ui.model_cached, ui.reranker_cached = method, rerank, model, reranker
     render(ui)
@@ -192,8 +122,13 @@ def test_ask_runs_the_pipeline_once_with_the_chosen_settings(ui):
     ((embedder, scenario, question, kw),) = ui.asked
     assert (embedder, scenario, question) == ("EMBEDDER", "unit", "What is due?")
     assert {k: kw[k] for k in ("mode", "reranker", "top_k", "candidates", "context_budget", "generation")} == {
-        "mode": "hybrid", "reranker": "RERANKER", "top_k": 5, "candidates": 20, "context_budget": 3000,
-        "generation": "mock"}
+        "mode": "hybrid",
+        "reranker": "RERANKER",
+        "top_k": 5,
+        "candidates": 20,
+        "context_budget": 3000,
+        "generation": "mock",
+    }
     assert kw["settings"] is SETTINGS
     render(ui)  # a rerun shows the stored answer and sends nothing
     assert len(ui.asked) == 1
@@ -204,7 +139,7 @@ def test_bm25_without_reranking_loads_no_model(ui):
     ui.method, ui.boxes["Rerank"] = "BM25", False
     render(ui, click=True)
     embedder, _, _, kw = ui.asked[0]
-    assert embedder is app.BgeEmbedder and kw["reranker"] is None and kw["mode"] == "bm25"
+    assert embedder is common_ui.BgeEmbedder and kw["reranker"] is None and kw["mode"] == "bm25"
 
 
 @pytest.mark.parametrize("change", ["question", "method", "rerank", "top_k", "candidates", "budget", "generation"])
@@ -220,8 +155,11 @@ def test_changed_settings_hide_the_answer_until_asked_again(ui, change):
     elif change == "generation":
         ui.generation, ui.boxes["I"] = LIVE_LABEL, True
     else:
-        label = {"top_k": "Final top-k", "candidates": "Candidate depth",
-                 "budget": "Context budget (estimated tokens)"}[change]
+        label = {
+            "top_k": "Final top-k",
+            "candidates": "Candidate depth",
+            "budget": "Context budget (estimated tokens)",
+        }[change]
         ui.numbers[label] += 1
     render(ui)
     ui.st.success.assert_not_called()
@@ -235,10 +173,13 @@ def test_answers_are_never_shown_for_another_scenario(ui):
     ui.st.success.assert_not_called()
 
 
-@pytest.mark.parametrize("question, numbers, warning", [
-    ("   ", {}, "Enter a question."),
-    ("q", {"Final top-k": 6, "Candidate depth": 5}, "Candidate depth must be at least the final top-k."),
-])
+@pytest.mark.parametrize(
+    "question, numbers, warning",
+    [
+        ("   ", {}, "Enter a question."),
+        ("q", {"Final top-k": 6, "Candidate depth": 5}, "Candidate depth must be at least the final top-k."),
+    ],
+)
 def test_invalid_requests_are_not_sent(ui, question, numbers, warning):
     ui.question = question
     ui.numbers |= numbers
@@ -266,7 +207,7 @@ def test_verified_mock_answer_shows_answer_citations_context_and_costs(ui):
     assert "> EUR 1,000.00" in texts(ui.st.markdown) and "**Question:** What is due?" in texts(ui.st.markdown)
     assert "not a language model; token counts and cost are 0" in texts(ui.st.info)
     assert "✅ D001 · chars 120–143 · “Total due: EUR 1,000.00”" in texts(ui.st.expander)
-    assert ui.st.code.call_args_list[0].args[0] == SCENARIO.documents[0].text
+    assert ui.st.code.call_args_list[0].args[0] == APP_SCENARIO.documents[0].text
     captions = texts(ui.st.caption)
     assert "Retrieval: hybrid + rerank · generation: mock `extractive-mock` · decided by: model" in captions
     assert "does not prove that every claim in the answer follows" in captions
@@ -293,8 +234,10 @@ def test_answer_with_failed_citations_is_flagged_not_verified(ui):
     ui.st.success.assert_not_called()
 
 
-@pytest.mark.parametrize("outcome, label", [("insufficient_evidence", "INSUFFICIENT EVIDENCE"),
-                                            ("conflicting_evidence", "CONFLICTING EVIDENCE")])
+@pytest.mark.parametrize(
+    "outcome, label",
+    [("insufficient_evidence", "INSUFFICIENT EVIDENCE"), ("conflicting_evidence", "CONFLICTING EVIDENCE")],
+)
 def test_abstentions_are_warnings(ui, outcome, label):
     show(ui, make_result(outcome=outcome))
     assert f"**{label}** · all submitted citations structurally verified" in texts(ui.st.warning)
@@ -310,18 +253,34 @@ def test_abstention_without_citations_never_claims_verified_citations(ui):
 
 
 def test_pipeline_abstention_explains_that_no_model_was_called(ui):
-    show(ui, make_result(outcome="insufficient_evidence", decided_by="pipeline", hits=[], checks=[],
-                         answer_text="No source was retrieved; no model call was made."))
+    show(
+        ui,
+        make_result(
+            outcome="insufficient_evidence",
+            decided_by="pipeline",
+            hits=[],
+            checks=[],
+            answer_text="No source was retrieved; no model call was made.",
+        ),
+    )
     assert "decided before generation; no model call" in texts(ui.st.warning)
     assert "no model call" in texts(ui.st.caption) and "generation: not run" in texts(ui.st.caption)
 
 
-@pytest.mark.parametrize("outcome, error", [
-    ("retrieval_failed", "retrieval failed: StaleIndexError: out of date"),
-    ("generation_failed", "generation failed: expected one submit_answer call, got 0")])
+@pytest.mark.parametrize(
+    "outcome, error",
+    [
+        ("retrieval_failed", "retrieval failed: StaleIndexError: out of date"),
+        ("generation_failed", "generation failed: expected one submit_answer call, got 0"),
+    ],
+)
 def test_failures_name_their_stage(ui, outcome, error):
-    show(ui, make_result(outcome=outcome, decided_by="error", error=error,
-                         gen=None if outcome == "retrieval_failed" else "live"))
+    show(
+        ui,
+        make_result(
+            outcome=outcome, decided_by="error", error=error, gen=None if outcome == "retrieval_failed" else "live"
+        ),
+    )
     assert f"**{outcome.replace('_', ' ').upper()}** — {error}" in texts(ui.st.error)
 
 
@@ -334,13 +293,20 @@ def test_citation_of_an_unprovided_chunk_has_no_offsets(ui):
 
 
 def test_context_rows_show_inclusion_overlaps_and_skips():
-    hits = [ranked(2, 1, 0, 120, dense_rank=1), ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
-            ranked(2, 3, 0, 110, chunk=2), ranked(0, 4, dense_rank=4, rerank_score=1.23456)]
+    hits = [
+        app_ranked(2, 1, 0, 120, dense_rank=1),
+        app_ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
+        app_ranked(2, 3, 0, 110, chunk=2),
+        app_ranked(0, 4, dense_rank=4, rerank_score=1.23456),
+    ]
     result = make_result(hits=hits, budget=80)
-    rows = app.rag_context_rows(result)
+    rows = answers_ui.rag_context_rows(result)
     assert [(r["Rank"], r["Source"], r["In context"], r["Chars sent"]) for r in rows] == [
-        (1, "S1", "yes", "0–120"), (2, "S2", "yes (shares text with S1)", "100–200"), (3, "", "no (duplicate)", ""),
-        (4, "", "no (budget)", "")]  # the overlapping chunk is sent whole, at its own offsets
+        (1, "S1", "yes", "0–120"),
+        (2, "S2", "yes (shares text with S1)", "100–200"),
+        (3, "", "no (duplicate)", ""),
+        (4, "", "no (budget)", ""),
+    ]  # the overlapping chunk is sent whole, at its own offsets
     assert rows[2]["Est. tokens"] is None and rows[3]["Est. tokens"] > 0 and rows[3]["Rerank logit"] == 1.235
     assert (rows[1]["Dense rank"], rows[1]["BM25 rank"]) == (None, 1)
 
@@ -350,15 +316,24 @@ def test_context_rows_show_inclusion_overlaps_and_skips():
 
 def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(context_budget=100)):
     """A real AgenticResult over the RAG unit scenario: stubbed retrieval, scripted model."""
-    def fake_retrieve(client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k,
-                      chunking, collection):
+
+    def fake_retrieve(
+        client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking, collection
+    ):
         r = results.get(query, [])
         return RetrievalResult(mode, True, r, len(r), {"retrieval": 1.0, "total": 1.0})
 
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
     monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
-    return agentic.ask_agentic("qdrant", "embedder", RAG_SCENARIO, "What is due?", agent=agent, generation=gen,
-                               settings=Settings(), model_client=model, reranker="R")
+    return agentic.ask_agentic(
+        Retrieval("qdrant", "embedder", "R"),
+        SCENARIO,
+        "What is due?",
+        agent=agent,
+        generation=gen,
+        settings=Settings(),
+        model_client=model,
+    )
 
 
 def test_agentic_pipeline_runs_ask_agentic_with_the_app_limits(ui):
@@ -367,7 +342,10 @@ def test_agentic_pipeline_runs_ask_agentic_with_the_app_limits(ui):
     ((embedder, scenario, question, kw),) = ui.asked_agentic
     assert ui.asked == [] and (embedder, scenario, question) == ("EMBEDDER", "unit", "What is due?")
     assert kw["agent"] == AgentConfig(context_budget=3000) and (kw["top_k"], kw["candidates"], kw["mode"]) == (
-        5, 20, "hybrid")
+        5,
+        20,
+        "hybrid",
+    )
     assert "The model may search up to 5 times" in texts(ui.st.caption)
     ui.pipeline, ui.generation = STANDARD, MOCK_LABEL  # switching the pipeline hides the answer
     render(ui)
@@ -383,10 +361,14 @@ def test_agentic_live_consent_covers_all_calls(ui):
 
 
 def test_agentic_result_shows_the_search_timeline_evidence_and_usage(ui, monkeypatch):
-    s1, s2 = rag_ranked("D009", 100, 200, 1, chunk=1), rag_ranked("D009", 0, 130, 2, chunk=0)
-    inside, late = rag_ranked("D009", 110, 190, 1, chunk=5), rag_ranked("D009", 180, 300, 2, chunk=2)
-    model = Model(message(search("rows")), message(search("rows")), message(search("balances", "memo")),
-                  message(answer(cites=[(s2.hit.chunk_id, LONG[85:115])])))
+    s1, s2 = ranked("D009", 100, 200, 1, chunk=1), ranked("D009", 0, 130, 2, chunk=0)
+    inside, late = ranked("D009", 110, 190, 1, chunk=5), ranked("D009", 180, 300, 2, chunk=2)
+    model = Model(
+        message(search("rows")),
+        message(search("rows")),
+        message(search("balances", "memo")),
+        message(answer(cites=[(s2.hit.chunk_id, LONG[85:115])])),
+    )
     result = agentic_result(monkeypatch, model, {"rows": [s1, s2], "balances": [inside, late]})
     ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
     show(ui, result)
@@ -394,15 +376,23 @@ def test_agentic_result_shows_the_search_timeline_evidence_and_usage(ui, monkeyp
     assert "scripted stand-in" in texts(ui.st.info)
     expanders = texts(ui.st.expander)
     assert "#1 · model call 1 · retrieved · “rows” · filter: none" in expanders
-    assert "#2 · model call 2 · repeated" in expanders and "#3 · model call 3 · retrieved · “balances” · filter: memo" in (
-        expanders)
+    assert (
+        "#2 · model call 2 · repeated" in expanders
+        and "#3 · model call 3 · retrieved · “balances” · filter: memo" in (expanders)
+    )
     assert "Repeated search: identical to #1" in texts(ui.st.warning)
-    assert [r["Shown to the model"] for r in app.search_rows(result.searches[0], result)] == [
-        "new excerpt S1", "new excerpt S2 (shares text with S1)"]
-    assert [r["Shown to the model"] for r in app.search_rows(result.searches[2], result)] == [
-        "already shown as S1", "not shown (evidence budget exhausted)"]
-    assert [(r["Source"], r["From search"], r["Shares text with"]) for r in app.evidence_rows(result)] == [
-        ("S1", 1, ""), ("S2", 1, "S1")]
+    assert [r["Shown to the model"] for r in answers_ui.search_rows(result.searches[0], result)] == [
+        "new excerpt S1",
+        "new excerpt S2 (shares text with S1)",
+    ]
+    assert [r["Shown to the model"] for r in answers_ui.search_rows(result.searches[2], result)] == [
+        "already shown as S1",
+        "not shown (evidence budget exhausted)",
+    ]
+    assert [(r["Source"], r["From search"], r["Shares text with"]) for r in answers_ui.evidence_rows(result)] == [
+        ("S1", 1, ""),
+        ("S2", 1, "S1"),
+    ]
     captions = texts(ui.st.caption)
     assert "hidden reasoning is not available and is not shown" in captions
     assert "stopped because: the model submitted an answer" in captions
@@ -415,12 +405,15 @@ def test_agentic_failures_and_limits_are_never_shown_as_answers(ui, monkeypatch)
     ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
     show(ui, agentic_result(monkeypatch, Model(message(text, stop="end_turn"), message(text, stop="end_turn")), {}))
     assert "**GENERATION FAILED** — generation failed: the model stopped without submitting an answer" in texts(
-        ui.st.error)
+        ui.st.error
+    )
     assert "The model made no search." in texts(ui.st.caption)
     ui.st.reset_mock()
     ui.generation, ui.boxes["I"] = AGENTIC_LIVE, True
-    show(ui, agentic_result(monkeypatch, Model(message(search("rows"))), {}, gen="live", agent=AgentConfig(
-        max_llm_calls=1)))
+    show(
+        ui,
+        agentic_result(monkeypatch, Model(message(search("rows"))), {}, gen="live", agent=AgentConfig(max_llm_calls=1)),
+    )
     assert "**LIMIT REACHED** — stopped at the max llm calls limit" in texts(ui.st.error)
     ui.st.success.assert_not_called()
     captions = texts(ui.st.caption)
@@ -429,15 +422,16 @@ def test_agentic_failures_and_limits_are_never_shown_as_answers(ui, monkeypatch)
 
 
 def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypatch):
-    s1 = rag_ranked("D009", 100, 200, 1, chunk=1)
+    s1 = ranked("D009", 100, 200, 1, chunk=1)
     model = Model(message(search("rows")), TimeoutError("slow"))
     result = agentic_result(monkeypatch, model, {"rows": [s1]})
     ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
     show(ui, result)
     assert "1 retrieved excerpt(s) never reached the model" in texts(ui.st.warning)
-    assert [r["Shown to the model"] for r in app.search_rows(result.searches[0], result)] == [
-        "retrieved as S1, never delivered (the run ended first)"]
-    assert app.evidence_rows(result) == []
+    assert [r["Shown to the model"] for r in answers_ui.search_rows(result.searches[0], result)] == [
+        "retrieved as S1, never delivered (the run ended first)"
+    ]
+    assert answers_ui.evidence_rows(result) == []
 
 
 # ----------------------------------------------------------------------------- LangGraph Agentic RAG
@@ -446,10 +440,15 @@ def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypa
 def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkeypatch):
     agentic_result(monkeypatch, Model(), {})  # installs the stubbed retrieval
     result = langgraph_agentic.ask_langgraph(
-        "qdrant", "embedder", RAG_SCENARIO, "What is due?", generation="mock", settings=Settings(),
-        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))))
+        Retrieval("qdrant", "embedder"),
+        SCENARIO,
+        "What is due?",
+        generation="mock",
+        settings=Settings(),
+        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))),
+    )
     asked = []
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.answer_with["langgraph"] = lambda kw: asked.append(kw) or result
     ui.pipeline, ui.generation = LANGGRAPH, AGENTIC_MOCK
     render(ui, click=True)
     assert len(asked) == 1 and ui.asked_agentic == [] and asked[0]["agent"] == AgentConfig(context_budget=3000)
@@ -459,8 +458,15 @@ def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkey
     dot = ui.st.graphviz_chart.call_args.args[0]
     assert '"run_searches" [label="run_searches", style="rounded,filled"' in dot
     assert '"nudge" [label="nudge"];' in dot  # a node that did not run stays plain
-    assert [r["Graph node"] for r in app.graph_event_rows(result)] == [
-        "check_limits", "call_model", "run_searches", "check_limits", "call_model", "accept_answer", "finalize"]
+    assert [r["Graph node"] for r in answers_ui.graph_event_rows(result)] == [
+        "check_limits",
+        "call_model",
+        "run_searches",
+        "check_limits",
+        "call_model",
+        "accept_answer",
+        "finalize",
+    ]
     assert "graph TD;" in ui.st.code.call_args.args[0]  # Mermaid source, generated locally
 
 
@@ -477,17 +483,25 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
     """The MCP choice launches the server for this run with the tab's retrieval settings and the app's Qdrant."""
     agentic_result(monkeypatch, Model(), {})
     result = langgraph_agentic.ask_langgraph(
-        "qdrant", "embedder", RAG_SCENARIO, "What is due?", generation="mock", settings=Settings(),
-        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))))
+        Retrieval("qdrant", "embedder"),
+        SCENARIO,
+        "What is due?",
+        generation="mock",
+        settings=Settings(),
+        model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))),
+    )
     result.retrieval_backend = "mcp (stdio)"
-    result.backend_calls = [{"tool": "search_documents", "query": "rows", "doc_type": None, "status": "ok",
-                             "hits": ["c1"], "ms": 12.5}]
+    result.backend_calls = [
+        {"tool": "search_documents", "query": "rows", "doc_type": None, "status": "ok", "hits": ["c1"], "ms": 12.5}
+    ]
     launched, asked = [], []
 
     class FakeMcp:
         def __init__(self, target, scenario, config):
             launched.append((target, scenario.name))
-            assert config == app.expected_config(mode="hybrid", top_k=5, candidates=20, rerank=True, index="qdrant")
+            assert config == common_ui.expected_config(
+                mode="hybrid", top_k=5, candidates=20, rerank=True, index="qdrant"
+            )
 
         def __enter__(self):
             return self
@@ -495,25 +509,36 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
         def __exit__(self, *exc):
             launched.append("closed")
 
-    monkeypatch.setattr(app, "McpRetrieval", FakeMcp)
-    monkeypatch.setattr(app, "server_parameters", lambda name, config, url: ("params", name, config.index, url))
-    monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: [])
+    patch_ui(monkeypatch, McpRetrieval=FakeMcp)
+    patch_ui(monkeypatch, server_parameters=lambda name, config, url: ("params", name, config.index, url))
+    patch_ui(monkeypatch, missing_models=lambda mode, rerank, index: [])
     ui.load_error = OSError("the app must not load local models for the MCP backend")
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.answer_with["langgraph"] = lambda kw: asked.append(kw) or result
     ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
     render(ui, click=True)
     (target, scenario), closed = launched
-    assert target == ("params", "unit", "qdrant", app.qdrant_url()) and "Could not load" not in texts(ui.st.error)
+    assert target == ("params", "unit", "qdrant", common_ui.qdrant_url()) and "Could not load" not in texts(ui.st.error)
     assert closed == "closed" and isinstance(asked[0]["retrieval_backend"], FakeMcp)
     assert "Retrieval backend: mcp (stdio)" in texts(ui.st.caption)
-    assert app.backend_call_rows(result) == [{"Call": 1, "MCP tool": "search_documents", "Query": "rows", "Filter": "",
-                                              "Status": "ok", "Chunks returned": 1, "ms": 12.5}]
+    assert answers_ui.backend_call_rows(result) == [
+        {
+            "Call": 1,
+            "MCP tool": "search_documents",
+            "Query": "rows",
+            "Filter": "",
+            "Status": "ok",
+            "Chunks returned": 1,
+            "ms": 12.5,
+        }
+    ]
 
 
 def test_mcp_readiness_follows_the_server_requirements(ui, monkeypatch):
     seen = []
-    monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: seen.append((mode, rerank, index)) or
-                        ["embedding model"])
+    patch_ui(
+        monkeypatch,
+        missing_models=lambda mode, rerank, index: seen.append((mode, rerank, index)) or ["embedding model"],
+    )
     ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
     ui.model_cached = ui.reranker_cached = True  # the local cache state does not decide for MCP
     render(ui)
@@ -527,13 +552,13 @@ def consent_keys(ui):
     return [c.kwargs["key"] for c in ui.st.checkbox.call_args_list if c.args[0].startswith("I allow")]
 
 
-@pytest.mark.parametrize("pipeline, generation", [(STANDARD, LIVE_LABEL), (AGENTIC, AGENTIC_LIVE),
-                                                  (LANGGRAPH, AGENTIC_LIVE)])
+@pytest.mark.parametrize(
+    "pipeline, generation", [(STANDARD, LIVE_LABEL), (AGENTIC, AGENTIC_LIVE), (LANGGRAPH, AGENTIC_LIVE)]
+)
 def test_each_paid_run_uses_up_its_confirmation(ui, monkeypatch, pipeline, generation):
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: ui.asked_agentic.append(kw) or ui.result)
     ui.pipeline, ui.generation, ui.boxes["I"] = pipeline, generation, True
     render(ui, click=True)
-    assert len(ui.asked) + len(ui.asked_agentic) == 1 and ui.st.session_state[app.CONSENT_NONCE] == 1
+    assert len(ui.asked) + len(ui.asked_agentic) == 1 and ui.st.session_state[common_ui.CONSENT_NONCE] == 1
     first = consent_keys(ui)[-1]
     ui.st.checkbox.reset_mock()
     ui.boxes["I"] = False  # what Streamlit shows next: a new, unchecked confirmation
@@ -546,8 +571,11 @@ def test_changed_settings_or_question_need_a_fresh_confirmation(ui):
     ui.generation = LIVE_LABEL
     render(ui)
     keys = {consent_keys(ui)[-1]}
-    for change in (lambda: ui.numbers.update({"Final top-k": 3}), lambda: setattr(ui, "method", "Dense"),
-                   lambda: setattr(ui, "question", "Something else?")):
+    for change in (
+        lambda: ui.numbers.update({"Final top-k": 3}),
+        lambda: setattr(ui, "method", "Dense"),
+        lambda: setattr(ui, "question", "Something else?"),
+    ):
         change()
         ui.st.checkbox.reset_mock()
         render(ui)
@@ -558,9 +586,9 @@ def test_changed_settings_or_question_need_a_fresh_confirmation(ui):
 def test_a_click_without_a_confirmation_runs_nothing(ui):
     ui.generation = LIVE_LABEL
     render(ui, click=True)  # a button marked disabled cannot authorize anything, even if a click arrives
-    assert ui.asked == [] and app.CONSENT_NONCE not in ui.st.session_state
+    assert ui.asked == [] and common_ui.CONSENT_NONCE not in ui.st.session_state
 
 
 def test_mock_runs_never_consume_a_confirmation(ui):
     render(ui, click=True)
-    assert len(ui.asked) == 1 and app.CONSENT_NONCE not in ui.st.session_state and consent_keys(ui) == []
+    assert len(ui.asked) == 1 and common_ui.CONSENT_NONCE not in ui.st.session_state and consent_keys(ui) == []

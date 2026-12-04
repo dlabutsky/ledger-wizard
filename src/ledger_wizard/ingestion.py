@@ -77,8 +77,12 @@ def load_scenario(name_or_path: str | Path) -> Scenario:
     )
 
 
+def document_types(scenario: Scenario) -> list[str]:
+    """The scenario's document types, sorted and without empty ones: the filter values offered to models and users."""
+    return sorted({d.doc_type for d in scenario.documents if d.doc_type})
+
+
 def list_scenarios() -> list[str]:
     return sorted(
-        p.name for p in SCENARIOS_DIR.iterdir()
-        if (p / "context.toml").exists() or (p / FINBALANCE_INPUT).exists()
+        p.name for p in SCENARIOS_DIR.iterdir() if (p / "context.toml").exists() or (p / FINBALANCE_INPUT).exists()
     )

@@ -14,7 +14,6 @@ from anthropic.types import Message
 
 from ledger_wizard.config import Settings
 
-
 THINKING_MODES = ("disabled", "adaptive", "between_tools")
 
 
@@ -27,7 +26,8 @@ def thinking_param(mode: str) -> dict[str, str] | None:
       ``disabled`` with a 400 (effort ``high`` or below; other models reject ``between_tools``);
     * ``adaptive`` -> omitted, so the model uses its adaptive default.
 
-    Any other value is refused before a request is built."""
+    Any other value is refused before a request is built. The agentic RAG pipelines (native, LangGraph, conversation
+    and multi-agent) resend assistant turns and accept only ``disabled`` (``rag.agentic.thinking_error``)."""
     if mode not in THINKING_MODES:
         raise ValueError(f"unknown THINKING setting {mode!r}; expected one of {', '.join(THINKING_MODES)}")
     return None if mode == "adaptive" else {"type": mode}
@@ -64,16 +64,18 @@ class ScriptedClient:
         if not self._responses:
             raise RuntimeError("mock script exhausted")
         r = self._responses.pop(0)
-        return Message.model_validate({
-            "id": f"msg_mock_{len(self.requests)}",
-            "type": "message",
-            "role": "assistant",
-            "model": self.model,  # instance attribute: "scripted-mock" or the recorded model in a replay
-            "content": r["content"],
-            "stop_reason": r.get("stop_reason", "tool_use"),
-            "stop_sequence": None,
-            "usage": r.get("usage", {"input_tokens": 0, "output_tokens": 0}),
-        })
+        return Message.model_validate(
+            {
+                "id": f"msg_mock_{len(self.requests)}",
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,  # instance attribute: "scripted-mock" or the recorded model in a replay
+                "content": r["content"],
+                "stop_reason": r.get("stop_reason", "tool_use"),
+                "stop_sequence": None,
+                "usage": r.get("usage", {"input_tokens": 0, "output_tokens": 0}),
+            }
+        )
 
 
 class LiveClient:

@@ -39,20 +39,28 @@ class RagAnswer(_Strict):
     citations: list[Citation]
 
 
-_CITATION = {"type": "object", "additionalProperties": False, "required": ["chunk_id", "quote"], "properties": {
-    "chunk_id": {"type": "string", "description": "chunk_id of the source, copied exactly"},
-    "quote": {"type": "string", "description": "short verbatim span copied from that source's text"},
-}}
+_CITATION = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["chunk_id", "quote"],
+    "properties": {
+        "chunk_id": {"type": "string", "description": "chunk_id of the source, copied exactly"},
+        "quote": {"type": "string", "description": "short verbatim span copied from that source's text"},
+    },
+}
 ANSWER_TOOL: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": "Submit the final answer to the question, with citations. Call exactly once.",
-    "input_schema": {"type": "object", "additionalProperties": False, "required": ["status", "answer", "citations"],
-                     "properties": {
-                         "status": {"type": "string", "enum": ["answered", "insufficient_evidence",
-                                                               "conflicting_evidence"]},
-                         "answer": {"type": "string", "description": "brief answer, or what is missing / conflicting"},
-                         "citations": {"type": "array", "items": _CITATION},
-                     }},
+    "input_schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["status", "answer", "citations"],
+        "properties": {
+            "status": {"type": "string", "enum": ["answered", "insufficient_evidence", "conflicting_evidence"]},
+            "answer": {"type": "string", "description": "brief answer, or what is missing / conflicting"},
+            "citations": {"type": "array", "items": _CITATION},
+        },
+    },
     "strict": True,
 }
 
@@ -115,13 +123,21 @@ def extractive_answer(question: str, sources: list[dict[str, Any]]) -> dict[str,
             if score and (best is None or score > best[0]):
                 best = (score, s["chunk_id"], line.strip())
     if best is None:
-        answer = {"status": "insufficient_evidence", "answer": "Mock: no source line shares a term with the question.",
-                  "citations": []}
+        answer = {
+            "status": "insufficient_evidence",
+            "answer": "Mock: no source line shares a term with the question.",
+            "citations": [],
+        }
     else:
-        answer = {"status": "answered", "answer": f"Mock (extractive, not a language model): {best[2]}",
-                  "citations": [{"chunk_id": best[1], "quote": best[2]}]}
-    return {"content": [{"type": "tool_use", "id": "mock_answer", "name": TOOL_NAME, "input": answer}],
-            "stop_reason": "tool_use"}
+        answer = {
+            "status": "answered",
+            "answer": f"Mock (extractive, not a language model): {best[2]}",
+            "citations": [{"chunk_id": best[1], "quote": best[2]}],
+        }
+    return {
+        "content": [{"type": "tool_use", "id": "mock_answer", "name": TOOL_NAME, "input": answer}],
+        "stop_reason": "tool_use",
+    }
 
 
 class ExtractiveMockClient:
@@ -133,4 +149,5 @@ class ExtractiveMockClient:
     def create(self, *, system: str, messages: list, tools: list) -> Any:
         question, sources = parse_user_message(messages[-1]["content"])
         return ScriptedClient([extractive_answer(question, sources)], model=self.model).create(
-            system=system, messages=messages, tools=tools)
+            system=system, messages=messages, tools=tools
+        )

@@ -2,7 +2,7 @@
 
 > This guide is written for Windows. On Linux/macOS the same files live in `~/.ledgerwizard`.
 
-Checkpoints 5.1 (environment), 5.2 (retrieval layer) and 7 (BM25, hybrid search, reranking). Windows 11,
+Environment, retrieval layer and the BM25/hybrid/reranking additions. Windows 11,
 Python 3.14, uv, CPU only. No Docker, WSL, PyTorch or CUDA.
 
 ## Installed versions (verified 2026-11-29)
@@ -13,8 +13,8 @@ Python 3.14, uv, CPU only. No Docker, WSL, PyTorch or CUDA.
 | onnxruntime | 1.32.0 | PyPI `cp314-win_amd64` wheel; uses `CPUExecutionProvider` |
 | qdrant-client | 1.20.0 | PyPI |
 | tokenizers | 0.23.3 | PyPI (FastEmbed dependency) |
-| rank-bm25 (Checkpoint 7) | 0.2.2 | PyPI (pure Python wheel, Apache-2.0, depends only on numpy) |
-| Reranking model (Checkpoint 7) | `cross-encoder/ms-marco-MiniLM-L6-v2`, Apache-2.0, English | FastEmbed's source `Xenova/ms-marco-MiniLM-L-6-v2`, file `onnx/model.onnx` (91 MB, fp32 ONNX); max 512 tokens per query + passage |
+| rank-bm25 | 0.2.2 | PyPI (pure Python wheel, Apache-2.0, depends only on numpy) |
+| Reranking model | `cross-encoder/ms-marco-MiniLM-L6-v2`, Apache-2.0, English | FastEmbed's source `Xenova/ms-marco-MiniLM-L-6-v2`, file `onnx/model.onnx` (91 MB, fp32 ONNX); max 512 tokens per query + passage |
 | Embedding model | `BAAI/bge-small-en-v1.5`, 384 dims, MIT | FastEmbed's official source for this model: Hugging Face `Qdrant/bge-small-en-v1.5-onnx-Q`, snapshot `aa8f8b06…`, file `model_optimized.onnx` (quantized, about 65 MB) |
 | Qdrant server | 1.20.2 (build `23065a0b`) | GitHub release `qdrant-x86_64-pc-windows-msvc.zip`, sha256 `7a5290b9…2718b32` (matches GitHub's published digest) |
 | Qdrant Web UI | v0.2.21 | GitHub `qdrant-web-ui` release `dist-qdrant.zip`, sha256 `04394a5e…88a63` (matches GitHub's published digest) |
@@ -74,7 +74,7 @@ Expected startup warnings that are harmless:
 - `Config file not found: config/config` (the built-in defaults are used)
 - `Filesystem type check is not supported on this platform`
 
-**Note on the current machine:** its `config.yaml` was written in 5.1 with absolute paths to the same folders. It behaves identically to the template, and replacing it with the template is optional.
+**Note on the development machine:** its `config.yaml` was written earlier with absolute paths to the same folders. It behaves identically to the template, and replacing it with the template is optional.
 
 ## Retrieval layer (`ledger_wizard/retrieval/`)
 
@@ -117,7 +117,7 @@ Expected startup warnings that are harmless:
 
 This is standalone retrieval, not RAG: nothing generates an answer from the retrieved chunks.
 
-**BM25, hybrid search and reranking (Checkpoint 7):**
+**BM25, hybrid search and reranking:**
 - `store.load_chunks` returns every indexed chunk of one scenario. It runs the same scope, compatibility and
   freshness checks as `search_documents` (both call `require_current_index`) and re-checks each chunk's hash.
 - `lexical.bm25_search` ranks those chunks with `rank-bm25` (Okapi scoring, Lucene IDF, k1 = 1.2, b = 0.75)
@@ -156,7 +156,7 @@ uv run ledger-wizard-retrieval eval
 server's collections; `--server` uses the running server and `--json PATH` saves the raw results. The results
 are in [RETRIEVAL.md](RETRIEVAL.md).
 
-## Verification results (5.2, real model and real server)
+## Verification results (real model and real server)
 
 **Indexing:** the six scenarios gave 29 chunks, one per document. The documents are 68–242 tokens, which is below the 256-token chunk size.
 - Per-scenario indexing takes 0.19–0.45 s.
@@ -185,7 +185,7 @@ Results: 7 of 8 queries ranked the expected document first, and 8 of 8 within th
 - a 600-word query that is measured above 512 tokens and rejected
 - multi-chunk splitting with the real tokenizer at 64/16
 - index, search, isolation and idempotency checks, plus re-indexing a changed document, all in a temporary collection that is removed afterwards
-- (Checkpoint 7) the real cross-encoder ranking a relevant passage above an irrelevant one, and all six retrieval
+- the real cross-encoder ranking a relevant passage above an irrelevant one, and all six retrieval
   configurations on the server. With the identifier query `NW-118`, BM25 and hybrid rank both documents that
   quote it first; plain dense retrieval ranks the unrelated quote D005 second. The reranker test is skipped if
   the reranker is not cached.

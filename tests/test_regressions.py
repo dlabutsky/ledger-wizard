@@ -1,9 +1,9 @@
 """Regression tests for the five issues found in the review of commit 33d18d0."""
 
-import pytest
 import json
 from decimal import Decimal
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.accounting.statements import bank_reconciliation
@@ -156,13 +156,17 @@ def test_second_submit_in_same_response_cannot_overwrite_accepted():
     good_raw = json.loads(good.model_dump_json())
     bad_raw = json.loads(good.model_dump_json())
     bad_raw["entries"][0]["lines"][0]["amount"] = "1.00"
-    client = ScriptedClient([{
-        "stop_reason": "tool_use",
-        "content": [
-            {"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": good_raw},
-            {"type": "tool_use", "id": "t2", "name": "submit_proposal", "input": bad_raw},
-        ],
-    }])
+    client = ScriptedClient(
+        [
+            {
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": good_raw},
+                    {"type": "tool_use", "id": "t2", "name": "submit_proposal", "input": bad_raw},
+                ],
+            }
+        ]
+    )
     run = run_agent(client, Toolbox(s.context, s.documents), Settings(), mode="mock")
     assert run.termination == "completed" and run.accepted and run.submit_rejections == 0
     assert run.proposal.entries[0].lines[0].amount == Decimal("1000.00")
@@ -177,5 +181,6 @@ def test_toolbox_refuses_submission_after_acceptance():
     assert tb.execute("submit_proposal", json.loads(good.model_dump_json())).accepted
     assert tb.execute("submit_proposal", {"entries": []}).is_error
     assert tb.accepted_proposal.entries and tb.last_proposal is tb.accepted_proposal
+
 
 pytestmark = pytest.mark.integration

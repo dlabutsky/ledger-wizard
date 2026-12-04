@@ -36,7 +36,7 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `finbalance.py` | Minimal adapter from FinBalance benchmark records to scenarios. Keeps runtime inputs and gold answers apart. |
 | `retrieval/` | Retrieval, independent of accounting and the agent: token-aware chunking, BGE-small embeddings (FastEmbed, CPU), a Qdrant collection with idempotent per-scenario indexing (`store.py`), BM25 over the same chunks (`lexical.py`), RRF hybrid search and optional cross-encoder reranking (`search.py`, `rerank.py`), and an evaluation runner (`evaluation.py`). Every mode is scoped to one scenario and refuses stale or incompatible indexes. See [`VECTOR_SEARCH_SETUP.md`](VECTOR_SEARCH_SETUP.md). |
 | `rag/` | Standalone question answering over one scenario's documents: retrieval through `search.retrieve`, a deduplicated and budgeted context (`context.py`), one structured generation call (`generation.py`), deterministic citation checks (`citations.py`), and the pipeline (`pipeline.py`). Independent of the accounting agent; it never touches the ledger. |
-| `app.py` | Streamlit presentation layer only. |
+| `app.py`, `ui/` | Streamlit presentation layer only: the entry point and its views (accounting, search, RAG, answers, conversation, multi-agent, evaluation, shared helpers). |
 
 **Validation**:
 - **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, evidence, duplicates at transaction level, and AP/AR open items.
@@ -104,17 +104,23 @@ uv run ledger-wizard-replay <trace.json>      # exit 0 = exact reproduction, 1 =
 
 In the app, pick a trace under **Recorded trace** in the sidebar and press **🔁 Replay trace**.
 
-**Settings added later for RAG only.** `rag_timeout_s` and `rag_max_retries` (Checkpoint 8.2) are read only by
-the RAG pipelines; the accounting agent's client keeps the SDK defaults. Traces recorded before they existed, or
-with other values, are therefore not marked incompatible (`traces.RAG_ONLY_SETTINGS`, Checkpoint 10.3). Any other
-missing or unknown configuration field still makes a replay diagnostic.
+**Settings added later for RAG only.** `rag_timeout_s` and `rag_max_retries` are read only by the RAG pipelines;
+the accounting agent's client keeps the SDK defaults. Traces recorded before they existed, or with other values, are
+therefore not marked incompatible (`traces.RAG_ONLY_SETTINGS`). Any other missing or unknown configuration field
+still makes a replay diagnostic.
 
-**Limitation:** replay compares input compatibility, the agent's termination and every tool result.
-It does not separately compare the final `RunResult`: validated entries, statements and reconciliation
-are re-derived from the same proposal, but no stored snapshot is checked against them. A full
-final-result comparison is deferred to the evaluation checkpoint.
+**Two levels of verification.**
+- **Execution replay** (every trace) compares input compatibility, the agent's termination and every tool call and
+  result. Validated entries, statements and reconciliation are then re-derived from the replayed proposal by the
+  current code.
+- **Final-result snapshot verification** (trace format 2) additionally compares a stored snapshot of the final
+  result: assessments, posted entries, balances, statements, reconciliation and ledger status. Any difference is
+  `not_reproduced`, even with identical tool calls.
 
-## Live verification baseline (Checkpoint 6)
+All seven recorded live traces are **format 1**: they predate snapshots, so their replay verifies execution only,
+and their final result is reported as `unavailable` rather than manufactured.
+
+## Live verification baseline (2026-11-29)
 
 There was one live Haiku run per scenario: `claude-haiku-5-5`, thinking disabled, effort `low`, default
 limits. Each run made 2 API calls, and no submission was rejected. In total the six runs used 43,791 input
@@ -160,9 +166,9 @@ started from the app. It is **not** part of the six-run baseline above, whose co
   Nothing wrong entered the ledger, but the run did not produce the expected books.
 - **What it shows:** run-to-run variation of the same model on identical inputs. One rerun does not measure its
   rate.
-- **Replay:** since Checkpoint 10.3, all seven traces (the six baseline runs and this one) replay as exact
-  reproductions. Before that, every one was reported as diagnostic only because the two RAG-only settings were
-  missing.
+- **Replay:** all seven traces (the six baseline runs and this one) replay as exact reproductions of their
+  execution. Earlier, every one was reported as diagnostic only because the two RAG-only settings were missing; those
+  settings are now exempt.
 
 ## FinBalance examples
 

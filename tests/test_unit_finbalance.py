@@ -17,17 +17,44 @@ RAW = {
     "difficulty_level": 1,
     "period_start": "2025-03-01",
     "period_end": "2025-03-31",
-    "opening_balance": {"date": "2025-03-01", "assets": {"Cash": 100.10, "Accounts Receivable": 20.0},
-                        "liabilities": {"Accounts Payable": 30.0}, "equity": {"Owner's Equity": 90.10}},
-    "allowed_accounts": ["Cash", "Accounts Receivable", "Accounts Payable", "Owner's Equity", "Retained Earnings",
-                         "Service Revenue", "Office Supplies Expense", "Accrued Expenses", "Office Supplies"],
-    "documents": [
-        {"doc_id": "D002", "doc_type": "vendor_invoice", "role": "posting_doc", "title": "Vendor Invoice",
-         "date": "2025-03-02", "asset_path": "assets/x.pdf", "metadata": {"counterparty_name": "Leak"},
-         "ocr_text": "VENDOR INVOICE\nTotal: $12.00"},
+    "opening_balance": {
+        "date": "2025-03-01",
+        "assets": {"Cash": 100.10, "Accounts Receivable": 20.0},
+        "liabilities": {"Accounts Payable": 30.0},
+        "equity": {"Owner's Equity": 90.10},
+    },
+    "allowed_accounts": [
+        "Cash",
+        "Accounts Receivable",
+        "Accounts Payable",
+        "Owner's Equity",
+        "Retained Earnings",
+        "Service Revenue",
+        "Office Supplies Expense",
+        "Accrued Expenses",
+        "Office Supplies",
     ],
-    "expected_entries": [{"doc_refs": ["D002"], "debit_account": "Office Supplies Expense",
-                          "credit_account": "Accounts Payable", "amount": 12.0, "label": "bill"}],
+    "documents": [
+        {
+            "doc_id": "D002",
+            "doc_type": "vendor_invoice",
+            "role": "posting_doc",
+            "title": "Vendor Invoice",
+            "date": "2025-03-02",
+            "asset_path": "assets/x.pdf",
+            "metadata": {"counterparty_name": "Leak"},
+            "ocr_text": "VENDOR INVOICE\nTotal: $12.00",
+        },
+    ],
+    "expected_entries": [
+        {
+            "doc_refs": ["D002"],
+            "debit_account": "Office Supplies Expense",
+            "credit_account": "Accounts Payable",
+            "amount": 12.0,
+            "label": "bill",
+        }
+    ],
     "expected_balance_sheet": {"total_assets": 120.1},
     "expected_inconsistency": False,
     "expected_inconsistency_codes": [],
@@ -42,37 +69,65 @@ def inputs():
 
 def test_split_record_separates_inputs_from_gold_and_drops_leaky_fields():
     inp, gold = finbalance.split_record(RAW)
-    assert set(inp) == {"source", "record_id", "industry", "currency", "period_start", "period_end",
-                        "opening_balance", "allowed_accounts", "documents"}
+    assert set(inp) == {
+        "source",
+        "record_id",
+        "industry",
+        "currency",
+        "period_start",
+        "period_end",
+        "opening_balance",
+        "allowed_accounts",
+        "documents",
+    }
     assert inp["currency"] == "USD" and "COV_X_0001" in inp["source"] and "CC BY 4.0" in inp["source"]
-    assert inp["documents"] == [{"doc_id": "D002", "doc_type": "vendor_invoice", "title": "Vendor Invoice",
-                                 "date": "2025-03-02", "ocr_text": "VENDOR INVOICE\nTotal: $12.00"}]
+    assert inp["documents"] == [
+        {
+            "doc_id": "D002",
+            "doc_type": "vendor_invoice",
+            "title": "Vendor Invoice",
+            "date": "2025-03-02",
+            "ocr_text": "VENDOR INVOICE\nTotal: $12.00",
+        }
+    ]
     assert "answer leak" not in json.dumps(inp) and "Leak" not in json.dumps(inp)
     assert set(gold) == {"record_id", *finbalance.GOLD_FIELDS}
     assert not set(finbalance.GOLD_FIELDS) & set(inp)
 
 
-@pytest.mark.parametrize("name, expected", [
-    ("Accrued Expenses", AccountType.LIABILITY),
-    ("Security Deposits Payable", AccountType.LIABILITY),
-    ("Office Supplies Expense", AccountType.EXPENSE),
-    ("Cost of Goods Sold", AccountType.EXPENSE),
-    ("Rental Revenue", AccountType.REVENUE),
-    ("Interest Income", AccountType.REVENUE),
-    ("Owner's Equity", AccountType.EQUITY),
-    ("Retained Earnings", AccountType.EQUITY),
-    ("Share Capital", AccountType.EQUITY),
-    ("Accumulated Depreciation", AccountType.ASSET),
-    ("Office Supplies", AccountType.ASSET),
-    ("Goodwill", None),
-])
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("Accrued Expenses", AccountType.LIABILITY),
+        ("Security Deposits Payable", AccountType.LIABILITY),
+        ("Office Supplies Expense", AccountType.EXPENSE),
+        ("Cost of Goods Sold", AccountType.EXPENSE),
+        ("Rental Revenue", AccountType.REVENUE),
+        ("Interest Income", AccountType.REVENUE),
+        ("Owner's Equity", AccountType.EQUITY),
+        ("Retained Earnings", AccountType.EQUITY),
+        ("Share Capital", AccountType.EQUITY),
+        ("Accumulated Depreciation", AccountType.ASSET),
+        ("Office Supplies", AccountType.ASSET),
+        ("Goodwill", None),
+    ],
+)
 def test_classify_account(name, expected):
     assert finbalance.classify_account(name) == expected
 
 
-@pytest.mark.parametrize("name, kind", [
-    ("Accounts Payable", "ap"), ("accounts receivable", "ar"), ("Cash", "bank"), ("Bank", "bank"),
-    ("Cash at Bank", "bank"), ("Cash Clearing", "none"), ("Equipment", "none")])
+@pytest.mark.parametrize(
+    "name, kind",
+    [
+        ("Accounts Payable", "ap"),
+        ("accounts receivable", "ar"),
+        ("Cash", "bank"),
+        ("Bank", "bank"),
+        ("Cash at Bank", "bank"),
+        ("Cash Clearing", "none"),
+        ("Equipment", "none"),
+    ],
+)
 def test_control_kind(name, kind):
     assert finbalance.control_kind(name) == kind
 
@@ -87,14 +142,22 @@ def test_to_scenario_builds_context_and_documents():
     assert by_name["Accrued Expenses"].code == "2020" and by_name["Service Revenue"].code == "4010"
     assert by_name["Office Supplies Expense"].code == "6010"
     assert (by_name["Cash"].control, by_name["Accounts Payable"].control) == ("bank", "ap")
-    assert ctx.opening_balances == {"1010": Decimal("100.1"), "1020": Decimal("20.0"),
-                                    "2010": Decimal("-30.0"), "3010": Decimal("-90.1")}
+    assert ctx.opening_balances == {
+        "1010": Decimal("100.1"),
+        "1020": Decimal("20.0"),
+        "2010": Decimal("-30.0"),
+        "3010": Decimal("-90.1"),
+    }
     assert ctx.currency == "USD" and str(ctx.period_end) == "2025-03-31"
     assert set(ctx.posting_rules) == {"supplier_invoice", "customer_invoice", "supplier_payment", "customer_payment"}
     assert any("opening trial balance" in p for p in ctx.policies)
     (doc,) = s.documents
-    assert (doc.doc_id, doc.doc_type, doc.title, doc.text) == ("D002", "vendor_invoice", "Vendor Invoice",
-                                                               RAW["documents"][0]["ocr_text"])
+    assert (doc.doc_id, doc.doc_type, doc.title, doc.text) == (
+        "D002",
+        "vendor_invoice",
+        "Vendor Invoice",
+        RAW["documents"][0]["ocr_text"],
+    )
     assert doc.filename == "finbalance:COV_X_0001/D002"
     assert (s.name, s.title) == ("fb_x", "FinBalance COV_X_0001")
     assert "healthcare clinic, USD" in s.description and "unchanged" in s.description
@@ -177,7 +240,9 @@ def test_import_records_writes_inputs_and_gold_to_separate_trees(tmp_path, recor
 def test_import_records_check_mode_reports_differences(tmp_path, records_file):
     scen, gold = tmp_path / "scenarios", tmp_path / "gold"
     assert finbalance.import_records(records_file, ["COV_X_0001"], scen, gold, check=True) == [
-        scen / "fb_cov_x_0001" / ingestion.FINBALANCE_INPUT, gold / "COV_X_0001.json"]  # nothing written yet
+        scen / "fb_cov_x_0001" / ingestion.FINBALANCE_INPUT,
+        gold / "COV_X_0001.json",
+    ]  # nothing written yet
     assert not scen.exists()
     finbalance.import_records(records_file, ["COV_X_0001"], scen, gold)
     assert finbalance.import_records(records_file, ["COV_X_0001"], scen, gold, check=True) == []
@@ -194,8 +259,15 @@ def test_import_records_rejects_missing_and_incompatible_records(tmp_path, recor
 
 
 def test_cli_write_and_check(tmp_path, records_file, capsys):
-    args = [str(records_file), "COV_X_0001", "COV_Y_0002", "--gold-dir", str(tmp_path / "g"),
-            "--scenarios-dir", str(tmp_path / "s")]
+    args = [
+        str(records_file),
+        "COV_X_0001",
+        "COV_Y_0002",
+        "--gold-dir",
+        str(tmp_path / "g"),
+        "--scenarios-dir",
+        str(tmp_path / "s"),
+    ]
     assert finbalance.main(args) == 0
     assert capsys.readouterr().out.count("wrote ") == 4
     assert finbalance.main(args + ["--check"]) == 0

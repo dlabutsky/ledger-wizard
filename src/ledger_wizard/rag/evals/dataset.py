@@ -8,14 +8,14 @@ references used to re-analyse a saved report are the ones it was graded with, or
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-REPO = Path(__file__).resolve().parents[4]
+from ledger_wizard.provenance import REPO, sha256_text
+
 DATASET = REPO / "evaluation" / "rag_questions.json"
 REFERENCE_FIELDS = ("acceptable_statuses", "expected_answer", "expected_sources")
 
@@ -51,10 +51,6 @@ def load_references(path: Path = DATASET) -> dict[str, dict[str, Any]]:
 # ------------------------------------------------------------------ reference integrity (Checkpoint 13.1)
 
 
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 class ReferenceMismatch(ValueError):
     """The references a report was graded with cannot be shown to be the ones supplied now."""
 
@@ -71,9 +67,15 @@ class GitHistory:
 
     def _git(self, *args: str) -> str | None:
         try:
-            return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True,
-                                  encoding="utf-8", timeout=20, check=True).stdout
-        except (OSError, subprocess.SubprocessError):
+            return subprocess.run(
+                ["git", "-C", str(self.repo), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=True,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
             return None
 
     def at_commit(self, commit: str) -> str | None:
@@ -95,8 +97,9 @@ def recorded_dataset_sha256(report: dict[str, Any]) -> str | None:
     return report.get("dataset_sha256") or manifest.get("sha256")
 
 
-def resolve_references(report: dict[str, Any], dataset: Path = DATASET, regrade: bool = False,
-                       history: Any = None) -> dict[str, Any]:
+def resolve_references(
+    report: dict[str, Any], dataset: Path = DATASET, regrade: bool = False, history: Any = None
+) -> dict[str, Any]:
     """The references to grade a saved report with, and how they are known to be the right ones.
 
     ``status``:
@@ -126,7 +129,8 @@ def resolve_references(report: dict[str, Any], dataset: Path = DATASET, regrade:
             raise ReferenceMismatch(
                 f"the reference dataset changed since this report was graded (recorded {recorded[:12]}, supplied "
                 f"{current[:12]}) and the recorded version is not available; regrade explicitly to grade it under "
-                "the supplied references")
+                "the supplied references"
+            )
     elif recorded is None:
         clean = commit and commit != "unknown" and not commit.endswith("-dirty")
         at = history.at_commit(commit) if (history and clean) else None
@@ -148,5 +152,12 @@ def resolve_references(report: dict[str, Any], dataset: Path = DATASET, regrade:
             excluded.append({"id": e["id"], "reason": "question id reused for a different question"})
         else:
             references[e["id"]] = {k: q[k] for k in REFERENCE_FIELDS}
-    return {"status": status, "recorded_sha256": recorded, "reference_sha256": sha256_text(text),
-            "supplied_sha256": current, "version": version, "references": references, "excluded": excluded}
+    return {
+        "status": status,
+        "recorded_sha256": recorded,
+        "reference_sha256": sha256_text(text),
+        "supplied_sha256": current,
+        "version": version,
+        "references": references,
+        "excluded": excluded,
+    }

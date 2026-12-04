@@ -48,6 +48,4 @@ class Settings:
         )
 
     def estimate_cost(self, input_tokens: int, output_tokens: int) -> float:
-        return round(
-            (input_tokens * self.price_in_per_mtok + output_tokens * self.price_out_per_mtok) / 1e6, 6
-        )
+        return round((input_tokens * self.price_in_per_mtok + output_tokens * self.price_out_per_mtok) / 1e6, 6)

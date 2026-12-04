@@ -37,9 +37,18 @@ GOLD_FIELDS = (
     "inconsistency_reasons",
 )
 
-_SECTIONS = {"assets": (AccountType.ASSET, 1), "liabilities": (AccountType.LIABILITY, -1), "equity": (AccountType.EQUITY, -1)}
-_CODE_BASE = {AccountType.ASSET: 1000, AccountType.LIABILITY: 2000, AccountType.EQUITY: 3000,
-              AccountType.REVENUE: 4000, AccountType.EXPENSE: 6000}
+_SECTIONS = {
+    "assets": (AccountType.ASSET, 1),
+    "liabilities": (AccountType.LIABILITY, -1),
+    "equity": (AccountType.EQUITY, -1),
+}
+_CODE_BASE = {
+    AccountType.ASSET: 1000,
+    AccountType.LIABILITY: 2000,
+    AccountType.EQUITY: 3000,
+    AccountType.REVENUE: 4000,
+    AccountType.EXPENSE: 6000,
+}
 _ASSET_WORDS = ("cash", "bank", "receivable", "prepaid", "equipment", "depreciation", "supplies", "inventory")
 
 POLICIES = [
@@ -120,7 +129,8 @@ def to_scenario(inputs: dict[str, Any], name: str) -> Scenario:
 
     opening_balances = {
         codes[acc]: _SECTIONS[sec][1] * Decimal(str(amount))
-        for sec in _SECTIONS for acc, amount in opening.get(sec, {}).items()
+        for sec in _SECTIONS
+        for acc, amount in opening.get(sec, {}).items()
     }
     context = AccountingContext(
         company=f"FinBalance {inputs['record_id']} ({inputs['industry'].replace('_', ' ')})",

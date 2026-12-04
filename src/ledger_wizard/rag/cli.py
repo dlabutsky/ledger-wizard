@@ -35,12 +35,22 @@ import json
 import sys
 from pathlib import Path
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
-from ledger_wizard.rag.agentic import AgenticMockClient
-from ledger_wizard import telemetry
 from ledger_wizard.observability import default_dir as default_telemetry_dir
+from ledger_wizard.rag.agentic import AgenticMockClient
+from ledger_wizard.rag.evals.analysis import historical_comparison
+from ledger_wizard.rag.evals.annotations import load_annotation_dir
+from ledger_wizard.rag.evals.dataset import GitHistory, ReferenceMismatch
+from ledger_wizard.rag.evals.judge_runner import (
+    MOCK_JUDGE_MODEL,
+    JudgeConfig,
+    MockJudgeClient,
+    judge_settings,
+    run_judge,
+)
 from ledger_wizard.rag.evaluation import (
     DATASET,
     PersistenceError,
@@ -53,10 +63,6 @@ from ledger_wizard.rag.evaluation import (
     run_comparison,
     run_evaluation,
 )
-from ledger_wizard.rag.evals.analysis import historical_comparison
-from ledger_wizard.rag.evals.annotations import load_annotation_dir
-from ledger_wizard.rag.evals.dataset import GitHistory, ReferenceMismatch
-from ledger_wizard.rag.evals.judge_runner import MOCK_JUDGE_MODEL, JudgeConfig, MockJudgeClient, judge_settings, run_judge
 from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.retrieval.cli import connect_memory, load_embedder, load_reranker
 from ledger_wizard.retrieval.store import index_scenario
@@ -76,19 +82,27 @@ def _load_report(path: Path) -> dict:
 
 def _summary_line(s: dict) -> str:
     of = f"/{s['required_sources_questions']}" if "required_sources_questions" in s else ""
-    return (f"status acceptable {s['status_acceptable']}/{s['questions']} | sources retrieved "
-            f"{s['required_sources_retrieved']}{of} | in context {s['required_sources_in_context']}{of} | "
-            "citations verified "
-            f"{s['citations_all_verified']}, abstentions without citations {s['citation_free_abstentions']}, failed "
-            f"{s['citations_failed']} | answer correctness: {s['answer_correctness']}")
+    return (
+        f"status acceptable {s['status_acceptable']}/{s['questions']} | sources retrieved "
+        f"{s['required_sources_retrieved']}{of} | in context {s['required_sources_in_context']}{of} | "
+        "citations verified "
+        f"{s['citations_all_verified']}, abstentions without citations {s['citation_free_abstentions']}, failed "
+        f"{s['citations_failed']} | answer correctness: {s['answer_correctness']}"
+    )
 
 
 def _mcp_backend(config: RunConfig):
     """One stdio MCP server connection per question run, bound to the run's retrieval configuration."""
     from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
 
-    expected = expected_config(mode=config.mode, top_k=config.top_k, candidates=config.candidates,
-                               rrf_k=config.rrf_k, rerank=config.rerank, index="memory")
+    expected = expected_config(
+        mode=config.mode,
+        top_k=config.top_k,
+        candidates=config.candidates,
+        rrf_k=config.rrf_k,
+        rerank=config.rerank,
+        index="memory",
+    )
     return lambda scenario: McpRetrieval(server_parameters(scenario.name, expected), scenario, expected)
 
 
@@ -96,32 +110,52 @@ def _judge(args: argparse.Namespace, settings: Settings) -> int:
     if args.live and not args.authorize_live_api_calls:
         print("Live judging makes real Claude API calls: add --authorize-live-api-calls to confirm.", file=sys.stderr)
         return 2
-    config = JudgeConfig(model=(args.judge_model or settings.model) if args.live else MOCK_JUDGE_MODEL,
-                         generation="live" if args.live else "mock", max_calls=args.max_calls,
-                         max_cost_usd=args.max_cost, timeout_s=args.timeout, max_tokens=args.max_tokens,
-                         thinking=settings.thinking, effort=settings.effort,
-                         ids=tuple(args.ids.split(",")) if args.ids else None)
+    config = JudgeConfig(
+        model=(args.judge_model or settings.model) if args.live else MOCK_JUDGE_MODEL,
+        generation="live" if args.live else "mock",
+        max_calls=args.max_calls,
+        max_cost_usd=args.max_cost,
+        timeout_s=args.timeout,
+        max_tokens=args.max_tokens,
+        thinking=settings.thinking,
+        effort=settings.effort,
+        ids=tuple(args.ids.split(",")) if args.ids else None,
+    )
 
     def make_client():
         if config.generation == "live":
-            return LiveClient(judge_settings(settings, config), timeout_s=config.timeout_s,
-                              max_retries=config.sdk_max_retries)
+            return LiveClient(
+                judge_settings(settings, config), timeout_s=config.timeout_s, max_retries=config.sdk_max_retries
+            )
         return MockJudgeClient()
 
-    runs = [(str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
-            for r in args.reports]
+    runs = [
+        (str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
+        for r in args.reports
+    ]
     try:
-        report, path = run_judge(runs, args.dataset, config, settings, make_client, args.out_dir or default_out_dir(),
-                                 GitHistory(args.dataset))
+        report, path = run_judge(
+            runs,
+            args.dataset,
+            config,
+            settings,
+            make_client,
+            args.out_dir or default_out_dir(),
+            GitHistory(args.dataset),
+        )
     except (ReferenceMismatch, PersistenceError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    counts = {s: sum(r["status"] == s for r in report["results"]) for s in (
-        "verdict", "invalid_response", "provider_failure", "refused", "integration_failure")}
-    print(f"judge {config.model} ({config.generation}): {counts['verdict']} verdict(s), {counts['invalid_response']} "
-          f"invalid response(s), {counts['provider_failure']} provider failure(s), {len(report['skipped'])} skipped, "
-          f"{len(report['not_run'])} not run | {report['usage']['logical_invocations']} invocation(s), est. "
-          f"${report['usage']['est_cost_usd']:.6f}" + (f" | stopped: {report['stopped']}" if report["stopped"] else ""))
+    counts = {
+        s: sum(r["status"] == s for r in report["results"])
+        for s in ("verdict", "invalid_response", "provider_failure", "refused", "integration_failure")
+    }
+    print(
+        f"judge {config.model} ({config.generation}): {counts['verdict']} verdict(s), {counts['invalid_response']} "
+        f"invalid response(s), {counts['provider_failure']} provider failure(s), {len(report['skipped'])} skipped, "
+        f"{len(report['not_run'])} not run | {report['usage']['logical_invocations']} invocation(s), est. "
+        f"${report['usage']['est_cost_usd']:.6f}" + (f" | stopped: {report['stopped']}" if report["stopped"] else "")
+    )
     print(f"report: {path}")
     return 1 if report.get("fatal") else 0
 
@@ -148,21 +182,39 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", parents=[shared], help="ask every dataset question once (mock by default)")
     run.add_argument("--pipeline", choices=["standard", "agentic", "langgraph", "multi_agent"], default="standard")
     run.add_argument("--top-k", type=int, default=5)
-    run.add_argument("--retrieval", choices=["local", "mcp"], default="local",
-                     help="LangGraph only: retrieval in process or over the stdio MCP server")
-    run.add_argument("--trace", action="store_true",
-                     help="record local OpenTelemetry spans (JSON lines in ~/.ledgerwizard/telemetry)")
+    run.add_argument(
+        "--retrieval",
+        choices=["local", "mcp"],
+        default="local",
+        help="LangGraph only: retrieval in process or over the stdio MCP server",
+    )
+    run.add_argument(
+        "--trace",
+        action="store_true",
+        help="record local OpenTelemetry spans (JSON lines in ~/.ledgerwizard/telemetry)",
+    )
     compare = sub.add_parser("compare", parents=[shared], help="Standard vs Agentic RAG at top-k 5 and top-k 1")
-    compare.add_argument("--baseline", type=Path, default=None,
-                         help="recorded Standard RAG report (top-k 5) to reuse instead of running it again")
+    compare.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="recorded Standard RAG report (top-k 5) to reuse instead of running it again",
+    )
     analyze = sub.add_parser("analyze", help="re-analyze saved reports offline (no retrieval, no model call)")
     analyze.add_argument("reports", type=Path, nargs="+", help="saved *_rag_eval.json reports (LABEL=PATH or PATH)")
-    analyze.add_argument("--annotations", type=Path, default=None,
-                         help="directory of annotation sets (default: <reports dir>/annotations)")
+    analyze.add_argument(
+        "--annotations",
+        type=Path,
+        default=None,
+        help="directory of annotation sets (default: <reports dir>/annotations)",
+    )
     analyze.add_argument("--out", type=Path, default=None, help="write the analysis JSON here")
     analyze.add_argument("--dataset", type=Path, default=DATASET)
-    analyze.add_argument("--regrade", action="store_true",
-                         help="grade reports whose references changed under the supplied dataset (labelled regraded)")
+    analyze.add_argument(
+        "--regrade",
+        action="store_true",
+        help="grade reports whose references changed under the supplied dataset (labelled regraded)",
+    )
     judge = sub.add_parser("judge", help="LLM judge over saved answers (mock by default; bounded)")
     judge.add_argument("reports", type=Path, nargs="+", help="saved *_rag_eval.json reports (LABEL=PATH or PATH)")
     judge.add_argument("--ids", help="comma-separated question ids (default: all eligible)")
@@ -184,8 +236,10 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env()
 
     if args.command == "analyze":
-        runs = [(str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
-                for r in args.reports]
+        runs = [
+            (str(r).split("=", 1)[0], Path(str(r).split("=", 1)[1])) if "=" in str(r) else (Path(r).stem, Path(r))
+            for r in args.reports
+        ]
         sets = load_annotation_dir(args.annotations or runs[0][1].parent / "annotations")
         try:
             out = historical_comparison(runs, args.dataset, sets, args.regrade, GitHistory(args.dataset))
@@ -194,11 +248,19 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for r in out["runs"]:
             sm, cov = r["status_match"], r["required_sources_in_context"]
-            quality = "; ".join(f"{kind} ({q['evaluator']}): correct {q['n']}/{q['of']}"
-                                for kind, qs in r["answer_quality"].items() for q in qs) or "no annotations"
-            print(f"{r['label']}: references {r['references']}, status match {sm['n']}/{sm['of']}, required sources "
-                  f"in context {cov['n']}/{cov['of']}, {r['model_calls']} model calls, {r['input_tokens']:,}/"
-                  f"{r['output_tokens']:,} tokens, est. ${r['est_cost_usd']:.6f} (recorded) | {quality}")
+            quality = (
+                "; ".join(
+                    f"{kind} ({q['evaluator']}): correct {q['n']}/{q['of']}"
+                    for kind, qs in r["answer_quality"].items()
+                    for q in qs
+                )
+                or "no annotations"
+            )
+            print(
+                f"{r['label']}: references {r['references']}, status match {sm['n']}/{sm['of']}, required sources "
+                f"in context {cov['n']}/{cov['of']}, {r['model_calls']} model calls, {r['input_tokens']:,}/"
+                f"{r['output_tokens']:,} tokens, est. ${r['est_cost_usd']:.6f} (recorded) | {quality}"
+            )
         for line in out["trade_offs"]:
             print(line)
         if args.out:
@@ -219,19 +281,29 @@ def main(argv: list[str] | None = None) -> int:
         report = _load_report(args.report)
         client, embedder, scenarios = _index({e["scenario"] for e in report["questions"]})
         try:
-            out = parity_report(report, client, embedder,
-                                load_reranker() if report["config"].get("rerank") else None, scenarios, settings)
+            out = parity_report(
+                report,
+                client,
+                embedder,
+                load_reranker() if report["config"].get("rerank") else None,
+                scenarios,
+                settings,
+            )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
         for q in out["questions"]:
-            print(f"{q['id']}: behaviour {q['behaviour']}, requests {q['requests']}"
-                  + (f" ({', '.join(q['behaviour_differences'])})" if q["behaviour_differences"] else ""))
+            print(
+                f"{q['id']}: behaviour {q['behaviour']}, requests {q['requests']}"
+                + (f" ({', '.join(q['behaviour_differences'])})" if q["behaviour_differences"] else "")
+            )
         c = out["counts"]
-        print(f"behavioural parity {c['behavioural_parity']}/{out['compared']} | request payloads structurally "
-              f"identical {c['requests_structurally_identical']}, equal after documented normalization "
-              f"{c['requests_equal_after_documented_normalization']}, "
-              f"different {c['requests_different']}")
+        print(
+            f"behavioural parity {c['behavioural_parity']}/{out['compared']} | request payloads structurally "
+            f"identical {c['requests_structurally_identical']}, equal after documented normalization "
+            f"{c['requests_equal_after_documented_normalization']}, "
+            f"different {c['requests_different']}"
+        )
         if args.save:
             stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S")  # never overwrite an earlier result
             target = args.report.with_name(f"{args.report.stem}.langgraph-parity-{stamp}.json")
@@ -242,18 +314,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "replay":
         report = _load_report(args.report)
         client, embedder, scenarios = _index({e["scenario"] for e in report["questions"]})
-        out = replay_report(report, client, embedder, load_reranker() if report["config"].get("rerank") else None,
-                            scenarios, settings)
+        out = replay_report(
+            report, client, embedder, load_reranker() if report["config"].get("rerank") else None, scenarios, settings
+        )
         for q in out["questions"]:
             print(f"{q['id']}: {q['status']}" + (f" ({'; '.join(q['differences'])})" if q["differences"] else ""))
-        print(f"exact {out['counts']['exact']}, diagnostic {out['counts']['diagnostic']}, "
-              f"not reproduced {out['counts']['not_reproduced']} of {out['replayed']}")
+        print(
+            f"exact {out['counts']['exact']}, diagnostic {out['counts']['diagnostic']}, "
+            f"not reproduced {out['counts']['not_reproduced']} of {out['replayed']}"
+        )
         prov = out["provenance"]
-        print(f"provenance: {prov['status'].replace('_', ' ')}" + (
-            f" (not recorded: {', '.join(prov['unverifiable'])})" if prov["unverifiable"] else "") + (
-            f"; differs: {', '.join(d['field'] for d in prov['differences'])}" if prov["differences"] else ""))
-        print(f"recorded usage (not incurred now): {out['usage']['input_tokens']:,} in / "
-              f"{out['usage']['output_tokens']:,} out tokens, est. ${out['usage']['est_cost_usd']:.6f}")
+        print(
+            f"provenance: {prov['status'].replace('_', ' ')}"
+            + (f" (not recorded: {', '.join(prov['unverifiable'])})" if prov["unverifiable"] else "")
+            + (f"; differs: {', '.join(d['field'] for d in prov['differences'])}" if prov["differences"] else "")
+        )
+        print(
+            f"recorded usage (not incurred now): {out['usage']['input_tokens']:,} in / "
+            f"{out['usage']['output_tokens']:,} out tokens, est. ${out['usage']['est_cost_usd']:.6f}"
+        )
         if args.save:
             target = args.report.with_name(args.report.stem + ".replay.json")
             target.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -267,12 +346,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.ids:
         wanted = set(args.ids.split(","))
         questions = [q for q in questions if q.id in wanted]
-    config = RunConfig(mode=args.mode, rerank=not args.no_rerank, top_k=getattr(args, "top_k", 5),
-                       candidates=args.candidates, rrf_k=args.rrf_k, context_budget=args.budget,
-                       generation="live" if args.live else "mock", max_calls=args.max_calls,
-                       max_cost_usd=args.max_cost, pipeline=getattr(args, "pipeline", "standard"),
-                       max_llm_calls=args.max_llm_calls, max_searches=args.max_searches,
-                       token_budget=args.token_budget)
+    config = RunConfig(
+        mode=args.mode,
+        rerank=not args.no_rerank,
+        top_k=getattr(args, "top_k", 5),
+        candidates=args.candidates,
+        rrf_k=args.rrf_k,
+        context_budget=args.budget,
+        generation="live" if args.live else "mock",
+        max_calls=args.max_calls,
+        max_cost_usd=args.max_cost,
+        pipeline=getattr(args, "pipeline", "standard"),
+        max_llm_calls=args.max_llm_calls,
+        max_searches=args.max_searches,
+        token_budget=args.token_budget,
+    )
     retrieval = getattr(args, "retrieval", "local")
     if retrieval == "mcp" and config.pipeline != "langgraph":
         print("--retrieval mcp needs --pipeline langgraph.", file=sys.stderr)
@@ -293,8 +381,19 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.out_dir or default_out_dir()
     if args.command == "compare":
         try:
-            summary, path = run_comparison(client, embedder, reranker, scenarios, questions, config, settings,
-                                           make_model_client, args.dataset, out_dir, baseline=args.baseline)
+            summary, path = run_comparison(
+                client,
+                embedder,
+                reranker,
+                scenarios,
+                questions,
+                config,
+                settings,
+                make_model_client,
+                args.dataset,
+                out_dir,
+                baseline=args.baseline,
+            )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -305,9 +404,11 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             s = r["summary"]
             origin = f" (recorded baseline {r['recorded_baseline']})" if r.get("recorded_baseline") else ""
-            print(head + f"{r['questions']} question(s){origin}, {s['llm_calls']:g} LLM call(s), "
-                  f"{s['retrieval_calls']:g} retrieval(s), {s['mean_unique_chunks']} chunks/question, "
-                  f"${s['cost_usd']:.6f}{' | stopped: ' + r['stopped'] if r['stopped'] else ''}")
+            print(
+                head + f"{r['questions']} question(s){origin}, {s['llm_calls']:g} LLM call(s), "
+                f"{s['retrieval_calls']:g} retrieval(s), {s['mean_unique_chunks']} chunks/question, "
+                f"${s['cost_usd']:.6f}{' | stopped: ' + r['stopped'] if r['stopped'] else ''}"
+            )
             print(f"    {_summary_line(s)}")
         print(f"comparison: {path}")
         return 1 if summary.get("stopped") else 0
@@ -317,14 +418,27 @@ def main(argv: list[str] | None = None) -> int:
         telemetry.configure(telemetry.JsonlSpanExporter(spans))
         extra = {"telemetry": {"spans_file": str(spans), "exporter": "local JSON lines"}}
     try:
-        report, path = run_evaluation(client, embedder, reranker, scenarios, questions, config, settings,
-                                      make_model_client, args.dataset, out_dir, retrieval_backend=backend,
-                                      extra=extra)
+        report, path = run_evaluation(
+            client,
+            embedder,
+            reranker,
+            scenarios,
+            questions,
+            config,
+            settings,
+            make_model_client,
+            args.dataset,
+            out_dir,
+            retrieval_backend=backend,
+            extra=extra,
+        )
     finally:
         telemetry.shutdown()
-    print(f"{config.pipeline} RAG: {len(report['questions'])} question(s), {report['api_calls']} API call(s), "
-          f"est. cost "
-          f"${report['total_estimated_cost_usd']:.6f}{' | stopped: ' + report['stopped'] if report['stopped'] else ''}")
+    print(
+        f"{config.pipeline} RAG: {len(report['questions'])} question(s), {report['api_calls']} API call(s), "
+        f"est. cost "
+        f"${report['total_estimated_cost_usd']:.6f}{' | stopped: ' + report['stopped'] if report['stopped'] else ''}"
+    )
     print(_summary_line(report["grading"]["summary"]))
     print(f"report: {path}")
     return 0

@@ -1,5 +1,3 @@
-pytest_plugins = ["marker_policy", "pytester"]
-
 import datetime as dt
 import json
 from decimal import Decimal
@@ -8,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ledger_wizard import workflow
 from ledger_wizard.domain import (
     Account,
     AccountingContext,
@@ -18,6 +17,9 @@ from ledger_wizard.domain import (
     SourceDocument,
 )
 from ledger_wizard.ingestion import load_scenario
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
+
+pytest_plugins = ["marker_policy", "pytester", "rag_support", "mcp_support", "eval_support", "ui_support"]
 
 EXPECTED_DIR = Path(__file__).parent / "expected"
 SCENARIOS = ["a_normal", "b_duplicate", "c_inconsistent"]
@@ -96,12 +98,27 @@ def make_context(**overrides) -> AccountingContext:
 
 def make_documents() -> list[SourceDocument]:
     return [
-        SourceDocument(doc_id="D001", filename="D001_supplier_invoice.txt", doc_type="supplier_invoice",
-                       title="KELLER CONSULTING", text=UNIT_INVOICE),
-        SourceDocument(doc_id="D002", filename="D002_payment_confirmation.txt", doc_type="payment_confirmation",
-                       title="ALPINE BANK - PAYMENT CONFIRMATION", text=UNIT_CONFIRMATION),
-        SourceDocument(doc_id="D003", filename="D003_bank_statement.txt", doc_type="bank_statement",
-                       title="ALPINE BANK - ACCOUNT STATEMENT", text=UNIT_STATEMENT),
+        SourceDocument(
+            doc_id="D001",
+            filename="D001_supplier_invoice.txt",
+            doc_type="supplier_invoice",
+            title="KELLER CONSULTING",
+            text=UNIT_INVOICE,
+        ),
+        SourceDocument(
+            doc_id="D002",
+            filename="D002_payment_confirmation.txt",
+            doc_type="payment_confirmation",
+            title="ALPINE BANK - PAYMENT CONFIRMATION",
+            text=UNIT_CONFIRMATION,
+        ),
+        SourceDocument(
+            doc_id="D003",
+            filename="D003_bank_statement.txt",
+            doc_type="bank_statement",
+            title="ALPINE BANK - ACCOUNT STATEMENT",
+            text=UNIT_STATEMENT,
+        ),
     ]
 
 
@@ -113,8 +130,11 @@ def books():
 
 def invoice_entry(**kw) -> dict:
     e = {
-        "entry_id": "E1", "date": "2026-02-10", "description": "Keller invoice",
-        "event_type": "supplier_invoice", "document_ref": "KC-2026-031",
+        "entry_id": "E1",
+        "date": "2026-02-10",
+        "description": "Keller invoice",
+        "event_type": "supplier_invoice",
+        "document_ref": "KC-2026-031",
         "lines": [
             {"account": "6100", "side": "debit", "amount": "1000.00"},
             {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Keller Consulting"},
@@ -126,13 +146,19 @@ def invoice_entry(**kw) -> dict:
 
 def payment_entry(amount="1000.00", **kw) -> dict:
     e = {
-        "entry_id": "E2", "date": "2026-02-25", "description": "Keller payment",
-        "event_type": "supplier_payment", "document_ref": "KC-2026-031", "payment_ref": "PO-88213",
+        "entry_id": "E2",
+        "date": "2026-02-25",
+        "description": "Keller payment",
+        "event_type": "supplier_payment",
+        "document_ref": "KC-2026-031",
+        "payment_ref": "PO-88213",
         "lines": [
             {"account": "2000", "side": "debit", "amount": amount, "counterparty": "Keller Consulting"},
             {"account": "1000", "side": "credit", "amount": amount},
         ],
-        "evidence": [{"doc_id": "D003", "quote": "2026-02-25 TRX-40877 SEPA transfer Keller Consulting PO-88213 -1,000.00"}],
+        "evidence": [
+            {"doc_id": "D003", "quote": "2026-02-25 TRX-40877 SEPA transfer Keller Consulting PO-88213 -1,000.00"}
+        ],
     }
     return e | kw
 
@@ -146,14 +172,20 @@ def good_proposal_dict() -> dict:
 
 
 def simple_entry(dr_acc, cr_acc, amount, date="2026-02-10", dr_amount=None, entry_id="X") -> JournalEntry:
-    return JournalEntry.model_validate({
-        "entry_id": entry_id, "date": date, "description": "", "event_type": "supplier_invoice",
-        "document_ref": "R", "evidence": [],
-        "lines": [
-            {"account": dr_acc, "side": "debit", "amount": dr_amount or amount},
-            {"account": cr_acc, "side": "credit", "amount": amount, "counterparty": "C"},
-        ],
-    })
+    return JournalEntry.model_validate(
+        {
+            "entry_id": entry_id,
+            "date": date,
+            "description": "",
+            "event_type": "supplier_invoice",
+            "document_ref": "R",
+            "evidence": [],
+            "lines": [
+                {"account": dr_acc, "side": "debit", "amount": dr_amount or amount},
+                {"account": cr_acc, "side": "credit", "amount": amount, "counterparty": "C"},
+            ],
+        }
+    )
 
 
 # ------------------------------------------------------------- retrieval test doubles
@@ -175,6 +207,7 @@ class FakeEmbedder:
 
     def token_spans(self, text):
         import re
+
         return [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
 
     def count_tokens(self, text):
@@ -184,6 +217,7 @@ class FakeEmbedder:
         import hashlib
         import math
         import re
+
         v = [0.0] * self.dim
         for word in re.findall(r"[a-z0-9]+", text.lower()):
             v[int(hashlib.md5(word.encode()).hexdigest(), 16) % self.dim] += 1.0
@@ -201,3 +235,33 @@ class FakeEmbedder:
 @pytest.fixture
 def fake_embedder():
     return FakeEmbedder()
+
+
+RETRIEVAL_KEYS = ("mode", "top_k", "candidates", "rrf_k", "chunking", "collection")
+
+
+def retrieval_from(kw: dict, client="qdrant", embedder="embedder", reranker=None) -> Retrieval:
+    """Pop a test's retrieval options (``reranker`` and the ``RetrievalSettings`` fields) into a ``Retrieval``."""
+    settings = RetrievalSettings(**{k: kw.pop(k) for k in RETRIEVAL_KEYS if k in kw})
+    return Retrieval(client, embedder, kw.pop("reranker", reranker), settings)
+
+
+@pytest.fixture
+def scenario(books):
+    return SimpleNamespace(name="unit", context=books.context, documents=books.documents)
+
+
+def submit_script(raw):
+    return [
+        {
+            "content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
+            "usage": {"input_tokens": 900, "output_tokens": 300},
+        }
+    ]
+
+
+@pytest.fixture
+def trace_dir(monkeypatch, tmp_path, scenario):
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
+    monkeypatch.setattr(workflow, "load_scenario", lambda name: scenario)
+    return tmp_path

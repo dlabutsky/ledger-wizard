@@ -26,9 +26,21 @@ from ledger_wizard.domain import (
 
 pytestmark = pytest.mark.unit
 
-ENV_KEYS = ["LEDGERWIZARD_MODE", "LEDGERWIZARD_MODEL", "THINKING", "EFFORT", "MAX_TOKENS", "MAX_ITERATIONS",
-            "MAX_SUBMIT_RETRIES", "TOKEN_BUDGET", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK", "RECORD_TRACES",
-            "RAG_TIMEOUT_S", "RAG_MAX_RETRIES"]
+ENV_KEYS = [
+    "LEDGERWIZARD_MODE",
+    "LEDGERWIZARD_MODEL",
+    "THINKING",
+    "EFFORT",
+    "MAX_TOKENS",
+    "MAX_ITERATIONS",
+    "MAX_SUBMIT_RETRIES",
+    "TOKEN_BUDGET",
+    "PRICE_IN_PER_MTOK",
+    "PRICE_OUT_PER_MTOK",
+    "RECORD_TRACES",
+    "RAG_TIMEOUT_S",
+    "RAG_MAX_RETRIES",
+]
 
 
 @pytest.fixture
@@ -57,8 +69,14 @@ def test_entry_totals_and_counterparty():
     e = JournalEntry.model_validate(invoice_entry())
     assert (e.total_debit, e.total_credit) == (Decimal("1000.00"), Decimal("1000.00"))
     assert e.counterparty == "Keller Consulting"
-    no_cp = JournalEntry.model_validate(invoice_entry(lines=[
-        {"account": "6100", "side": "debit", "amount": "1"}, {"account": "4000", "side": "credit", "amount": "1"}]))
+    no_cp = JournalEntry.model_validate(
+        invoice_entry(
+            lines=[
+                {"account": "6100", "side": "debit", "amount": "1"},
+                {"account": "4000", "side": "credit", "amount": "1"},
+            ]
+        )
+    )
     assert no_cp.counterparty is None
 
 
@@ -76,7 +94,9 @@ def test_validation_report_has_errors(status, has_errors):
 
 @pytest.mark.parametrize("severity, has_errors", [(Severity.ERROR, True), (Severity.WARNING, False)])
 def test_validation_report_has_errors_counts_proposal_level_errors(severity, has_errors):
-    report = ValidationReport(assessments=[], general=[Finding(severity=severity, category="bank_balance", message="m")])
+    report = ValidationReport(
+        assessments=[], general=[Finding(severity=severity, category="bank_balance", message="m")]
+    )
     assert report.has_errors is has_errors
 
 
@@ -99,8 +119,9 @@ def test_rag_api_settings_from_env(clean_env):
     assert (s.rag_timeout_s, s.rag_max_retries) == (15.0, 2)
 
 
-@pytest.mark.parametrize("value, expected", [("0", False), (" Off ", False), ("false", False), ("no", False),
-                                             ("1", True), ("yes", True)])
+@pytest.mark.parametrize(
+    "value, expected", [("0", False), (" Off ", False), ("false", False), ("no", False), ("1", True), ("yes", True)]
+)
 def test_settings_record_traces_from_env(clean_env, value, expected):
     clean_env.setenv("RECORD_TRACES", value)
     assert Settings.from_env(env_file=None).record_traces is expected
@@ -138,33 +159,48 @@ def test_normalize_collapses_whitespace_and_case():
     assert normalize("  Total\n  DUE:\tEUR  ") == "total due: eur"
 
 
-@pytest.mark.parametrize("quote, expected", [
-    ("due: eur 1,000", (6, 20)),
-    ("TOTAL", (0, 5)),
-    ("missing text", None),
-    ("   ", None),
-])
+@pytest.mark.parametrize(
+    "quote, expected",
+    [
+        ("due: eur 1,000", (6, 20)),
+        ("TOTAL", (0, 5)),
+        ("missing text", None),
+        ("   ", None),
+    ],
+)
 def test_locate_quote(quote, expected):
     assert locate_quote(quote, "Total due:  EUR 1,000.00") == expected
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("Total due: EUR 800.00", {"800.00"}),
-    ("NW-118     -800.00", {"800.00"}),  # sign ignored, invoice number not money
-    ("Closing balance 2026-03-31: 10,400.00.", {"10400.00"}),
-    ("Total: $1,682.26 / Total Rent: GBP 6,898.94", {"1682.26", "6898.94"}),
-    ("EUR 900 deposit, $5 fee, € 7 and £8", {"900", "5", "7", "8"}),  # integers marked as money
-    ("Patient Due: 188.89 (USD -12)", {"188.89", "12"}),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Total due: EUR 800.00", {"800.00"}),
+        ("NW-118     -800.00", {"800.00"}),  # sign ignored, invoice number not money
+        ("Closing balance 2026-03-31: 10,400.00.", {"10400.00"}),
+        ("Total: $1,682.26 / Total Rent: GBP 6,898.94", {"1682.26", "6898.94"}),
+        ("EUR 900 deposit, $5 fee, € 7 and £8", {"900", "5", "7", "8"}),  # integers marked as money
+        ("Patient Due: 188.89 (USD -12)", {"188.89", "12"}),
+    ],
+)
 def test_amounts_in_finds_monetary_amounts(text, expected):
     assert amounts_in(text) == {Decimal(x) for x in expected}
 
 
-@pytest.mark.parametrize("text", [
-    "Invoice No: NW-118", "BILL-0001 KC-2026-031 PO-88213 TRX-55012 Q-7731", "Date: 2026-03-20",
-    "Document Date: 31/03/2025", "Page marker: D003", "Account Number: 1002-0060",
-    "2 x desk for 15 days in 2026", "ratio 1.5 and 12,345,678.9", "no numbers",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Invoice No: NW-118",
+        "BILL-0001 KC-2026-031 PO-88213 TRX-55012 Q-7731",
+        "Date: 2026-03-20",
+        "Document Date: 31/03/2025",
+        "Page marker: D003",
+        "Account Number: 1002-0060",
+        "2 x desk for 15 days in 2026",
+        "ratio 1.5 and 12,345,678.9",
+        "no numbers",
+    ],
+)
 def test_amounts_in_ignores_dates_identifiers_and_plain_numbers(text):
     assert amounts_in(text) == set()
 
@@ -173,12 +209,17 @@ def test_date_cannot_ground_an_entry_amount(books):
     """Regression: an entry of 2026 must not be 'supported' by the year in a date."""
     from ledger_wizard.accounting.validation import validate
 
-    entry = invoice_entry(lines=[{"account": "6100", "side": "debit", "amount": "2026.00"},
-                                 {"account": "2000", "side": "credit", "amount": "2026.00", "counterparty": "K"}],
-                          evidence=[{"doc_id": "D001", "quote": "Invoice date:    2026-02-10"}])
+    entry = invoice_entry(
+        lines=[
+            {"account": "6100", "side": "debit", "amount": "2026.00"},
+            {"account": "2000", "side": "credit", "amount": "2026.00", "counterparty": "K"},
+        ],
+        evidence=[{"doc_id": "D001", "quote": "Invoice date:    2026-02-10"}],
+    )
     (a,) = validate(Proposal.model_validate({"entries": [entry]}), books.context, books.documents).assessments
-    assert a.status == "needs_review" and any("no cited quote contains the entry amount" in f.message
-                                              for f in a.findings)
+    assert a.status == "needs_review" and any(
+        "no cited quote contains the entry amount" in f.message for f in a.findings
+    )
 
 
 # ------------------------------------------------------------------------- prompts
@@ -240,8 +281,10 @@ def test_load_context_rejects_unbalanced_opening(tmp_path):
 
 def test_load_context_rejects_unknown_opening_account(tmp_path):
     path = write_scenario(tmp_path / "s") / "context.toml"
-    path.write_text(path.read_text(encoding="utf-8").replace('"3000" = "-100.00"', '"3000" = "-100.00"\n"7777" = "0"'),
-                    encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"3000" = "-100.00"', '"3000" = "-100.00"\n"7777" = "0"'),
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match="unknown accounts"):
         ingestion.load_context(path)
 
@@ -249,7 +292,9 @@ def test_load_context_rejects_unknown_opening_account(tmp_path):
 def test_load_documents_ids_types_titles(tmp_path):
     docs = ingestion.load_documents(write_scenario(tmp_path / "s") / "documents")
     assert [(d.doc_id, d.doc_type, d.title) for d in docs] == [
-        ("D001", None, ""), ("D002", "bank_statement", "First line")]
+        ("D001", None, ""),
+        ("D002", "bank_statement", "First line"),
+    ]
 
 
 def test_load_scenario_by_path_and_by_name(tmp_path, monkeypatch):

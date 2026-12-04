@@ -21,8 +21,9 @@ pytestmark = pytest.mark.unit
 
 
 def check(books, *entries, issues=()):
-    report = validate(Proposal.model_validate({"entries": list(entries), "issues": list(issues)}),
-                      books.context, books.documents)
+    report = validate(
+        Proposal.model_validate({"entries": list(entries), "issues": list(issues)}), books.context, books.documents
+    )
     return report, {a.entry_id: a for a in report.assessments}
 
 
@@ -87,12 +88,15 @@ def doc(text, doc_id="D003", doc_type="bank_statement"):
     return SourceDocument(doc_id=doc_id, filename="f", doc_type=doc_type, text=text)
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("Closing balance 2026-02-28: 4,000.00", (dt.date(2026, 2, 28), Decimal("4000.00"))),
-    ("CLOSING  BALANCE 2026-02-28 : -12.50", (dt.date(2026, 2, 28), Decimal("-12.50"))),
-    ("Opening balance 2026-02-01: 5,000.00", None),
-    ("Closing balance 2026-02-28: 1.00\nClosing balance 2026-02-28: 2.00", None),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Closing balance 2026-02-28: 4,000.00", (dt.date(2026, 2, 28), Decimal("4000.00"))),
+        ("CLOSING  BALANCE 2026-02-28 : -12.50", (dt.date(2026, 2, 28), Decimal("-12.50"))),
+        ("Opening balance 2026-02-01: 5,000.00", None),
+        ("Closing balance 2026-02-28: 1.00\nClosing balance 2026-02-28: 2.00", None),
+    ],
+)
 def test_statement_closing_balance(text, expected):
     found = statement_closing_balance(doc(text))
     assert (found and (found.date, found.amount)) == expected or (found is None and expected is None)
@@ -102,23 +106,29 @@ def claim(**kw):
     return BankBalanceClaim.model_validate(bank_claim(**kw))
 
 
-@pytest.mark.parametrize("bad_claim, note", [
-    ({"account": "6100"}, "not a bank account code"),
-    ({"account": "9999"}, "not a bank account code"),
-    ({"doc_id": "D404"}, "unknown document"),
-    ({"doc_id": "D001"}, "no unambiguous closing balance"),
-    ({"quote": "Opening balance 2026-02-01: 5,000.00"}, "not the statement's closing balance line"),
-    ({"quote": "not in the document at all"}, "not the statement's closing balance line"),
-    ({"balance": "4500.00"}, "does not match"),
-    ({"date": "2026-02-27"}, "does not match"),
-])
+@pytest.mark.parametrize(
+    "bad_claim, note",
+    [
+        ({"account": "6100"}, "not a bank account code"),
+        ({"account": "9999"}, "not a bank account code"),
+        ({"doc_id": "D404"}, "unknown document"),
+        ({"doc_id": "D001"}, "no unambiguous closing balance"),
+        ({"quote": "Opening balance 2026-02-01: 5,000.00"}, "not the statement's closing balance line"),
+        ({"quote": "not in the document at all"}, "not the statement's closing balance line"),
+        ({"balance": "4500.00"}, "does not match"),
+        ({"date": "2026-02-27"}, "does not match"),
+    ],
+)
 def test_unverified_claims(books, bad_claim, note):
     raw = bank_claim()
     raw["evidence"]["doc_id"] = bad_claim.pop("doc_id", "D003")
     raw["evidence"]["quote"] = bad_claim.pop("quote", raw["evidence"]["quote"])
     raw.update(bad_claim)
-    (rec,) = [r for r in bank_reconciliation(books.context, [BankBalanceClaim.model_validate(raw)], [], books.documents)
-              if r.status == "unverified"]
+    (rec,) = [
+        r
+        for r in bank_reconciliation(books.context, [BankBalanceClaim.model_validate(raw)], [], books.documents)
+        if r.status == "unverified"
+    ]
     assert note in rec.note and rec.difference is None
 
 
@@ -148,8 +158,9 @@ def test_unavailable_statement_without_closing_uses_period_end_and_ambiguous_acc
     assert rec.ledger_balance is None  # ambiguous account: no ledger balance, not a misleading 0
 
 
-@pytest.mark.parametrize("account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)",
-                                     "6100"])
+@pytest.mark.parametrize(
+    "account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)", "6100"]
+)
 def test_unverified_claim_on_invalid_account_has_no_ledger_balance(books, account):
     """Live-run regression: a descriptive account name used to show a provisional ledger balance of 0."""
     raw = bank_claim() | {"account": account}
@@ -197,11 +208,17 @@ def test_too_short_quote_needs_review(books):
 OTHER_LINE = [{"doc_id": "D001", "quote": "Strategy consulting workshop (2 days) 1,000.00"}]
 
 
-@pytest.mark.parametrize("second, reason", [
-    (invoice_entry(entry_id="E9"), "both cite the same transaction text in D001"),
-    (invoice_entry(entry_id="E9", evidence=OTHER_LINE, date="2026-02-11"), "same document_ref"),
-    (invoice_entry(entry_id="E9", evidence=OTHER_LINE, document_ref="KC-OTHER"), "same counterparty, amount and date"),
-])
+@pytest.mark.parametrize(
+    "second, reason",
+    [
+        (invoice_entry(entry_id="E9"), "both cite the same transaction text in D001"),
+        (invoice_entry(entry_id="E9", evidence=OTHER_LINE, date="2026-02-11"), "same document_ref"),
+        (
+            invoice_entry(entry_id="E9", evidence=OTHER_LINE, document_ref="KC-OTHER"),
+            "same counterparty, amount and date",
+        ),
+    ],
+)
 def test_duplicate_recognitions_need_review(books, second, reason):
     _, a = check(books, invoice_entry(), second)
     assert any(reason in m for m in messages(a["E1"], "duplicate"))
@@ -213,11 +230,14 @@ def test_different_event_types_are_never_duplicates(books):
     assert not messages(a["E2"], "duplicate")
 
 
-@pytest.mark.parametrize("entries, message", [
-    ([payment_entry(date="2026-02-05"), invoice_entry()], "dated before recognition E1"),
-    ([invoice_entry(confidence="low"), payment_entry()], "recognition E1 of KC-2026-031 is not eligible"),
-    ([payment_entry()], "no open item KC-2026-031 for Keller Consulting"),
-])
+@pytest.mark.parametrize(
+    "entries, message",
+    [
+        ([payment_entry(date="2026-02-05"), invoice_entry()], "dated before recognition E1"),
+        ([invoice_entry(confidence="low"), payment_entry()], "recognition E1 of KC-2026-031 is not eligible"),
+        ([payment_entry()], "no open item KC-2026-031 for Keller Consulting"),
+    ],
+)
 def test_settlement_open_item_messages(books, entries, message):
     _, a = check(books, *entries)
     assert a["E2"].status == "needs_review"
@@ -234,7 +254,9 @@ def test_issue_references_to_unknown_entries_and_documents_are_warnings(books):
     issue = {"kind": "other", "description": "x", "doc_ids": ["D001", "D404"], "entry_ids": ["E1", "E404"]}
     report, a = check(books, invoice_entry(), issues=[issue])
     assert [f.message for f in report.general] == [
-        "issue references unknown entry E404", "issue references unknown document D404"]
+        "issue references unknown entry E404",
+        "issue references unknown document D404",
+    ]
     assert a["E1"].status == "needs_review"
 
 
@@ -255,34 +277,53 @@ def fb(text):
     return doc(text)
 
 
-@pytest.mark.parametrize("text, expected", [
-    (FB_USD, (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
-    (FB_USD.replace("Date: 2025-03-31", "Document Date: 31/03/2025").replace("USD", "GBP")
-           .replace("$", "GBP "), (dt.date(2025, 3, 31), Decimal("36015.09"), "GBP")),
-    (FB_USD.replace("Closing Balance: $", "Closing Balance: -$"), (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD")),
-    (FB_USD.replace("Closing Balance: $", "Closing Balance: $-"), (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD")),
-    (FB_USD.replace("Statement Currency: USD\n", ""), (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
-    (FB_USD.replace("Statement Currency: USD\n", "").replace("$", ""), (dt.date(2025, 3, 31), Decimal("36015.09"), None)),
-    (FB_USD.replace("Statement Currency: USD", "Statement Currency: EUR").replace("$", "EUR "),
-     (dt.date(2025, 3, 31), Decimal("36015.09"), "EUR")),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (FB_USD, (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
+        (
+            FB_USD.replace("Date: 2025-03-31", "Document Date: 31/03/2025").replace("USD", "GBP").replace("$", "GBP "),
+            (dt.date(2025, 3, 31), Decimal("36015.09"), "GBP"),
+        ),
+        (
+            FB_USD.replace("Closing Balance: $", "Closing Balance: -$"),
+            (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD"),
+        ),
+        (
+            FB_USD.replace("Closing Balance: $", "Closing Balance: $-"),
+            (dt.date(2025, 3, 31), Decimal("-36015.09"), "USD"),
+        ),
+        (FB_USD.replace("Statement Currency: USD\n", ""), (dt.date(2025, 3, 31), Decimal("36015.09"), "USD")),
+        (
+            FB_USD.replace("Statement Currency: USD\n", "").replace("$", ""),
+            (dt.date(2025, 3, 31), Decimal("36015.09"), None),
+        ),
+        (
+            FB_USD.replace("Statement Currency: USD", "Statement Currency: EUR").replace("$", "EUR "),
+            (dt.date(2025, 3, 31), Decimal("36015.09"), "EUR"),
+        ),
+    ],
+)
 def test_finbalance_closing_balance_format(text, expected):
     found = statement_closing_balance(fb(text))
     assert (found.date, found.amount, found.currency) == expected
-    assert normalize(text)[found.start:found.end].startswith("closing balance:")  # evidence span = closing line
+    assert normalize(text)[found.start : found.end].startswith("closing balance:")  # evidence span = closing line
 
 
-@pytest.mark.parametrize("text", [
-    FB_USD.replace("Date: 2025-03-31\n", ""),  # no date
-    FB_USD + "Date: 2025-04-01\n",  # two header dates
-    FB_USD.replace("2025-03-31", "2025-02-30"),  # invalid ISO date
-    FB_USD.replace("Date: 2025-03-31", "Date: 31/02/2025"),  # invalid DD/MM date
-    FB_USD.replace("Statement Currency: USD", "Statement Currency: GBP"),  # $ contradicts GBP
-    FB_USD + "Statement Currency: GBP\n",  # two stated currencies
-    FB_USD + "Closing Balance: $1.00\n",  # two closing balances
-    FB_USD + "Closing balance 2025-03-31: 36,015.09\n",  # both formats present
-    FB_USD.replace("Closing Balance: $36,015.09\n", ""),  # only an opening balance
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        FB_USD.replace("Date: 2025-03-31\n", ""),  # no date
+        FB_USD + "Date: 2025-04-01\n",  # two header dates
+        FB_USD.replace("2025-03-31", "2025-02-30"),  # invalid ISO date
+        FB_USD.replace("Date: 2025-03-31", "Date: 31/02/2025"),  # invalid DD/MM date
+        FB_USD.replace("Statement Currency: USD", "Statement Currency: GBP"),  # $ contradicts GBP
+        FB_USD + "Statement Currency: GBP\n",  # two stated currencies
+        FB_USD + "Closing Balance: $1.00\n",  # two closing balances
+        FB_USD + "Closing balance 2025-03-31: 36,015.09\n",  # both formats present
+        FB_USD.replace("Closing Balance: $36,015.09\n", ""),  # only an opening balance
+    ],
+)
 def test_finbalance_closing_balance_rejects_ambiguity(text):
     assert statement_closing_balance(fb(text)) is None
 
@@ -299,27 +340,44 @@ def test_reconciliation_with_finbalance_statement():
 
 
 def test_reconciliation_rejects_statement_in_other_currency(books):
-    (rec,) = bank_reconciliation(books.context, [claim(balance="36015.09", quote="Closing Balance: $36,015.09",
-                                                       date="2025-03-31")], [], [fb(FB_USD)])
+    (rec,) = bank_reconciliation(
+        books.context,
+        [claim(balance="36015.09", quote="Closing Balance: $36,015.09", date="2025-03-31")],
+        [],
+        [fb(FB_USD)],
+    )
     assert rec.status == "unverified" and "statement currency USD differs from reporting currency EUR" in rec.note
 
 
 # Open items are keyed by control account as well: a receivable never satisfies a payable settlement (and vice versa).
-AR_INVOICE = invoice_entry(event_type="customer_invoice", lines=[
-    {"account": "1100", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
-    {"account": "4000", "side": "credit", "amount": "1000.00"}])
+AR_INVOICE = invoice_entry(
+    event_type="customer_invoice",
+    lines=[
+        {"account": "1100", "side": "debit", "amount": "1000.00", "counterparty": "Keller Consulting"},
+        {"account": "4000", "side": "credit", "amount": "1000.00"},
+    ],
+)
 
 
 def customer_receipt(amount="1000.00", **kw):
-    return payment_entry(amount, event_type="customer_payment", lines=[
-        {"account": "1000", "side": "debit", "amount": amount},
-        {"account": "1100", "side": "credit", "amount": amount, "counterparty": "Keller Consulting"}], **kw)
+    return payment_entry(
+        amount,
+        event_type="customer_payment",
+        lines=[
+            {"account": "1000", "side": "debit", "amount": amount},
+            {"account": "1100", "side": "credit", "amount": amount, "counterparty": "Keller Consulting"},
+        ],
+        **kw,
+    )
 
 
-@pytest.mark.parametrize("recognition, settlement", [
-    (AR_INVOICE, payment_entry()),  # customer invoice + unrelated supplier payment, same counterparty and ref
-    (invoice_entry(), customer_receipt()),  # supplier invoice + unrelated customer receipt
-])
+@pytest.mark.parametrize(
+    "recognition, settlement",
+    [
+        (AR_INVOICE, payment_entry()),  # customer invoice + unrelated supplier payment, same counterparty and ref
+        (invoice_entry(), customer_receipt()),  # supplier invoice + unrelated customer receipt
+    ],
+)
 def test_a_settlement_never_uses_an_open_item_of_the_other_side(books, recognition, settlement):
     _, a = check(books, recognition, settlement)
     assert a["E1"].status == "validated" and a["E2"].status == "needs_review"
@@ -331,6 +389,8 @@ def test_same_side_partial_and_full_settlements_still_pass(books, recognition, s
     _, a = check(books, recognition, settle())
     assert a["E2"].status == "validated"
     _, a = check(books, recognition, settle("400.00"))
-    assert not messages(a["E2"], "open_item")  # a partial settlement is fine (its quote shows 1,000.00: evidence review)
+    assert not messages(
+        a["E2"], "open_item"
+    )  # a partial settlement is fine (its quote shows 1,000.00: evidence review)
     _, a = check(books, recognition, settle("1200.00"))
     assert any("open amount of KC-2026-031 is 1000.00" in m for m in messages(a["E2"], "open_item"))

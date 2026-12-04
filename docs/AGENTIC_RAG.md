@@ -1,6 +1,6 @@
 # Agentic RAG and the Standard vs Agentic comparison
 
-The native model-directed retrieval loop (`rag/agentic.py`), the comparison runner and the Checkpoint 9.1 live comparison with its manual review, as moved from the README.
+The native model-directed retrieval loop (`rag/agentic.py`), the comparison runner and the live comparison with its review (by an AI assistant, not a human).
 
 
 Standard RAG is a fixed pipeline: it retrieves once with the question and then makes one call. In Agentic RAG,
@@ -23,7 +23,7 @@ question ─► model ─► search_documents(query, doc_type) ─► new excerp
   inside one already shown, are listed as "already provided". A citation may refer to any earlier search; a
   citation of a chunk that was never shown, including one omitted for budget or from another scenario, fails the
   existing structural check. Tool results are JSON labelled as untrusted data; the label does not prevent prompt
-  injection (see [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do)).
+  injection (see [prompt-injection boundaries](LIMITATIONS.md#prompt-injection)).
 - **Delivered, not just retrieved:** a chunk counts as delivered (and citable) only once a following model request
   carrying its tool result succeeds. Excerpts retrieved in a turn after which the run ends (a later search in the
   same parallel group fails, an API error) are reported as *undelivered* in the timeline and the reports. No search
@@ -60,12 +60,12 @@ question ─► model ─► search_documents(query, doc_type) ─► new excerp
 
 The existing runner and report format cover both pipelines (`--pipeline standard|agentic`, default `standard`).
 Every model call of a question is recorded and replayed in order, so agentic reports replay like standard ones,
-and earlier standard reports still replay unchanged (the 8.1 live report: 15/15 exact).
+and earlier standard reports still replay unchanged (the Standard RAG live baseline: 15/15 exact).
 
 ```
 uv run ledger-wizard-rag-eval run --pipeline agentic                  # offline (scripted stand-in)
 uv run ledger-wizard-rag-eval compare                                 # standard vs agentic, top-k 5 and top-k 1, offline
-uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --baseline <8.1 report> --max-calls 195 --max-cost 0.35
+uv run ledger-wizard-rag-eval compare --live --authorize-live-api-calls --baseline <standard baseline report> --max-calls 195 --max-cost 0.35
 ```
 
 `compare` runs four configurations with the same questions, model, hybrid retrieval, reranking and 20 candidates:
@@ -78,7 +78,8 @@ estimate from the configured prices, not a provider billing limit. Live evaluati
 retries 0, 60 s timeout), failed questions are not re-asked, and an API, authentication or billing error stops
 the whole comparison; partial reports are kept. Per question and in total, the grading records status acceptability, citation state,
 required evidence retrieved and shown, unique documents and chunks shown, estimated context size, retrieval and
-model calls, tokens, latency and cost. Answer correctness and citation relevance remain manual review.
+model calls, tokens, latency and cost. Answer correctness and citation relevance are graded separately, by annotations
+(AI assistant reviews or an LLM judge; no human grades).
 
 Why compare at top-k 1: one retrieval then shows the model a single chunk, while an agent that searches several
 times can accumulate more evidence at the same top-k, at the cost of more calls and tokens. Whether that improves
@@ -86,20 +87,20 @@ answers depends on the question and the model; a 15-question synthetic set shows
 superiority. The offline comparison only exercises the mechanics (the stand-in's second query mostly finds the
 same chunks).
 
-**Live comparison (Checkpoint 9.1; reports, replays and the manual review kept outside Git).** The Standard top-5
-column is the *previously recorded* 8.1 baseline: it was not run again. It passed the compatibility check (same
+**Live comparison (2026-12-01; reports, replays and the assistant review kept outside Git).** The Standard top-5
+column is the *previously recorded* Standard RAG baseline: it was not run again. It passed the compatibility check (same
 questions, model settings, retrieval configuration, prompt and answer tool) and still replays 15/15 exact. The
 other three configurations were run once each: 89 API calls, about $0.028. All 45 new questions replay exactly
 offline.
 
 Shared settings: `claude-haiku-5-5`, thinking off, effort low, `max_tokens` 2048, hybrid + rerank, 20 candidates,
 3,000-token context budget. Agentic: at most 6 calls and 5 retrievals per question. The three new configurations
-used a 60 s timeout and no automatic SDK retries. The 8.1 baseline was recorded with the SDK's default timeout and
+used a 60 s timeout and no automatic SDK retries. The Standard baseline was recorded with the SDK's default timeout and
 retries; none of its 15 calls failed. Costs are estimates from the configured prices, not verified provider billing.
 
-| Measure | Standard top-5 (8.1 baseline) | Agentic top-5 | Standard top-1 | Agentic top-1 |
+| Measure | Standard top-5 (recorded baseline) | Agentic top-5 | Standard top-1 | Agentic top-1 |
 |---|---|---|---|---|
-| Correct answers (manual review, strict) | 15/15 | 15/15 | 11/15 (+2 partial, 2 unsuccessful) | 14/15 |
+| Correct answers (AI assistant review, strict) | 15/15 | 15/15 | 11/15 (+2 partial, 2 unsuccessful) | 14/15 |
 | Correct answers (review, as asked) | 15/15 | 15/15 | 12/15 | 14/15 |
 | Status acceptable | 15/15 | 15/15 | 14/15 | 14/15 |
 | Correct abstentions (no-answer questions) | 3/3 | 3/3 | 3/3 | 3/3 |
@@ -121,8 +122,8 @@ calls in `api_calls` and in the graded `llm_calls`; an agentic result's own `llm
 responses.)
 
 There are two answer gradings:
-- **Strict:** the original manual review, checked against every detail of the reference answer.
-- **As asked:** the independent review's reading, which grades against the question itself.
+- **Strict:** the original developer-side review, performed by an AI assistant (Claude Code), not a human, checked against every detail of the reference answer.
+- **As asked:** the independent review's reading (also an AI assistant), which grades against the question itself.
 
 They differ on one question. For SI-0042, Standard top-1 states the requested amounts correctly (EUR 1,200 paid,
 EUR 1,800 outstanding). The strict grade called it partial because it lacks the payment date and bank

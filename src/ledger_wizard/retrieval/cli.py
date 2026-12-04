@@ -57,22 +57,38 @@ def _timed(load):
 def _search(args: argparse.Namespace) -> int:
     client, embedder = connect(), load_embedder()
     reranker = load_reranker() if args.rerank else None
-    result = retrieve(client, embedder, load_scenario(args.scenario), args.query, args.mode, args.top_k,
-                      args.candidates, args.doc_type, reranker, args.rrf_k)
+    result = retrieve(
+        client,
+        embedder,
+        load_scenario(args.scenario),
+        args.query,
+        args.mode,
+        args.top_k,
+        args.candidates,
+        args.doc_type,
+        reranker,
+        args.rrf_k,
+    )
     t = result.timings_ms
-    print(f"{args.mode}{' + rerank' if args.rerank else ''}: {len(result.hits)} hit(s) from {result.candidates} "
-          f"candidate(s) | retrieval {t['retrieval']:.0f} ms, rerank {t.get('rerank', 0):.0f} ms, "
-          f"total {t['total']:.0f} ms")
+    print(
+        f"{args.mode}{' + rerank' if args.rerank else ''}: {len(result.hits)} hit(s) from {result.candidates} "
+        f"candidate(s) | retrieval {t['retrieval']:.0f} ms, rerank {t.get('rerank', 0):.0f} ms, "
+        f"total {t['total']:.0f} ms"
+    )
     for note in result.notes:
         print(f"note: {note}")
     for h in result.hits:
-        parts = [f"dense #{h.dense_rank} {h.dense_score:.4f}" if h.dense_rank else "",
-                 f"bm25 #{h.bm25_rank} {h.bm25_score:.3f}" if h.bm25_rank else "",
-                 f"rrf {h.rrf_score:.4f}" if h.rrf_score is not None else "",
-                 f"rerank {h.rerank_score:.3f}" if h.rerank_score is not None else ""]
+        parts = [
+            f"dense #{h.dense_rank} {h.dense_score:.4f}" if h.dense_rank else "",
+            f"bm25 #{h.bm25_rank} {h.bm25_score:.3f}" if h.bm25_rank else "",
+            f"rrf {h.rrf_score:.4f}" if h.rrf_score is not None else "",
+            f"rerank {h.rerank_score:.3f}" if h.rerank_score is not None else "",
+        ]
         snippet = " ".join(h.hit.text.split())[:80]
-        print(f"{h.rank}. {h.hit.doc_id} [{h.hit.doc_type}] chunk {h.hit.chunk_index} "
-              f"chars {h.hit.char_start}-{h.hit.char_end} | {' | '.join(p for p in parts if p)} | {snippet}")
+        print(
+            f"{h.rank}. {h.hit.doc_id} [{h.hit.doc_type}] chunk {h.hit.chunk_index} "
+            f"chars {h.hit.char_start}-{h.hit.char_end} | {' | '.join(p for p in parts if p)} | {snippet}"
+        )
     return 0
 
 
@@ -86,19 +102,31 @@ def _eval(args: argparse.Namespace) -> int:
     for scenario in scenarios.values():
         index_scenario(client, embedder, scenario, payload_index=args.server)
     index_s = time.perf_counter() - started
-    print(f"Qdrant: {'server ' + os.environ.get('QDRANT_URL', DEFAULT_QDRANT_URL) if args.server else 'in-memory'}"
-          f" | {len(queries)} queries over {len(scenarios)} scenarios")
-    print(f"Cold start: embedding model load {embed_s:.2f} s, reranker load {rerank_s:.2f} s, "
-          f"indexing {index_s:.2f} s")
-    reports = evaluate(client, embedder, reranker, queries, scenarios, args.top_k, args.candidates, args.rrf_k,
-                       args.repeats)
+    print(
+        f"Qdrant: {'server ' + os.environ.get('QDRANT_URL', DEFAULT_QDRANT_URL) if args.server else 'in-memory'}"
+        f" | {len(queries)} queries over {len(scenarios)} scenarios"
+    )
+    print(f"Cold start: embedding model load {embed_s:.2f} s, reranker load {rerank_s:.2f} s, indexing {index_s:.2f} s")
+    reports = evaluate(
+        client, embedder, reranker, queries, scenarios, args.top_k, args.candidates, args.rrf_k, args.repeats
+    )
     print(format_report(reports, args.top_k, args.candidates))
     if args.json:
-        payload = {"cold_start_s": {"embedding_model": round(embed_s, 3), "reranker": round(rerank_s, 3),
-                                    "indexing": round(index_s, 3)},
-                   "settings": {"top_k": args.top_k, "candidates": args.candidates, "rrf_k": args.rrf_k,
-                                "repeats": args.repeats, "qdrant": "server" if args.server else "memory"},
-                   "configs": [asdict(r) for r in reports]}
+        payload = {
+            "cold_start_s": {
+                "embedding_model": round(embed_s, 3),
+                "reranker": round(rerank_s, 3),
+                "indexing": round(index_s, 3),
+            },
+            "settings": {
+                "top_k": args.top_k,
+                "candidates": args.candidates,
+                "rrf_k": args.rrf_k,
+                "repeats": args.repeats,
+                "qdrant": "server" if args.server else "memory",
+            },
+            "configs": [asdict(r) for r in reports],
+        }
         Path(args.json).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         print(f"Wrote {args.json}")
     return 0
@@ -137,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in args.scenarios or list_scenarios():
         r = index_scenario(client, embedder, load_scenario(name))
         skipped = f", skipped empty: {r.skipped_empty}" if r.skipped_empty else ""
-        print(f"{r.scenario_id}: {r.documents} docs, {r.chunks} chunks, points {r.points_before} -> "
-              f"{r.points_after}, {r.seconds:.2f}s{skipped}")
+        print(
+            f"{r.scenario_id}: {r.documents} docs, {r.chunks} chunks, points {r.points_before} -> "
+            f"{r.points_after}, {r.seconds:.2f}s{skipped}"
+        )
     return 0

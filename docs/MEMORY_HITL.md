@@ -1,4 +1,4 @@
-# Memory, persistence and human-in-the-loop (Checkpoint 12, 12.1, 12.2; v0.10.0)
+# Memory, persistence and human-in-the-loop
 
 The LangGraph Agentic RAG pipeline has an opt-in **stateful mode**:
 - conversations are LangGraph threads with a small, bounded memory;
@@ -9,11 +9,9 @@ The stateless pipeline (`ask_langgraph`) remains the default and the reference f
 parity check. Its prompts are unchanged, and its recorded model requests and retrieval trajectories reproduce. Code:
 `src/ledger_wizard/rag/conversation.py` (stateful layer) and `rag/graph_state.py` (JSON state conversions).
 
-Dependencies added: `langgraph-checkpoint-sqlite` 3.1.3, which brings `aiosqlite` 0.22.1 and `sqlite-vec` 0.1.9.
-The installed `langgraph` 1.2.25 and `langgraph-checkpoint` 4.3.2 are unchanged.
-
-Most results below come from the offline stand-in or scripted responses. One minimal authorized live run with a
-real model (three questions, Checkpoint 12.2) is described in [Live verification](#live-verification-checkpoint-122).
+Persistence uses `langgraph-checkpoint-sqlite`. Most results below come from the offline stand-in or scripted
+responses; one minimal authorized live run with a real model (three questions) is described in
+[Live verification](#live-verification).
 
 ## Memory is not retrieval context
 
@@ -34,7 +32,7 @@ reviewer accepted the candidate.
 
 ## Short-term and long-term stores
 
-- **Short-term (thread-scoped) memory** is what this checkpoint builds. Per thread it keeps:
+- **Short-term (thread-scoped) memory** is what is implemented. Per thread it keeps:
   - `history`: the last 4 published, *answered* question/answer pairs. Questions are clipped to 300 characters and
     answers to 600.
   - `turns`: a status log, one record per finished turn.
@@ -93,9 +91,9 @@ latency. A decision's own events (`human_review`, `publish`) and its duration ar
 | repeated-query keys as JSON strings, counters, usage | the retrieval function or a live MCP connection |
 | answer, verdict, recorded candidate, history, turn log, binding | the `Scenario` object, `Settings`, the event sink |
 
-The deferred state-serialization finding is resolved. `AgentState` now holds JSON values only, and nodes convert
-explicitly at their boundaries (`graph_state.py`). The shared `execute_search` and `finalize` still receive typed
-objects, so search, evidence, validation and termination semantics did not change.
+`AgentState` holds JSON values only, and nodes convert explicitly at their boundaries (`graph_state.py`). The shared
+`execute_search` and `finalize` still receive typed objects, so search, evidence, validation and termination semantics
+are the same as in the native loop.
 
 Serializer: `JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None)`.
 - JSON-like values and LangChain messages round-trip, including their types and IDs.
@@ -284,9 +282,7 @@ All demos use temporary SQLite files and an in-memory Qdrant with fake vectors. 
   models, a stale click);
 - one opt-in smoke test with real models, a real Qdrant server and SQLite.
 
-Reports are saved outside Git in `~/.ledgerwizard/rag_eval/`:
-- `*_checkpoint-12.1_memory_hitl_demo.json`;
-- `*_checkpoint-12.1_concurrency_recursion_memory.json`, with per-run details.
+Detailed demo and concurrency reports are kept outside Git.
 
 - **A. Follow-ups across database reopens.** Scenario A asks for invoice SI-0042's total, how much was paid, and how
   much is outstanding.
@@ -319,7 +315,7 @@ Reports are saved outside Git in `~/.ledgerwizard/rag_eval/`:
   - checkpoint write and read failures, a missing collection;
   - MCP cleanup on pause and host exceptions inside the MCP context.
 
-## Live verification (Checkpoint 12.2)
+## Live verification
 
 One authorized live run with `claude-haiku-5-5` (thinking disabled, effort low, `max_tokens` 2048, SDK retries 0,
 RAG timeout 60 s) checked memory and human review with a real model. It asked three questions, once each, in one new
@@ -334,7 +330,7 @@ candidates, RRF k 60, and the usual `AgentConfig` limits.
 
 - **Reference resolution through memory:** two follow-ups, correctly resolved. Neither question names the invoice,
   yet every search in turns 2 and 3 used `SI-0042`, which the request contained only in the history block.
-- **Answers:** three correct, checked by hand against the scenario documents. Eight citations were structurally
+- **Answers:** three correct on AI assistant review against the scenario documents (no human graded them). Eight citations were structurally
   valid, each taken from evidence delivered in its own turn.
 - **Persistence:**
   - Each turn ran in a new process, with the dedicated SQLite database reopened and services rebuilt. Each continued
@@ -351,9 +347,8 @@ candidates, RRF k 60, and the usual `AgentConfig` limits.
 - **Usage:** 6 API attempts (all HTTP 200, within a cap of 18), 15,666 input and 1,763 output tokens. The estimated
   cost is USD 0.002447, from the configured prices, not provider billing.
 - Requests and responses were captured at ChatAnthropic's real SDK transport (bodies only, no headers or
-  credentials) by temporary instrumentation that has since been removed. Reports and the database are outside Git
-  in `~/.ledgerwizard/rag_eval/`: `*_checkpoint-12.2_live_memory_hitl.json` (at the pending review),
-  `*_checkpoint-12.2_live_memory_hitl_final.json` and `cp12.2_live/`.
+  credentials) by temporary instrumentation that has since been removed. The reports and the dedicated database are
+  kept outside Git.
 
 **Limitations of this evidence:**
 - It is one run of three questions in one small scenario.
@@ -361,24 +356,17 @@ candidates, RRF k 60, and the usual `AgentConfig` limits.
   outstanding), so memory carried them forward. Turns 2 and 3 still retrieved and cited current-turn evidence for
   every figure, as the citation checks require. One turn-2 query reused the remembered EUR 1,200.00.
 - Top-k 5 retrieved all five documents of the scenario in every turn, so retrieval was not selective here.
-- Citation validity is structural; correctness was judged by hand.
+- Citation validity is structural; correctness was judged by AI assistant review, not by a human.
 - It does not show that memory or review improves accuracy in general, and it does not measure run-to-run
   variation.
 
 ## Limitations
 
-- One process only: there is no cross-process lock (see above).
-- The SQLite file is trusted local data: it is not encrypted, signed or expired, and deletion is logical.
-- Checkpoints grow with every node. Nothing prunes them except deleting a thread.
-- Memory is a fixed recency window, not relevance-based.
-- The offline stand-in uses history only through identifiers. The only live evidence is one run of three
-  questions (12.2): no measure of run-to-run variation or general accuracy.
-- A change of the state format makes older threads unusable rather than migrating them. Conversations saved before
-  12.1 (format `/1`) can be listed and deleted, but not continued.
-- Deferred to Checkpoint 13 (Evals and Observability):
-  - aggregate citation-verdict comparison in replay and parity;
-  - provenance and version fingerprints;
-  - usage-accounting reconciliation;
-  - richer execution tracing;
-  - accounting final-result snapshots;
-  - restructuring the evaluation module.
+- **One process only:** there is no cross-process lock (see above).
+- **Trusted local data:** the SQLite file is not encrypted, signed or expired, and deletion is logical.
+- **Growth:** checkpoints grow with every node; nothing prunes them except deleting a thread.
+- **Memory:** a fixed recency window, not relevance-based.
+- **Migration:** a state-format change makes older threads unusable rather than migrating them (older-format
+  threads can be listed and deleted, not continued).
+
+The complete list is in [LIMITATIONS.md](LIMITATIONS.md).

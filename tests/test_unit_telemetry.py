@@ -10,24 +10,30 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_context
+from conftest import good_proposal_dict, make_context, submit_script
 from langgraph.checkpoint.memory import InMemorySaver
+from mcp_support import CONFIG, DOCS
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_unit_agentic import INV, QUESTION, Model, answer, index, search  # noqa: F401
-from test_unit_agentic import run as agentic_run
-from test_unit_langgraph import graph
-from test_unit_mcp import CONFIG, DOCS, env  # noqa: F401
-from test_unit_rag import SCENARIO, message, retrieval  # noqa: F401
-from test_unit_rag import ask as rag_ask
-from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
+from rag_support import (
+    INV,
+    QUESTION,
+    SCENARIO,
+    Model,
+    answer,
+    ask_standard,
+    message,
+    run_agentic,
+    run_langgraph,
+    search,
+)
 
-from conftest import good_proposal_dict
 from ledger_wizard import observability, telemetry, workflow
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval.client import McpRetrieval
 from ledger_wizard.rag import conversation as cv
+from ledger_wizard.retrieval.search import Retrieval
 
 pytestmark = pytest.mark.unit
 
@@ -61,22 +67,31 @@ def test_tracing_is_a_no_op_until_configured():
     assert telemetry.link(None) == []
 
 
-def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
-    live = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(
-        good_proposal_dict()), model="claude-haiku-5-5"))
+def test_accounting_run_and_replay(spans, trace_dir):
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
     workflow.replay_trace(Path(live.trace_path))
     records = spans()
     run, replay = find(records, "invoke_agent accounting")
     assert names(records, run) == ["chat claude-haiku-5-5", "execute_tool submit_proposal", "validate accounting"]
     a = run["attributes"]
     assert (a["gen_ai.operation.name"], a["ledgerwizard.mode"], a["ledgerwizard.ledger_status"]) == (
-        "invoke_agent", "live", "complete")
+        "invoke_agent",
+        "live",
+        "complete",
+    )
     assert (a["gen_ai.usage.input_tokens"], a["ledgerwizard.model_calls"], run["status"]) == (900, 1, "unset")
     chat = find(records, "chat claude-haiku-5-5")[0]["attributes"]
     assert (chat["gen_ai.provider.name"], chat["gen_ai.usage.output_tokens"]) == ("anthropic", 300)
     r = replay["attributes"]
     assert (r["ledgerwizard.replay_status"], r["ledgerwizard.execution"], r["ledgerwizard.recorded_generation"]) == (
-        "exact", "replay", "live")
+        "exact",
+        "replay",
+        "live",
+    )
     # a replay claims no provider request and no newly incurred usage (13.1 F5)
     assert r["ledgerwizard.recorded_usage.input_tokens"] == 900 and "gen_ai.usage.input_tokens" not in r
     (replayed,) = find(records, "replay chat claude-haiku-5-5")
@@ -84,75 +99,107 @@ def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
     assert replayed["attributes"]["ledgerwizard.recorded_usage.output_tokens"] == 300
     assert not any(k.startswith("gen_ai.usage") for k in replayed["attributes"])
     assert replayed["attributes"]["gen_ai.provider.name"] == "ledgerwizard.replay"
-    assert names(records, replay) == ["replay chat claude-haiku-5-5", "execute_tool submit_proposal",
-                                      "validate accounting"]
+    assert names(records, replay) == [
+        "replay chat claude-haiku-5-5",
+        "execute_tool submit_proposal",
+        "validate accounting",
+    ]
 
 
-def test_a_failed_accounting_run_is_an_error_span(spans, trace_dir):  # noqa: F811
+def test_a_failed_accounting_run_is_an_error_span(spans, trace_dir):
     workflow.run_scenario("unit", Settings(mode="mock"), client=ScriptedClient([]))  # script exhausted: api_error
     (run,) = find(spans(), "invoke_agent accounting")
     assert (run["status"], run["attributes"]["error.type"]) == ("error", "api_error")
 
 
-def test_standard_rag_spans_and_no_content(spans, retrieval):  # noqa: F811
+def test_standard_rag_spans_and_no_content(spans, retrieval):
     retrieval.hits = [INV]
-    r = rag_ask(reranker="RERANKER")
+    r = ask_standard(reranker="RERANKER")
     records = spans()
     (root,) = find(records, "invoke_workflow standard_rag")
     assert names(records, root) == ["retrieval", "chat extractive-mock", "validate answer"]
     assert (root["attributes"]["ledgerwizard.outcome"], root["attributes"]["ledgerwizard.citation_state"]) == (
-        r.outcome, r.citation_state)
+        r.outcome,
+        r.citation_state,
+    )
     assert find(records, "retrieval")[0]["attributes"]["ledgerwizard.retrieval.hits"] == 1
     flat = json.dumps(records)
     assert "NW-118" not in flat and "Total due" not in flat  # no question or document text in telemetry
 
 
-def test_standard_rag_failure_is_marked(spans, retrieval):  # noqa: F811
+def test_standard_rag_failure_is_marked(spans, retrieval):
     retrieval.hits = [INV]
-    rag_ask(generation="live", model_client=ScriptedClient([]))
+    ask_standard(generation="live", model_client=ScriptedClient([]))
     (root,) = find(spans(), "invoke_workflow standard_rag")
     assert root["attributes"]["error.type"] == "generation_failed"
     assert find(spans(), "chat scripted-mock")[0]["attributes"]["error.type"] == "RuntimeError"
 
 
-def test_agentic_spans_follow_the_tool_path(spans, index):  # noqa: F811
+def test_agentic_spans_follow_the_tool_path(spans, index):
     index.results = {"NW-118 due": [INV]}
-    agentic_run(Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id,
-                                                                            "Total due: EUR 800.00")]))))
+    run_agentic(
+        Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
+    )
     records = spans()
     (root,) = find(records, "invoke_agent agentic_rag")
-    assert names(records, root) == ["chat fake-model", "execute_tool search_documents", "chat fake-model",
-                                     "execute_tool submit_answer", "validate answer"]
+    assert names(records, root) == [
+        "chat fake-model",
+        "execute_tool search_documents",
+        "chat fake-model",
+        "execute_tool submit_answer",
+        "validate answer",
+    ]
     (tool,) = find(records, "execute_tool search_documents")
     assert names(records, tool) == ["retrieval"] and tool["attributes"]["ledgerwizard.search.status"] == "retrieved"
     assert root["attributes"]["ledgerwizard.searches"] == 1 and "error.type" not in root["attributes"]
-    agentic_run(Model(RuntimeError("down")))
+    run_agentic(Model(RuntimeError("down")))
     failed = find(spans(), "invoke_agent agentic_rag")[-1]
     assert failed["attributes"]["error.type"] == "api_error"
 
 
-def test_langgraph_spans_include_graph_model_calls(spans, index):  # noqa: F811
+def test_langgraph_spans_include_graph_model_calls(spans, index):
     index.results = {"NW-118 due": [INV]}
-    graph(Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))))
+    run_langgraph(
+        Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
+    )
     records = spans()
     (root,) = find(records, "invoke_agent langgraph_rag")
     children = names(records, root)
-    assert children[:2] == ["chat fake-model", "execute_tool search_documents"] and children.count("chat fake-model") == 2
+    assert (
+        children[:2] == ["chat fake-model", "execute_tool search_documents"] and children.count("chat fake-model") == 2
+    )
     chat = find(records, "chat fake-model")[0]["attributes"]
     assert (chat["gen_ai.provider.name"], chat["gen_ai.usage.input_tokens"]) == ("anthropic", 1200)
-    graph(Model(RuntimeError("down")))
+    run_langgraph(Model(RuntimeError("down")))
     assert find(spans(), "invoke_agent langgraph_rag")[-1]["attributes"]["error.type"] == "api_error"
 
 
-def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F811
+def test_conversation_turn_and_linked_review_decision(spans, index):
     index.results = {"NW-118 due": [INV]}
     sc = SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context())
     saver, tid = InMemorySaver(serde=cv.strict_serde()), cv.new_thread_id()
-    paused = cv.ask_in_thread(saver, tid, "q", "e", sc, QUESTION, cv.ThreadConfig(), new=True, review=True,
-                              settings=Settings(), model_client=Model(message(search("NW-118 due")), message(
-                                  answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))))
-    cv.decide_review(saver, tid, sc, {"thread_id": tid, "turn": 1, "review_id": paused.review["review_id"],
-                                      "decision": "approve"}, checkpoint_id=paused.checkpoint_id, settings=Settings())
+    paused = cv.ask_in_thread(
+        saver,
+        tid,
+        Retrieval("q", "e"),
+        sc,
+        QUESTION,
+        cv.ThreadConfig(),
+        new=True,
+        review=True,
+        settings=Settings(),
+        model_client=Model(
+            message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))
+        ),
+    )
+    cv.decide_review(
+        saver,
+        tid,
+        sc,
+        {"thread_id": tid, "turn": 1, "review_id": paused.review["review_id"], "decision": "approve"},
+        checkpoint_id=paused.checkpoint_id,
+        settings=Settings(),
+    )
     records = spans()
     (turn,) = find(records, "invoke_workflow conversation_turn")
     (decision,) = find(records, "human_review decision")
@@ -162,13 +209,22 @@ def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F8
     a = decision["attributes"]
     assert a["ledgerwizard.review.decision"] == "approve" and a["ledgerwizard.review.waiting_ms"] >= 0
     assert a["ledgerwizard.original.total_ms"] == paused.result.timings_ms["total"]
-    failed = cv.ask_in_thread(saver, tid, "q", "e", sc, "Next?", cv.ThreadConfig(), checkpoint_id=cv.thread_info(
-        saver, tid).checkpoint_id, settings=Settings(), model_client=Model(RuntimeError("down")))
+    failed = cv.ask_in_thread(
+        saver,
+        tid,
+        Retrieval("q", "e"),
+        sc,
+        "Next?",
+        cv.ThreadConfig(),
+        checkpoint_id=cv.thread_info(saver, tid).checkpoint_id,
+        settings=Settings(),
+        model_client=Model(RuntimeError("down")),
+    )
     assert failed.status == "failed"
     assert find(spans(), "invoke_workflow conversation_turn")[-1]["attributes"]["error.type"] == "turn_failed"
 
 
-def test_mcp_retrieval_is_a_host_side_client_span(spans, env):  # noqa: F811
+def test_mcp_retrieval_is_a_host_side_client_span(spans, env):
     with McpRetrieval(env.server, SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS), CONFIG) as b:
         b.search("total due", None)
     (r,) = find(spans(), "retrieval")
@@ -197,11 +253,11 @@ class Broken(SpanExporter):
         pass
 
 
-def test_an_exporter_failure_never_changes_a_result(retrieval):  # noqa: F811
+def test_an_exporter_failure_never_changes_a_result(retrieval):
     retrieval.hits = [INV]
     telemetry.configure(Broken())
     try:
-        r = rag_ask()
+        r = ask_standard()
     finally:
         telemetry.shutdown()
     assert r.outcome == "answered"  # the business result is unaffected
@@ -233,31 +289,50 @@ def test_the_traced_client_keeps_its_wrapping_idempotent(spans):
 # ------------------------------------------------------------------------------------------ observability
 
 
-def sample_spans(index):  # noqa: F811
+def sample_spans(index):
     index.results = {"NW-118 due": [INV]}
     exporter = InMemorySpanExporter()
     telemetry.configure(exporter)
     sc = SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context())
     saver, tid = InMemorySaver(serde=cv.strict_serde()), cv.new_thread_id()
     try:
-        paused = cv.ask_in_thread(saver, tid, "q", "e", sc, QUESTION, cv.ThreadConfig(), new=True, review=True,
-                                  settings=Settings(), model_client=Model(message(search("NW-118 due")), message(
-                                      answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))))
-        cv.decide_review(saver, tid, sc, {"thread_id": tid, "turn": 1, "review_id": paused.review["review_id"],
-                                          "decision": "reject"}, checkpoint_id=paused.checkpoint_id,
-                         settings=Settings())
+        paused = cv.ask_in_thread(
+            saver,
+            tid,
+            Retrieval("q", "e"),
+            sc,
+            QUESTION,
+            cv.ThreadConfig(),
+            new=True,
+            review=True,
+            settings=Settings(),
+            model_client=Model(
+                message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))
+            ),
+        )
+        cv.decide_review(
+            saver,
+            tid,
+            sc,
+            {"thread_id": tid, "turn": 1, "review_id": paused.review["review_id"], "decision": "reject"},
+            checkpoint_id=paused.checkpoint_id,
+            settings=Settings(),
+        )
     finally:
         telemetry.shutdown()
     return [telemetry.span_record(s) for s in exporter.get_finished_spans()]
 
 
-def test_span_rows_traces_and_review_phases(index):  # noqa: F811
+def test_span_rows_traces_and_review_phases(index):
     records = sample_spans(index)
     found = observability.traces(records)
     assert [t["name"] for t in found] == ["invoke_workflow conversation_turn", "human_review decision"]
     rows = observability.span_rows(records, found[0]["trace_id"])
-    assert rows[0]["depth"] == 0 and rows[0]["start_ms"] == 0.0 and {r["name"] for r in rows if r["depth"] == 2} == {
-        "retrieval"}
+    assert (
+        rows[0]["depth"] == 0
+        and rows[0]["start_ms"] == 0.0
+        and {r["name"] for r in rows if r["depth"] == 2} == {"retrieval"}
+    )
     assert observability.span_rows(records, "0" * 32) == []
     (phase,) = observability.review_phases(records)
     assert (phase["decision"], phase["linked_to_turn"], phase["status"]) == ("reject", True, "rejected")
@@ -269,9 +344,7 @@ def test_span_rows_traces_and_review_phases(index):  # noqa: F811
 def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     import ledger_wizard.ingestion as ingestion
     import ledger_wizard.mcp_retrieval.client as mcp_client
-    import ledger_wizard.rag.agentic as agentic
-    import ledger_wizard.rag.langgraph_agentic as lg
-    import ledger_wizard.rag.pipeline as pipeline
+    import ledger_wizard.rag.dispatch as dispatch
     import ledger_wizard.retrieval.store as store
 
     calls = []
@@ -279,10 +352,7 @@ def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(ingestion, "load_scenario", lambda name: SimpleNamespace(name=name))
     monkeypatch.setattr(store, "index_scenario", lambda *a, **k: calls.append("index"))
     monkeypatch.setattr(workflow, "run_scenario", lambda *a, **k: calls.append("accounting") or done)
-    monkeypatch.setattr(pipeline, "ask", lambda *a, **k: calls.append("standard") or done)
-    monkeypatch.setattr(agentic, "ask_agentic", lambda *a, **k: calls.append("agentic") or done)
-    monkeypatch.setattr(lg, "ask_langgraph", lambda *a, **k: calls.append(("langgraph", "retrieval_backend" in k))
-                        or done)
+    monkeypatch.setattr(dispatch, "answer", lambda p, *a, **k: calls.append((p, "retrieval_backend" in k)) or done)
 
     class FakeMcp:
         def __init__(self, *a):
@@ -298,27 +368,45 @@ def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_client, "server_parameters", lambda *a, **k: "params")
     paused = SimpleNamespace(turn=1, review={"review_id": "r"}, checkpoint_id="c", status="paused")
     monkeypatch.setattr(cv, "ask_in_thread", lambda *a, **k: calls.append("turn") or paused)
-    monkeypatch.setattr(cv, "decide_review", lambda *a, **k: calls.append("decide") or SimpleNamespace(
-        status="approved"))
+    monkeypatch.setattr(
+        cv, "decide_review", lambda *a, **k: calls.append("decide") or SimpleNamespace(status="approved")
+    )
     summary = observability.run_demo(tmp_path, "client", "embedder", SimpleNamespace(model_name="R"), mcp=True)
-    assert calls == ["index", "accounting", "standard", "agentic", ("langgraph", False), ("langgraph", True),
-                     "mcp closed", "turn", "decide"]
+    assert calls == [
+        "index",
+        "accounting",
+        ("standard", False),
+        ("agentic", False),
+        ("langgraph", False),
+        ("langgraph", True),
+        "mcp closed",
+        "turn",
+        "decide",
+    ]
     assert summary["outcomes"]["langgraph_mcp"] == "answered" and summary["spans"] == 0
     assert not telemetry.enabled()  # the demo always switches tracing off again
     no_mcp = observability.run_demo(tmp_path, "client", "embedder")
     assert no_mcp["outcomes"]["langgraph_mcp"] is None
 
 
-def test_cli_demo_and_show(monkeypatch, tmp_path, capsys, index):  # noqa: F811
+def test_cli_demo_and_show(monkeypatch, tmp_path, capsys, index):
     import ledger_wizard.retrieval.cli as rcli
 
     closed = []
     monkeypatch.setattr(rcli, "connect_memory", lambda: SimpleNamespace(close=lambda: closed.append(True)))
     monkeypatch.setattr(rcli, "load_embedder", lambda: "E")
     monkeypatch.setattr(rcli, "load_reranker", lambda: "R")
-    monkeypatch.setattr(observability, "run_demo", lambda out, client, emb, rer, mcp: {
-        "spans_file": str(out), "spans": 2, "traces": [{"name": "t", "spans": 2, "duration_ms": 1.0, "status": "unset"}],
-        "review_phases": [], "outcomes": {"mcp": mcp}})
+    monkeypatch.setattr(
+        observability,
+        "run_demo",
+        lambda out, client, emb, rer, mcp: {
+            "spans_file": str(out),
+            "spans": 2,
+            "traces": [{"name": "t", "spans": 2, "duration_ms": 1.0, "status": "unset"}],
+            "review_phases": [],
+            "outcomes": {"mcp": mcp},
+        },
+    )
     assert observability.main(["demo", "--out", str(tmp_path), "--no-mcp"]) == 0 and closed == [True]
     assert '"mcp": false' in capsys.readouterr().out
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "t"))
@@ -326,8 +414,9 @@ def test_cli_demo_and_show(monkeypatch, tmp_path, capsys, index):  # noqa: F811
     path = tmp_path / "spans.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in sample_spans(index)), encoding="utf-8")
     error = json.loads(path.read_text(encoding="utf-8").splitlines()[0]) | {"attributes": {"error.type": "X"}}
-    path.write_text(path.read_text(encoding="utf-8") + "\n" + json.dumps(error | {"span_id": "a" * 16}),
-                    encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n" + json.dumps(error | {"span_id": "a" * 16}), encoding="utf-8"
+    )
     assert observability.main(["show", str(path)]) == 0
     out = capsys.readouterr().out
     assert "invoke_workflow conversation_turn" in out and "human_review decision" in out and "error=X" in out

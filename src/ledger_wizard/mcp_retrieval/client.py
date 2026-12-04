@@ -31,7 +31,7 @@ from mcp.types import TextContent, TextResourceContents
 from pydantic import BaseModel, ValidationError
 
 from ledger_wizard import telemetry
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
@@ -60,19 +60,47 @@ class McpContractError(RuntimeError):
     """The server's answer does not fit the contract or the host's expected configuration."""
 
 
-def expected_config(*, mode: str = "hybrid", top_k: int = 5, candidates: int = 20, rrf_k: int = 60,
-                    rerank: bool = True, index: str = "memory") -> RetrievalConfig:
+def expected_config(
+    *,
+    mode: str = "hybrid",
+    top_k: int = 5,
+    candidates: int = 20,
+    rrf_k: int = 60,
+    rerank: bool = True,
+    index: str = "memory",
+) -> RetrievalConfig:
     """The configuration the host intends, from its own settings: the server must report exactly this."""
-    return RetrievalConfig(mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k,  # type: ignore[arg-type]
-                           reranker=RERANK_MODEL if rerank else None, embedding=MODEL_NAME, index=index)
+    return RetrievalConfig(
+        mode=mode,
+        top_k=top_k,
+        candidates=candidates,
+        rrf_k=rrf_k,  # type: ignore[arg-type]
+        reranker=RERANK_MODEL if rerank else None,
+        embedding=MODEL_NAME,
+        index=index,
+    )
 
 
 def server_parameters(scenario: str, config: RetrievalConfig, qdrant_url: str | None = None) -> StdioServerParameters:
     """The trusted launch command for ``config``: this interpreter, a fixed module and argument list, no shell. The
     child gets the SDK's minimal environment plus only what retrieval needs (never an API key)."""
-    args = ["-m", "ledger_wizard.mcp_retrieval", "serve", "--scenario", scenario, "--mode", config.mode, "--top-k",
-            str(config.top_k), "--candidates", str(config.candidates), "--rrf-k", str(config.rrf_k), "--index",
-            config.index]
+    args = [
+        "-m",
+        "ledger_wizard.mcp_retrieval",
+        "serve",
+        "--scenario",
+        scenario,
+        "--mode",
+        config.mode,
+        "--top-k",
+        str(config.top_k),
+        "--candidates",
+        str(config.candidates),
+        "--rrf-k",
+        str(config.rrf_k),
+        "--index",
+        config.index,
+    ]
     args += [] if config.reranker else ["--no-rerank"]
     args += ["--qdrant-url", qdrant_url] if qdrant_url else []
     env = {"PYTHONIOENCODING": "utf-8", "HF_HUB_OFFLINE": "1"}
@@ -86,8 +114,11 @@ def _text(contents: list[Any]) -> str:
 
 
 def _differences(actual: RetrievalConfig, expected: RetrievalConfig) -> str:
-    return "; ".join(f"{k}: server {getattr(actual, k)!r}, expected {v!r}"
-                     for k, v in expected.model_dump().items() if getattr(actual, k) != v)
+    return "; ".join(
+        f"{k}: server {getattr(actual, k)!r}, expected {v!r}"
+        for k, v in expected.model_dump().items()
+        if getattr(actual, k) != v
+    )
 
 
 class McpRetrieval:
@@ -97,8 +128,9 @@ class McpRetrieval:
 
     name = "mcp (stdio)"
 
-    def __init__(self, target: Any, scenario: Scenario, expected: RetrievalConfig,
-                 timeout_s: float = DEFAULT_TIMEOUT_S):
+    def __init__(
+        self, target: Any, scenario: Scenario, expected: RetrievalConfig, timeout_s: float = DEFAULT_TIMEOUT_S
+    ):
         self.target, self.scenario, self.expected, self.timeout_s = target, scenario, expected, timeout_s
         self.calls: list[dict[str, Any]] = []
         self.connection: dict[str, Any] = {}
@@ -112,10 +144,13 @@ class McpRetrieval:
         self._portal = self._portal_cm.__enter__()
         try:
             self._client_cm = self._portal.wrap_async_context_manager(
-                Client(self.target, read_timeout_seconds=self.timeout_s))
+                Client(self.target, read_timeout_seconds=self.timeout_s)
+            )
             self.client = self._client_cm.__enter__()  # spawns the server and negotiates the protocol
-            self.connection = {"protocol_version": self.client.protocol_version,
-                               "server": getattr(self.client.server_info, "name", None)}
+            self.connection = {
+                "protocol_version": self.client.protocol_version,
+                "server": getattr(self.client.server_info, "name", None),
+            }
         except Exception as exc:  # reported by preflight(): no model call follows. The SDK has already ended a
             self._client_cm = None  # subprocess that started but failed discovery (tests check this).
             self.error = f"could not connect: {type(exc).__name__}: {exc}"
@@ -162,7 +197,7 @@ class McpRetrieval:
             self.info = self._resource(SCENARIO_URI, ScenarioInfo)
             if self.info.scenario != self.scenario.name:
                 raise McpContractError(f"server is bound to {self.info.scenario!r}, not {self.scenario.name!r}")
-            if self.info.doc_types != sorted({d.doc_type for d in self.scenario.documents if d.doc_type}):
+            if self.info.doc_types != document_types(self.scenario):
                 raise McpContractError("server reports other document types than the scenario has")
             if mismatch := _differences(self.info.config, self.expected):
                 raise McpContractError(f"configuration mismatch: {mismatch}")
@@ -205,13 +240,36 @@ class McpRetrieval:
             raise McpContractError(f"invalid MCP search result: {exc}") from exc
         entry |= {"status": "ok", "hits": [h.chunk.chunk_id for h in result.hits]}
         return RetrievalResult(
-            result.config.mode, result.reranked,
-            [RankedHit(SearchHit(h.chunk.retriever_score, h.chunk.scenario_id, h.chunk.doc_id, h.chunk.doc_type,
-                                 h.chunk.chunk_index, h.chunk.char_start, h.chunk.char_end, h.chunk.text,
-                                 h.chunk.token_count),
-                       h.rank, h.score, h.dense_rank, h.dense_score, h.bm25_rank, h.bm25_score, h.rrf_score,
-                       h.rerank_score) for h in result.hits],
-            result.candidates, result.timings_ms, result.notes)
+            result.config.mode,
+            result.reranked,
+            [
+                RankedHit(
+                    SearchHit(
+                        h.chunk.retriever_score,
+                        h.chunk.scenario_id,
+                        h.chunk.doc_id,
+                        h.chunk.doc_type,
+                        h.chunk.chunk_index,
+                        h.chunk.char_start,
+                        h.chunk.char_end,
+                        h.chunk.text,
+                        h.chunk.token_count,
+                    ),
+                    h.rank,
+                    h.score,
+                    h.dense_rank,
+                    h.dense_score,
+                    h.bm25_rank,
+                    h.bm25_score,
+                    h.rrf_score,
+                    h.rerank_score,
+                )
+                for h in result.hits
+            ],
+            result.candidates,
+            result.timings_ms,
+            result.notes,
+        )
 
     def _validate(self, structured: Any, query: str, doc_type: str | None) -> SearchResult:
         if structured is None:
@@ -235,6 +293,6 @@ class McpRetrieval:
                 raise McpContractError(f"chunk {c.chunk_id} does not match the document type")
             if c.chunk_id != chunk_id(c.scenario_id, c.doc_id, c.chunk_index):
                 raise McpContractError(f"chunk {c.chunk_id} has an inconsistent identity")
-            if not c.char_start < c.char_end <= len(doc.text) or doc.text[c.char_start:c.char_end] != c.text:
+            if not c.char_start < c.char_end <= len(doc.text) or doc.text[c.char_start : c.char_end] != c.text:
                 raise McpContractError(f"chunk {c.chunk_id} text does not match the document at its offsets")
         return r

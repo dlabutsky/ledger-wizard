@@ -46,7 +46,9 @@ def test_recorded_run_replays_identically(name, trace_dir):
     assert replayed.replay.status == "exact"
     assert replayed.ledger_status == original.ledger_status
     assert replayed.balances == original.balances
-    assert [r.model_dump() for r in replayed.bank_reconciliation] == [r.model_dump() for r in original.bank_reconciliation]
+    assert [r.model_dump() for r in replayed.bank_reconciliation] == [
+        r.model_dump() for r in original.bank_reconciliation
+    ]
     assert replay_main([str(path)]) == 0
 
 

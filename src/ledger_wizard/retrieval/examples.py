@@ -19,10 +19,13 @@ class ExampleQuery:
 
 
 EXAMPLES = (
-    ExampleQuery("a_normal", "How much did the customer pay towards the consulting bill, and what is still "
-                 "outstanding?", "D004",
-                 "Known miss: dense retrieval ranks the remittance advice 3rd, behind both invoices. "
-                 "Kept as a baseline for BM25, hybrid search and reranking."),
+    ExampleQuery(
+        "a_normal",
+        "How much did the customer pay towards the consulting bill, and what is still outstanding?",
+        "D004",
+        "Known miss: dense retrieval ranks the remittance advice 3rd, behind both invoices. "
+        "Kept as a baseline for BM25, hybrid search and reranking.",
+    ),
     ExampleQuery("a_normal", "price offer for office furniture that is not a bill", "D005"),
     ExampleQuery("a_normal", "monthly charge for computer maintenance from the IT vendor", "D001"),
     ExampleQuery("b_duplicate", "confirmation that the bank carried out the transfer to the consultant", "D002"),

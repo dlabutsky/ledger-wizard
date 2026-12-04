@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="960" viewBox="0 0 1200 960" role="img" aria-labelledby="t d" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<title id="t">LedgerWizard system architecture</title>
+<desc id="d">Documents feed an accounting agent and a retrieval index. Claude proposes entries, writes searches and answers; deterministic code validates, posts, checks citations and decides publication. Every model call is recorded for offline replay.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6e7781"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="1199" height="959" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="40" y="48" font-size="22" font-weight="700" fill="#1f2328" text-anchor="start">LedgerWizard: system architecture</text>
+<text x="40" y="72" font-size="13.5" font-weight="normal" fill="#57606a" text-anchor="start">An LLM proposes; deterministic code decides; every recorded run can be replayed.</text>
+<rect x="40" y="93" width="16" height="13" rx="3" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="62" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">LLM decision</text>
+<rect x="149.2" y="93" width="16" height="13" rx="3" fill="#dbeafe" stroke="#2563eb"/>
+<text x="171.2" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">deterministic code</text>
+<rect x="298.0" y="93" width="16" height="13" rx="3" fill="#dcfce7" stroke="#16a34a"/>
+<text x="320.0" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">persistent state</text>
+<rect x="433.6" y="93" width="16" height="13" rx="3" fill="#ffedd5" stroke="#ea580c" stroke-dasharray="4 3"/>
+<text x="455.6" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">separate process</text>
+<rect x="569.2" y="93" width="16" height="13" rx="3" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="591.2" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">presentation</text>
+<path d="M440,138 A160.0,8 0 0 1 760,138 V184 A160.0,8 0 0 1 440,184 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<path d="M440,138 A160.0,8 0 0 0 760,138" fill="none" stroke="#16a34a" stroke-width="1.5"/>
+<text x="600.0" y="160.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Scenario documents</text>
+<text x="600.0" y="178.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">and accounting context</text>
+<rect x="40" y="220" width="340" height="340" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="56" y="244" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">ACCOUNTING AGENT</text>
+<rect x="70" y="262" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="210.0" y="289.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Bounded agent loop</text>
+<text x="210.0" y="307.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">3 strict tools, configurable limits</text>
+<rect x="70" y="362" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="210.0" y="389.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Deterministic validation</text>
+<text x="210.0" y="407.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">sets every entry status</text>
+<rect x="70" y="462" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="210.0" y="489.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Provisional ledger</text>
+<text x="210.0" y="507.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">statements, bank reconciliation</text>
+<path d="M210,324 V358" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M210,424 V458" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="820" y="220" width="340" height="340" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="836" y="244" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">RETRIEVAL</text>
+<rect x="850" y="262" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="990.0" y="289.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Chunk, embed, index</text>
+<text x="990.0" y="307.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">token-aware, exact offsets</text>
+<path d="M850,368 A140.0,8 0 0 1 1130,368 V418 A140.0,8 0 0 1 850,418 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<path d="M850,368 A140.0,8 0 0 0 1130,368" fill="none" stroke="#16a34a" stroke-width="1.5"/>
+<text x="990.0" y="392.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Qdrant</text>
+<text x="990.0" y="410.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">one collection, scenario-scoped</text>
+<rect x="850" y="462" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="990.0" y="489.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Dense + BM25, RRF</text>
+<text x="990.0" y="507.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">optional cross-encoder rerank</text>
+<path d="M990,324 V356" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M990,426 V458" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="440" y="330" width="320" height="74" rx="37.0" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="600.0" y="354.0" font-size="14.5" font-weight="600" fill="#1e1b4b" text-anchor="middle">Claude (Anthropic API)</text>
+<text x="600.0" y="372.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">proposes entries, writes searches,</text>
+<text x="600.0" y="390.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">answers</text>
+<text x="600" y="426" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="middle" font-style="italic">or a scripted stand-in in mock mode</text>
+<path d="M520,192 C460,230 300,220 230,258" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M680,192 C740,230 900,220 970,258" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M350,292 C400,300 410,350 436,360" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<rect x="850" y="600" width="280" height="62" rx="8" fill="#ffedd5" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="990.0" y="627.0" font-size="14.5" font-weight="600" fill="#431407" text-anchor="middle">MCP retrieval server</text>
+<text x="990.0" y="645.0" font-size="12.5" font-weight="normal" fill="#431407" text-anchor="middle">stdio subprocess, read-only</text>
+<path d="M1080,524 V596" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="1072" y="552" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">same retrieval code,</text>
+<text x="1072" y="567" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">separate process</text>
+<rect x="500" y="700" width="660" height="170" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="516" y="724" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">QUESTION ANSWERING</text>
+<rect x="525" y="744" width="270" height="92" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="660.0" y="777.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">RAG pipelines</text>
+<text x="660.0" y="795.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">dispatch.answer: standard, agentic,</text>
+<text x="660.0" y="813.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">LangGraph, multi-agent review</text>
+<rect x="815" y="744" width="160" height="92" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="895.0" y="777.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Citation checks</text>
+<text x="895.0" y="795.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">structural, against</text>
+<text x="895.0" y="813.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">delivered evidence</text>
+<path d="M995,752 A72.5,8 0 0 1 1140,752 V828 A72.5,8 0 0 1 995,828 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<path d="M995,752 A72.5,8 0 0 0 1140,752" fill="none" stroke="#16a34a" stroke-width="1.5"/>
+<text x="1067.5" y="780.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Threads</text>
+<text x="1067.5" y="798.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">SQLite</text>
+<text x="1067.5" y="816.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">checkpoints</text>
+<path d="M795,790 H811" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M795,820 C860,880 980,880 1040,840" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M600,404 V740" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<path d="M900,524 C880,600 760,650 730,740" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="745" y="650" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">ranked chunks</text>
+<path d="M900,662 C880,700 820,710 790,740" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="880" y="690" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">validated results</text>
+<rect x="70" y="600" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="210.0" y="627.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Recording, replay, parity</text>
+<text x="210.0" y="645.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">usage, optional tracing</text>
+<path d="M70,708 A140.0,8 0 0 1 350,708 V758 A140.0,8 0 0 1 70,758 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+<path d="M70,708 A140.0,8 0 0 0 350,708" fill="none" stroke="#16a34a" stroke-width="1.5"/>
+<text x="210.0" y="732.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Reports, traces, spans</text>
+<text x="210.0" y="750.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">~/.ledgerwizard (outside Git)</text>
+<path d="M210,662 V696" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M70,293 C30,300 30,620 66,628" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="28" y="452" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">live traces;</text>
+<text x="28" y="467" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">evaluation recorder</text>
+<path d="M525,800 C440,800 420,640 354,632" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<rect x="70" y="830" width="410" height="56" rx="8" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.5"/>
+<text x="275.0" y="854.0" font-size="14.5" font-weight="600" fill="#111827" text-anchor="middle">Streamlit app: app.py + ui/</text>
+<text x="275.0" y="872.0" font-size="12.5" font-weight="normal" fill="#111827" text-anchor="middle">presentation only</text>
+<path d="M350,500 C420,520 430,700 420,826" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M895,836 C895,920 520,930 480,872" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="40" y="930" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start">Layers: domain ← accounting ← agent ← workflow ← ui ← app.py. retrieval never imports accounting or the agent; only agent/llm.py imports the Anthropic SDK.</text>
+</svg>

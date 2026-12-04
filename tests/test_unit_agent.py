@@ -43,9 +43,13 @@ def test_read_documents_already_sent_is_not_an_error(books):
 
 def test_get_accounting_context_lists_everything(books):
     text = tools.get_accounting_context(books.context)
-    for part in ("company: Test GmbH; currency: EUR; period: 2026-01-01..2026-03-31",
-                 "1000 | Bank | bank", "1000 5000.00; 3000 -5000.00",
-                 "supplier_payment (settlement): ap / bank", "- One entry per economic event."):
+    for part in (
+        "company: Test GmbH; currency: EUR; period: 2026-01-01..2026-03-31",
+        "1000 | Bank | bank",
+        "1000 5000.00; 3000 -5000.00",
+        "supplier_payment (settlement): ap / bank",
+        "- One entry per economic event.",
+    ):
         assert part in text
 
 
@@ -63,8 +67,11 @@ def test_submit_proposal_accepts_empty_and_review_only(books):
 
 def test_submit_proposal_rejects_with_errors_and_review_flags(books):
     bad = invoice_entry(entry_id="E3", currency="USD")
-    r = tools.submit_proposal(books.context, books.documents,
-                              {"entries": [bad, invoice_entry(entry_id="E4", confidence="low", document_ref="X")]})
+    r = tools.submit_proposal(
+        books.context,
+        books.documents,
+        {"entries": [bad, invoice_entry(entry_id="E4", confidence="low", document_ref="X")]},
+    )
     assert not r.accepted and r.report is not None
     assert r.content.startswith("REJECTED. Fix these errors")
     errors, reviews = r.content.split("Review flags (no fix required):\n")
@@ -76,8 +83,9 @@ def test_submit_proposal_rejects_errors_without_review_section(books):
     assert not r.accepted and "Review flags" not in r.content
 
 
-@pytest.mark.parametrize("account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)",
-                                     "1000 ", "2000"])
+@pytest.mark.parametrize(
+    "account", ["Alpine Bank business current account (EUR)", "1000 Business current account (EUR)", "1000 ", "2000"]
+)
 def test_submit_proposal_rejects_bank_claim_without_exact_bank_code(books, account):
     """Live-run regression: descriptive account names in bank_balances must be rejected at submission."""
     raw = good_proposal_dict()
@@ -115,13 +123,15 @@ def test_tool_schemas_require_codes_and_explain_issue_semantics():
 
 
 def test_system_prompt_clarifies_codes_and_issue_semantics():
-    for rule in ("never an account name or description",
-                 "Issues are only for unresolved problems that need human action",
-                 "normal outstanding receivables or payables, correct partial payments",
-                 "Put such remarks in summary or explanation",
-                 "every listed entry is held back from the ledger",
-                 "If you omit the disputed transaction, leave entry_ids empty",
-                 "account = the bank account's code"):
+    for rule in (
+        "never an account name or description",
+        "Issues are only for unresolved problems that need human action",
+        "normal outstanding receivables or payables, correct partial payments",
+        "Put such remarks in summary or explanation",
+        "every listed entry is held back from the ledger",
+        "If you omit the disputed transaction, leave entry_ids empty",
+        "account = the bank account's code",
+    ):
         assert rule in SYSTEM_PROMPT
     assert "1000" not in SYSTEM_PROMPT and "Alpine" not in SYSTEM_PROMPT  # no scenario-specific answers
 
@@ -189,11 +199,18 @@ def call(name, input=None, id="t"):
 
 def reply(*content, stop="tool_use", tokens=(10, 2)):
     """A real SDK Message, as the live client returns."""
-    return Message.model_validate({
-        "id": "msg_fake", "type": "message", "role": "assistant", "model": "fake-model", "content": list(content),
-        "stop_reason": stop, "stop_sequence": None,
-        "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1]},
-    })
+    return Message.model_validate(
+        {
+            "id": "msg_fake",
+            "type": "message",
+            "role": "assistant",
+            "model": "fake-model",
+            "content": list(content),
+            "stop_reason": stop,
+            "stop_sequence": None,
+            "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1]},
+        }
+    )
 
 
 class FakeClient:
@@ -254,7 +271,13 @@ def test_loop_sends_prompt_task_and_tools(books):
 def test_loop_completes_on_accepted_submit_and_accounts_usage(books):
     r, client, tb = run(
         books,
-        reply(text("Reading."), text("  "), call("get_accounting_context", id="a"), call("read_documents", id="b"), tokens=(100, 10)),
+        reply(
+            text("Reading."),
+            text("  "),
+            call("get_accounting_context", id="a"),
+            call("read_documents", id="b"),
+            tokens=(100, 10),
+        ),
         reply(call("submit_proposal", id="c"), tokens=(200, 20)),
         outcomes={"submit_proposal": ACCEPT, "read_documents": ToolOutcome("bad", is_error=True)},
     )
@@ -262,7 +285,10 @@ def test_loop_completes_on_accepted_submit_and_accounts_usage(books):
     assert (r.input_tokens, r.output_tokens, r.est_cost_usd) == (300, 30, S.estimate_cost(300, 30))
     assert r.model_text == ["Reading."]
     assert [(c.name, c.is_error, c.iteration) for c in r.tool_calls] == [
-        ("get_accounting_context", False, 1), ("read_documents", True, 1), ("submit_proposal", False, 2)]
+        ("get_accounting_context", False, 1),
+        ("read_documents", True, 1),
+        ("submit_proposal", False, 2),
+    ]
     results = client.requests[1]["messages"][-1]
     assert results["role"] == "user"
     assert [(x["tool_use_id"], x["is_error"]) for x in results["content"]] == [("a", False), ("b", True)]
@@ -270,12 +296,18 @@ def test_loop_completes_on_accepted_submit_and_accounts_usage(books):
 
 
 def test_loop_records_raw_responses_latency_and_timing(books):
-    r, _, _ = run(books, reply(text("Reading."), call("read_documents", id="a"), tokens=(100, 10)),
-                  reply(call("submit_proposal", id="c"), tokens=(200, 20)), outcomes={"submit_proposal": ACCEPT})
+    r, _, _ = run(
+        books,
+        reply(text("Reading."), call("read_documents", id="a"), tokens=(100, 10)),
+        reply(call("submit_proposal", id="c"), tokens=(200, 20)),
+        outcomes={"submit_proposal": ACCEPT},
+    )
     assert [c.iteration for c in r.model_calls] == [1, 2]
     first = r.model_calls[0].response
-    assert first["content"] == [{"type": "text", "text": "Reading."},
-                                {"type": "tool_use", "id": "a", "name": "read_documents", "input": {}}]
+    assert first["content"] == [
+        {"type": "text", "text": "Reading."},
+        {"type": "tool_use", "id": "a", "name": "read_documents", "input": {}},
+    ]
     assert first["stop_reason"] == "tool_use" and first["usage"]["input_tokens"] == 100
     assert r.model_calls[1].response["usage"]["output_tokens"] == 20
     assert all(c.latency_ms >= 0 for c in r.model_calls) and r.duration_ms >= 0
@@ -289,24 +321,35 @@ def test_loop_records_no_model_call_for_api_error(books):
 
 
 def test_loop_skips_calls_after_acceptance_in_same_response(books):
-    r, _, tb = run(books, reply(call("submit_proposal", id="1"), call("submit_proposal", id="2"),
-                                call("read_documents", id="3")),
-                   outcomes={"submit_proposal": [ACCEPT, REJECT]})
+    r, _, tb = run(
+        books,
+        reply(call("submit_proposal", id="1"), call("submit_proposal", id="2"), call("read_documents", id="3")),
+        outcomes={"submit_proposal": [ACCEPT, REJECT]},
+    )
     assert tb.executed == ["submit_proposal"]
     assert [c.output.startswith("not executed") for c in r.tool_calls] == [False, True, True]
     assert r.termination == "completed" and r.submit_rejections == 0 and r.proposal.summary == "attempt 1"
 
 
 def test_loop_rejection_then_acceptance_in_same_response(books):
-    r, _, _ = run(books, reply(call("submit_proposal", id="1"), call("submit_proposal", id="2")),
-                  outcomes={"submit_proposal": [REJECT, ACCEPT]})
+    r, _, _ = run(
+        books,
+        reply(call("submit_proposal", id="1"), call("submit_proposal", id="2")),
+        outcomes={"submit_proposal": [REJECT, ACCEPT]},
+    )
     assert r.termination == "completed" and r.submit_rejections == 1
 
 
 def test_loop_retry_limit_ends_unresolved_with_last_attempt(books):
     s = Settings(max_submit_retries=1)
-    r, client, _ = run(books, reply(call("submit_proposal")), reply(call("submit_proposal")), reply(call("submit_proposal")),
-                       outcomes={"submit_proposal": [REJECT, REJECT, REJECT]}, settings=s)
+    r, client, _ = run(
+        books,
+        reply(call("submit_proposal")),
+        reply(call("submit_proposal")),
+        reply(call("submit_proposal")),
+        outcomes={"submit_proposal": [REJECT, REJECT, REJECT]},
+        settings=s,
+    )
     assert (r.termination, r.submit_rejections, r.api_calls) == ("unresolved", 2, 2)
     assert not r.accepted and r.proposal.summary == "attempt 2" and len(client.replies) == 1
 
@@ -317,8 +360,12 @@ def test_loop_iteration_limit(books):
 
 
 def test_loop_token_budget_checked_before_each_call(books):
-    r, client, _ = run(books, reply(call("read_documents"), tokens=(90, 10)), reply(call("read_documents")),
-                       settings=Settings(token_budget=100))
+    r, client, _ = run(
+        books,
+        reply(call("read_documents"), tokens=(90, 10)),
+        reply(call("read_documents")),
+        settings=Settings(token_budget=100),
+    )
     assert (r.termination, r.api_calls) == ("budget_exhausted", 1) and len(client.replies) == 1
 
 
@@ -343,8 +390,9 @@ def test_loop_recovers_after_nudge(books):
     assert r.termination == "completed"
 
 
-@pytest.mark.parametrize("stop, termination", [
-    ("max_tokens", "max_tokens"), ("refusal", "refusal"), ("pause_turn", "stopped:pause_turn")])
+@pytest.mark.parametrize(
+    "stop, termination", [("max_tokens", "max_tokens"), ("refusal", "refusal"), ("pause_turn", "stopped:pause_turn")]
+)
 def test_loop_other_stop_reasons(books, stop, termination):
     r, _, _ = run(books, reply(text("partial"), stop=stop))
     assert r.termination == termination and not r.accepted
@@ -354,11 +402,16 @@ def test_loop_other_stop_reasons(books, stop, termination):
 
 
 def test_scripted_client_builds_sdk_messages_and_snapshots_requests():
-    client = ScriptedClient([
-        {"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
-         "usage": {"input_tokens": 3, "output_tokens": 4}},
-        {"content": [{"type": "tool_use", "id": "t", "name": "read_documents", "input": {"doc_ids": []}}]},
-    ])
+    client = ScriptedClient(
+        [
+            {
+                "content": [{"type": "text", "text": "hi"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 3, "output_tokens": 4},
+            },
+            {"content": [{"type": "tool_use", "id": "t", "name": "read_documents", "input": {"doc_ids": []}}]},
+        ]
+    )
     messages = [{"role": "user", "content": "x"}]
     first = client.create(messages=messages, system="s")
     messages.append({"role": "assistant", "content": "later"})
@@ -396,9 +449,13 @@ def test_live_client_request_with_thinking_disabled_and_low_effort(sdk):
     out = client.create(system="sys", messages=[{"role": "user", "content": "q"}], tools=TOOL_SCHEMAS)
     sdk.assert_called_once_with()
     sdk.return_value.messages.create.assert_called_once_with(
-        model="claude-haiku-5-5", max_tokens=2048, system="sys",
-        messages=[{"role": "user", "content": "q"}], tools=TOOL_SCHEMAS,
-        thinking={"type": "disabled"}, output_config={"effort": "low"},
+        model="claude-haiku-5-5",
+        max_tokens=2048,
+        system="sys",
+        messages=[{"role": "user", "content": "q"}],
+        tools=TOOL_SCHEMAS,
+        thinking={"type": "disabled"},
+        output_config={"effort": "low"},
     )
     assert out is sdk.return_value.messages.create.return_value and client.model == "claude-haiku-5-5"
 
@@ -432,7 +489,11 @@ def test_live_client_sends_between_tools_exactly_for_sonnet_5_5(sdk):
     client.create(system="s", messages=[], tools=[])
     kwargs = sdk.return_value.messages.create.call_args.kwargs
     assert (kwargs["thinking"], kwargs["output_config"], kwargs["model"], kwargs["max_tokens"]) == (
-        {"type": "between_tools"}, {"effort": "medium"}, "claude-sonnet-5-5", 512)
+        {"type": "between_tools"},
+        {"effort": "medium"},
+        "claude-sonnet-5-5",
+        512,
+    )
     assert "tool_choice" not in kwargs
 
 

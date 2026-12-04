@@ -59,13 +59,12 @@ from langgraph.graph import END
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Overwrite, interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from qdrant_client import QdrantClient
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
-from ledger_wizard.ingestion import Scenario
-from ledger_wizard.rag.agentic import AgentConfig, AgenticMockClient, preflight_error, task_message
+from ledger_wizard.ingestion import Scenario, document_types
+from ledger_wizard.rag.agentic import AgentConfig, AgenticMockClient, task_message
 from ledger_wizard.rag.graph_state import result_from_json, result_to_json
 from ledger_wizard.rag.langgraph_agentic import (
     AgentState,
@@ -74,18 +73,16 @@ from ledger_wizard.rag.langgraph_agentic import (
     RetrievalBackend,
     _result,
     _with_backend,
-    backend_config_error,
     graph_builder,
     make_deps,
     recursion_backstop,
+    retrieval_preflight,
     stream_graph,
     turn_state,
 )
-from ledger_wizard.rag.pipeline import Generation
+from ledger_wizard.rag.pipeline import Generation, elapsed_ms
 from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 STATE_FORMAT = "ledgerwizard.conversation/2"  # bump when the checkpointed state changes shape
 DB_ENV = "LEDGERWIZARD_MEMORY_DB"
@@ -98,10 +95,12 @@ PUBLISHED = ("approved", "completed")
 SOURCE_FIELDS = ("state_format", "scenario", "documents", "context")  # what a review decision must still match
 RECOVERY_STEPS = 10  # finalize, record_run, then publish or human_review: enough to end a turn without the agent
 THREAD_ID = re.compile(r"^[0-9a-f]{32}$")
-HISTORY_HEADER = ("CONVERSATION HISTORY (earlier questions in this conversation and their published answers, oldest "
-                  "first, as JSON). Use it only to understand what the current question refers to. It is NOT evidence: "
-                  "never cite it, and support every fact in your answer with excerpts retrieved for the current "
-                  "question.\n")
+HISTORY_HEADER = (
+    "CONVERSATION HISTORY (earlier questions in this conversation and their published answers, oldest "
+    "first, as JSON). Use it only to understand what the current question refers to. It is NOT evidence: "
+    "never cite it, and support every fact in your answer with excerpts retrieved for the current "
+    "question.\n"
+)
 TurnStatus = Literal["paused", "approved", "rejected", "failed", "completed", "interrupted"]
 
 
@@ -162,17 +161,11 @@ class HumanDecision(BaseModel):
 
 @dataclass(frozen=True)
 class ThreadConfig:
-    """How every turn of a thread runs; part of the thread binding."""
+    """How every turn of a thread runs besides retrieval (the ``Retrieval`` passed in): agent limits and the
+    generation mode. Both are part of the thread binding."""
 
-    mode: str = "hybrid"
-    top_k: int = 5
-    candidates: int = 20
-    rrf_k: int = 60
-    reranker: str | None = None  # reranker model name, or None for no reranking
     agent: AgentConfig = AgentConfig()
     generation: Generation = "mock"
-    chunking: ChunkingConfig = ChunkingConfig()
-    collection: str = COLLECTION
 
 
 @dataclass
@@ -261,8 +254,9 @@ def thread_lock(saver: BaseCheckpointSaver, thread_id: str) -> Iterator[None]:
     with _LOCKS_GUARD:
         lock = _THREAD_LOCKS.setdefault(key, threading.Lock())
     if not lock.acquire(blocking=False):
-        raise ConcurrentOperationError("another operation on this conversation is still running; reload it and try "
-                                       "again when it has finished")
+        raise ConcurrentOperationError(
+            "another operation on this conversation is still running; reload it and try again when it has finished"
+        )
     try:
         yield
     finally:
@@ -285,8 +279,16 @@ def remember(history: list[dict[str, Any]], turn: int, question: str, answer: st
     """Append one published answer and apply the bounds: the last ``MEMORY_TURNS`` pairs, clipped, and the rendered
     ``history_block`` at most ``MEMORY_CHARS`` characters (oldest pairs dropped first; a pair that cannot fit even
     alone, e.g. because escaping expands it, is not remembered)."""
-    items = (history + [{"turn": turn, "question": _clip(question, MEMORY_QUESTION_CHARS),
-                         "answer": _clip(answer, MEMORY_ANSWER_CHARS)}])[-MEMORY_TURNS:]
+    items = (
+        history
+        + [
+            {
+                "turn": turn,
+                "question": _clip(question, MEMORY_QUESTION_CHARS),
+                "answer": _clip(answer, MEMORY_ANSWER_CHARS),
+            }
+        ]
+    )[-MEMORY_TURNS:]
     while len(history_block(items)) > MEMORY_CHARS:
         items = items[1:]
     return items
@@ -298,20 +300,50 @@ def _sha(value: Any) -> str:
 
 def source_binding(scenario: Scenario) -> dict[str, Any]:
     """The part of a binding that describes the inputs: scenario, document and context fingerprints, state format."""
-    return {"state_format": STATE_FORMAT, "scenario": scenario.name,
-            "documents": _sha([[d.doc_id, d.doc_type, d.text] for d in scenario.documents]),
-            "context": _sha(scenario.context.model_dump(mode="json"))}
+    return {
+        "state_format": STATE_FORMAT,
+        "scenario": scenario.name,
+        "documents": _sha([[d.doc_id, d.doc_type, d.text] for d in scenario.documents]),
+        "context": _sha(scenario.context.model_dump(mode="json")),
+    }
 
 
-def thread_binding(scenario: Scenario, config: ThreadConfig, settings: Settings) -> dict[str, Any]:
+def recorded_retrieval(recorded: dict[str, Any]) -> Retrieval:
+    """A thread's recorded retrieval settings, without services: a review decision never retrieves."""
+    settings = RetrievalSettings(
+        recorded["mode"],
+        recorded["top_k"],
+        recorded["candidates"],
+        recorded["rrf_k"],
+        ChunkingConfig(**recorded["chunking"]),
+        recorded["collection"],
+    )
+    return Retrieval(None, None, recorded["reranker"], settings)  # type: ignore[arg-type]
+
+
+def thread_binding(
+    scenario: Scenario, retrieval: Retrieval, config: ThreadConfig, settings: Settings
+) -> dict[str, Any]:
     """What a thread's checkpoints are only valid for; recomputed and compared before every follow-up."""
+    r = retrieval.settings
     return source_binding(scenario) | {
-        "retrieval": {"mode": config.mode, "top_k": config.top_k, "candidates": config.candidates,
-                      "rrf_k": config.rrf_k, "reranker": config.reranker, "chunking": asdict(config.chunking),
-                      "collection": config.collection},
+        "retrieval": {
+            "mode": r.mode,
+            "top_k": r.top_k,
+            "candidates": r.candidates,
+            "rrf_k": r.rrf_k,
+            "reranker": retrieval.reranker_name,
+            "chunking": asdict(r.chunking),
+            "collection": r.collection,
+        },
         "agent": asdict(config.agent),
-        "model": {"generation": config.generation, "model": settings.model, "max_tokens": settings.max_tokens,
-                  "thinking": settings.thinking, "effort": settings.effort},
+        "model": {
+            "generation": config.generation,
+            "model": settings.model,
+            "max_tokens": settings.max_tokens,
+            "thinking": settings.thinking,
+            "effort": settings.effort,
+        },
     }
 
 
@@ -322,16 +354,20 @@ def _check_binding(stored: dict[str, Any], current: dict[str, Any], fields: tupl
         if a == b:
             continue
         if isinstance(a, dict) and isinstance(b, dict):
-            changes += [f"{k}.{s}: {a.get(s)!r} → {b.get(s)!r}" for s in sorted(a.keys() | b.keys())
-                        if a.get(s) != b.get(s)]
+            changes += [
+                f"{k}.{s}: {a.get(s)!r} → {b.get(s)!r}" for s in sorted(a.keys() | b.keys()) if a.get(s) != b.get(s)
+            ]
         else:
             changes.append(f"{k} changed" if k in ("documents", "context") else f"{k}: {a!r} → {b!r}")
     if changes:
-        advice = ("The scenario files or the stored format changed since this conversation started: start a new "
-                  "conversation." if any(c.split(":")[0].split(" ")[0] in SOURCE_FIELDS for c in changes) else
-                  "Switch back to the conversation's own settings or start a new conversation.")
-        raise IncompatibleThreadError(f"This conversation cannot continue with the current inputs ("
-                                      f"{'; '.join(changes)}). {advice}")
+        advice = (
+            "The scenario files or the stored format changed since this conversation started: start a new conversation."
+            if any(c.split(":")[0].split(" ")[0] in SOURCE_FIELDS for c in changes)
+            else "Switch back to the conversation's own settings or start a new conversation."
+        )
+        raise IncompatibleThreadError(
+            f"This conversation cannot continue with the current inputs ({'; '.join(changes)}). {advice}"
+        )
 
 
 # ----------------------------------------------------------------------------------- graph nodes
@@ -339,31 +375,57 @@ def _check_binding(stored: dict[str, Any], current: dict[str, Any], fields: tupl
 
 def publishable(verdict: dict[str, Any] | None) -> bool:
     """Deterministic gate: a model-submitted answer whose citation checks passed (or that cites nothing)."""
-    return bool(verdict) and verdict["outcome"] in PUBLISHABLE and verdict["citation_state"] in ("verified",
-                                                                                               "no_citations")
+    return (
+        bool(verdict)
+        and verdict["outcome"] in PUBLISHABLE
+        and verdict["citation_state"] in ("verified", "no_citations")
+    )
 
 
 def review_payload(state: ConversationState) -> dict[str, Any]:
     """What the reviewer sees; pure, so the re-executed node on resume rebuilds exactly the same payload."""
     answer, verdict = state["answer"], state["verdict"]
     cited = {c["chunk_id"] for c in answer["citations"]}
-    content = {"thread_id": state["thread_id"], "turn": state["turn"], "question": state["question"],
-               "candidate": answer, "verdict": verdict}
+    content = {
+        "thread_id": state["thread_id"],
+        "turn": state["turn"],
+        "question": state["question"],
+        "candidate": answer,
+        "verdict": verdict,
+    }
     return content | {
         "review_id": _sha(content),
-        "excerpts": [{"label": s["label"], "chunk_id": s["chunk_id"], "doc_id": s["doc_id"], "text": s["text"]}
-                     for s in state["delivered"] if s["chunk_id"] in cited],
-        "searches": [{"number": s["number"], "query": s["query"], "doc_type": s["doc_type"], "status": s["status"],
-                      "delivered": s["delivered"]} for s in state["searches"]],
-        "usage": {"llm_calls": state["llm_calls"], "tool_calls": state["tool_calls"],
-                  "input_tokens": state["input_tokens"], "output_tokens": state["output_tokens"]},
+        "excerpts": [
+            {"label": s["label"], "chunk_id": s["chunk_id"], "doc_id": s["doc_id"], "text": s["text"]}
+            for s in state["delivered"]
+            if s["chunk_id"] in cited
+        ],
+        "searches": [
+            {
+                "number": s["number"],
+                "query": s["query"],
+                "doc_type": s["doc_type"],
+                "status": s["status"],
+                "delivered": s["delivered"],
+            }
+            for s in state["searches"]
+        ],
+        "usage": {
+            "llm_calls": state["llm_calls"],
+            "tool_calls": state["tool_calls"],
+            "input_tokens": state["input_tokens"],
+            "output_tokens": state["output_tokens"],
+        },
         "config": {k: state["binding"][k] for k in ("retrieval", "agent", "model")},
     }
 
 
 def _check_decision(decision: HumanDecision, payload: dict[str, Any]) -> None:
-    if (decision.thread_id, decision.turn, decision.review_id) != (payload["thread_id"], payload["turn"],
-                                                                    payload["review_id"]):
+    if (decision.thread_id, decision.turn, decision.review_id) != (
+        payload["thread_id"],
+        payload["turn"],
+        payload["review_id"],
+    ):
         raise ReviewConflictError("the decision is for a different conversation, turn or review")
 
 
@@ -376,10 +438,15 @@ def record_run(state: ConversationState, runtime: Runtime[GraphDeps]) -> dict[st
     s = deps.settings
     # ``recorded_at`` and the turn's trace ids let a later review decision report the human waiting time and link
     # its span to this turn (no span stays open while a human decides).
-    return {"candidate": {"result": result_to_json(r), "pricing": {"price_in_per_mtok": s.price_in_per_mtok,
-                                                                    "price_out_per_mtok": s.price_out_per_mtok},
-                          "recorded_at": dt.datetime.now(dt.UTC).isoformat(), "trace": telemetry.current_ids()},
-            "note": f"recorded the candidate ({r.outcome}, citations {r.citation_state})"}
+    return {
+        "candidate": {
+            "result": result_to_json(r),
+            "pricing": {"price_in_per_mtok": s.price_in_per_mtok, "price_out_per_mtok": s.price_out_per_mtok},
+            "recorded_at": dt.datetime.now(dt.UTC).isoformat(),
+            "trace": telemetry.current_ids(),
+        },
+        "note": f"recorded the candidate ({r.outcome}, citations {r.citation_state})",
+    }
 
 
 def route_review(state: ConversationState) -> str:
@@ -411,11 +478,21 @@ def publish(state: ConversationState) -> dict[str, Any]:
     history = state["history"]
     if published and verdict["outcome"] == "answered":
         history = remember(history, state["turn"], state["question"], state["answer"]["answer"])
-    record = {"turn": state["turn"], "question": state["question"], "status": status, "outcome": verdict["outcome"],
-              "citation_state": verdict["citation_state"], "reviewed": review is not None,
-              "reason": (review or {}).get("reason", "")}
-    return {"history": history, "turns": state["turns"] + [record], "turn_status": status,
-            "note": f"{status}: {'published' if published else 'not published'}; memory {len(history)} item(s)"}
+    record = {
+        "turn": state["turn"],
+        "question": state["question"],
+        "status": status,
+        "outcome": verdict["outcome"],
+        "citation_state": verdict["citation_state"],
+        "reviewed": review is not None,
+        "reason": (review or {}).get("reason", ""),
+    }
+    return {
+        "history": history,
+        "turns": state["turns"] + [record],
+        "turn_status": status,
+        "note": f"{status}: {'published' if published else 'not published'}; memory {len(history)} item(s)",
+    }
 
 
 def build_conversation_graph(checkpointer: BaseCheckpointSaver | None):
@@ -469,12 +546,10 @@ def _checkpoint_id(snap: Any) -> str:
 
 def _require_checkpoint(snap: Any, checkpoint_id: str | None) -> None:
     if checkpoint_id != _checkpoint_id(snap):
-        raise StaleCheckpointError("stale action: this conversation has changed since it was shown (checkpoint "
-                                   f"{checkpoint_id} is no longer the latest); reload it and try again")
-
-
-def _ms(started: float) -> float:
-    return round(1000 * (time.perf_counter() - started), 2)
+        raise StaleCheckpointError(
+            "stale action: this conversation has changed since it was shown (checkpoint "
+            f"{checkpoint_id} is no longer the latest); reload it and try again"
+        )
 
 
 def _turn(graph: Any, thread_id: str, events: list[dict[str, Any]], started: float) -> ThreadTurn:
@@ -482,9 +557,18 @@ def _turn(graph: Any, thread_id: str, events: list[dict[str, Any]], started: flo
     snap = _snapshot(graph, thread_id)
     v = snap.values
     status = "paused" if snap.interrupts else ("interrupted" if v["turn_status"] == "running" else v["turn_status"])
-    return ThreadTurn(thread_id, v["turn"], status, turn_result(v), status in PUBLISHED,
-                      snap.interrupts[0].value if snap.interrupts else None, _checkpoint_id(snap),
-                      list(v["history"]), list(events), _ms(started))
+    return ThreadTurn(
+        thread_id,
+        v["turn"],
+        status,
+        turn_result(v),
+        status in PUBLISHED,
+        snap.interrupts[0].value if snap.interrupts else None,
+        _checkpoint_id(snap),
+        list(v["history"]),
+        list(events),
+        elapsed_ms(started),
+    )
 
 
 def _run(graph: Any, graph_input: Any, thread_id: str, deps: GraphDeps, limit: int, state: dict[str, Any]) -> None:
@@ -507,41 +591,55 @@ def _run(graph: Any, graph_input: Any, thread_id: str, deps: GraphDeps, limit: i
 
 def _turn_attributes(turn: ThreadTurn, *args: Any, **kwargs: Any) -> dict[str, Any]:
     r = turn.result
-    return {"ledgerwizard__turn": turn.turn, "ledgerwizard__turn_status": turn.status,
-            "ledgerwizard__recorded": turn.recorded, "ledgerwizard__published": turn.published,
-            "ledgerwizard__outcome": r.outcome if r else None, "ledgerwizard__model_calls": r.llm_calls if r else None,
-            "error_type": "turn_failed" if turn.status in ("failed", "interrupted") else None}
+    return {
+        "ledgerwizard__turn": turn.turn,
+        "ledgerwizard__turn_status": turn.status,
+        "ledgerwizard__recorded": turn.recorded,
+        "ledgerwizard__published": turn.published,
+        "ledgerwizard__outcome": r.outcome if r else None,
+        "ledgerwizard__model_calls": r.llm_calls if r else None,
+        "error_type": "turn_failed" if turn.status in ("failed", "interrupted") else None,
+    }
 
 
 def _conversation_start(name: str) -> Any:
-    return lambda saver, thread_id, *a, **k: {"gen_ai__operation__name": "invoke_workflow",
-                                              "gen_ai__conversation__id": thread_id, "ledgerwizard__operation": name,
-                                              "ledgerwizard__review_mode": k.get("review")}
+    return lambda saver, thread_id, *a, **k: {
+        "gen_ai__operation__name": "invoke_workflow",
+        "gen_ai__conversation__id": thread_id,
+        "ledgerwizard__operation": name,
+        "ledgerwizard__review_mode": k.get("review"),
+    }
 
 
 @telemetry.instrument("invoke_workflow conversation_turn", start=_conversation_start("turn"), end=_turn_attributes)
 def ask_in_thread(
-    saver: BaseCheckpointSaver, thread_id: str, client: QdrantClient, embedder: Embedder, scenario: Scenario,
-    question: str, config: ThreadConfig, *, new: bool = False, checkpoint_id: str | None = None,
-    review: bool = False, reranker: Reranker | None = None, settings: Settings | None = None,
-    model_client: ModelClient | None = None, retrieval_backend: RetrievalBackend | None = None,
+    saver: BaseCheckpointSaver,
+    thread_id: str,
+    retrieval: Retrieval,
+    scenario: Scenario,
+    question: str,
+    config: ThreadConfig,
+    *,
+    new: bool = False,
+    checkpoint_id: str | None = None,
+    review: bool = False,
+    settings: Settings | None = None,
+    model_client: ModelClient | None = None,
+    retrieval_backend: RetrievalBackend | None = None,
     recursion_limit: int | None = None,
 ) -> ThreadTurn:
     """Run one question as the next turn of a thread. ``new=True`` starts the thread; a follow-up must pass the
     ``checkpoint_id`` the user continued from. With ``review=True`` a publishable answer pauses for a human decision
     (``decide_review``). Raises ``ConversationError`` subclasses when the thread is missing, already exists, has
     moved on, is busy, has a pending review or no longer matches its inputs. A failed retrieval preflight (or a
-    retrieval backend serving another configuration) records nothing and returns ``recorded=False``."""
+    retrieval backend serving another configuration) records nothing and returns ``recorded=False``. With a backend
+    (e.g. MCP), retrieval and reranking run behind it and ``retrieval`` may carry the reranker's name only."""
     started = time.perf_counter()
     settings = settings or Settings.from_env()
-    if retrieval_backend is not None:  # retrieval (and reranking) runs behind the backend, e.g. an MCP server
-        reranker = config.reranker  # type: ignore[assignment]
-    elif (reranker.model_name if reranker else None) != config.reranker:
-        raise ValueError("the reranker does not match ThreadConfig.reranker")
     if not new and checkpoint_id is None:
         raise ValueError("a follow-up must name the checkpoint the user continued from")
     graph = build_conversation_graph(saver)
-    binding = thread_binding(scenario, config, settings)
+    binding = thread_binding(scenario, retrieval, config, settings)
     with thread_lock(saver, thread_id):
         snap = _snapshot(graph, thread_id)
         exists = bool(snap.values)
@@ -553,34 +651,53 @@ def ask_in_thread(
             _require_checkpoint(snap, checkpoint_id)
             _check_binding(snap.values["binding"], binding)
             if snap.values["turn_status"] == "running":  # paused for review, or stopped mid-turn
-                raise ConversationError("the previous question is awaiting a human decision; approve or reject it "
-                                        "first" if snap.interrupts else
-                                        "the previous turn did not finish; start a new conversation")
+                raise ConversationError(
+                    "the previous question is awaiting a human decision; approve or reject it first"
+                    if snap.interrupts
+                    else "the previous turn did not finish; start a new conversation"
+                )
         previous = snap.values if exists else {"history": [], "turns": [], "turn": 0}
         if model_client is None and config.generation == "mock":
             model_client = AgenticMockClient(history=previous["history"])  # host-owned memory, handed over
-        deps = make_deps(client, embedder, scenario, question, mode=config.mode, reranker=reranker,
-                         top_k=config.top_k, candidates=config.candidates, rrf_k=config.rrf_k, agent=config.agent,
-                         generation=config.generation, settings=settings, model_client=model_client,
-                         chunking=config.chunking, collection=config.collection, retrieval_backend=retrieval_backend,
-                         started=started)
+        deps = make_deps(
+            retrieval,
+            scenario,
+            question,
+            agent=config.agent,
+            generation=config.generation,
+            settings=settings,
+            model_client=model_client,
+            retrieval_backend=retrieval_backend,
+            started=started,
+        )
         state = turn_state(task_message(question, deps.doc_types) + history_block(previous["history"]))
-        state |= {"thread_id": thread_id, "question": question, "turn": previous["turn"] + 1, "model": deps.model,
-                  "review_mode": review, "binding": binding, "history": previous["history"],
-                  "turns": previous["turns"], "review": None, "turn_status": "running", "candidate": None}
-        if retrieval_backend is not None:
-            error = (backend_config_error(retrieval_backend, mode=config.mode, top_k=config.top_k,
-                                          candidates=config.candidates, rrf_k=config.rrf_k, reranker=config.reranker,
-                                          chunking=config.chunking, collection=config.collection)
-                     or retrieval_backend.preflight())
-        else:
-            error = preflight_error(client, embedder, scenario, config.mode, config.top_k, config.candidates,
-                                    config.rrf_k, config.chunking, config.collection)
+        state |= {
+            "thread_id": thread_id,
+            "question": question,
+            "turn": previous["turn"] + 1,
+            "model": deps.model,
+            "review_mode": review,
+            "binding": binding,
+            "history": previous["history"],
+            "turns": previous["turns"],
+            "review": None,
+            "turn_status": "running",
+            "candidate": None,
+        }
+        error = retrieval_preflight(retrieval, scenario, retrieval_backend)
         if error:  # nothing is recorded: no model call, no checkpoint, the turn number is not used
             failed = _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)
-            return ThreadTurn(thread_id, state["turn"], "failed", failed, False,
-                              checkpoint_id=_checkpoint_id(snap) if exists else "",
-                              history=list(previous["history"]), elapsed_ms=_ms(started), recorded=False)
+            return ThreadTurn(
+                thread_id,
+                state["turn"],
+                "failed",
+                failed,
+                False,
+                checkpoint_id=_checkpoint_id(snap) if exists else "",
+                history=list(previous["history"]),
+                elapsed_ms=elapsed_ms(started),
+                recorded=False,
+            )
         graph_input = state | {"messages": Overwrite(state["messages"])}  # replace, not append to, the last turn
         _run(graph, graph_input, thread_id, deps, recursion_limit or recursion_backstop(config.agent), state)
         return _turn(graph, thread_id, deps.events, started)
@@ -596,7 +713,12 @@ def _no_search(query: str, doc_type: str | None) -> Any:
 
 @telemetry.instrument("human_review decision", start=_conversation_start("review_decision"), end=_turn_attributes)
 def decide_review(
-    saver: BaseCheckpointSaver, thread_id: str, scenario: Scenario, decision: Any, *, checkpoint_id: str,
+    saver: BaseCheckpointSaver,
+    thread_id: str,
+    scenario: Scenario,
+    decision: Any,
+    *,
+    checkpoint_id: str,
     settings: Settings | None = None,
 ) -> ThreadTurn:
     """Resume a paused turn with a human decision. ``checkpoint_id`` is the checkpoint the reviewer saw; a decision
@@ -617,18 +739,26 @@ def decide_review(
             raise ThreadNotFoundError(f"no conversation with thread id {thread_id} (it may have been deleted)")
         _check_binding(snap.values["binding"], source_binding(scenario), SOURCE_FIELDS)
         if not snap.interrupts:
-            raise ReviewConflictError("no review is pending in this conversation (already decided, or never "
-                                      "requested)")
+            raise ReviewConflictError("no review is pending in this conversation (already decided, or never requested)")
         _require_checkpoint(snap, checkpoint_id)
         _check_decision(decision, snap.interrupts[0].value)
         state, b = snap.values, snap.values["binding"]
         if telemetry.enabled():  # the decision is its own span, linked to the turn that paused
             _trace_review(state.get("candidate") or {}, decision.decision)
         agent = AgentConfig(**b["agent"])
-        deps = GraphDeps(state["question"], scenario, sorted({d.doc_type for d in scenario.documents if d.doc_type}),
-                         agent, {k: b["retrieval"][k] for k in ("mode", "top_k", "candidates", "rrf_k", "reranker")},
-                         _no_search, RunnableLambda(_no_model_call), settings, b["model"]["generation"],
-                         state["model"], started)
+        deps = GraphDeps(
+            state["question"],
+            scenario,
+            document_types(scenario),
+            agent,
+            recorded_retrieval(b["retrieval"]),
+            _no_search,
+            RunnableLambda(_no_model_call),
+            settings,
+            b["model"]["generation"],
+            state["model"],
+            started,
+        )
         _run(graph, Command(resume=decision.model_dump()), thread_id, deps, recursion_backstop(agent), state)
         return _turn(graph, thread_id, deps.events, started)
 
@@ -640,13 +770,17 @@ def _trace_review(candidate: dict[str, Any], verdict: str) -> None:
     telemetry.add_link(current, candidate.get("trace"), ledgerwizard__link="paused_turn")
     waiting_ms = None
     if candidate.get("recorded_at"):
-        waiting_ms = round((dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(candidate["recorded_at"]))
-                           .total_seconds() * 1000, 1)
+        waiting_ms = round(
+            (dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(candidate["recorded_at"])).total_seconds() * 1000, 1
+        )
     original = (candidate.get("result") or {}).get("timings_ms", {})
-    telemetry.set_attributes(current, ledgerwizard__review__decision=verdict,
-                             ledgerwizard__review__waiting_ms=waiting_ms,
-                             ledgerwizard__original__total_ms=original.get("total"),
-                             ledgerwizard__original__generation_ms=original.get("generation"))
+    telemetry.set_attributes(
+        current,
+        ledgerwizard__review__decision=verdict,
+        ledgerwizard__review__waiting_ms=waiting_ms,
+        ledgerwizard__original__total_ms=original.get("total"),
+        ledgerwizard__original__generation_ms=original.get("generation"),
+    )
 
 
 def thread_info(saver: BaseCheckpointSaver, thread_id: str) -> ThreadInfo:
@@ -656,10 +790,21 @@ def thread_info(saver: BaseCheckpointSaver, thread_id: str) -> ThreadInfo:
         raise ThreadNotFoundError(f"no conversation with thread id {thread_id}")
     v = snap.values
     status = "paused" if snap.interrupts else ("interrupted" if v["turn_status"] == "running" else v["turn_status"])
-    return ThreadInfo(thread_id, v["binding"]["scenario"], status, v["turn"], v["question"], _checkpoint_id(snap),
-                      sum(1 for _ in saver.list(_config(thread_id))), snap.created_at, list(v["history"]),
-                      list(v["turns"]), snap.interrupts[0].value if snap.interrupts else None, turn_result(v),
-                      {k: v["binding"][k] for k in ("retrieval", "agent", "model")})
+    return ThreadInfo(
+        thread_id,
+        v["binding"]["scenario"],
+        status,
+        v["turn"],
+        v["question"],
+        _checkpoint_id(snap),
+        sum(1 for _ in saver.list(_config(thread_id))),
+        snap.created_at,
+        list(v["history"]),
+        list(v["turns"]),
+        snap.interrupts[0].value if snap.interrupts else None,
+        turn_result(v),
+        {k: v["binding"][k] for k in ("retrieval", "agent", "model")},
+    )
 
 
 def list_threads(saver: BaseCheckpointSaver, scenario: str | None = None) -> list[ThreadInfo]:
@@ -677,6 +822,7 @@ def delete_thread(saver: BaseCheckpointSaver, thread_id: str, *, checkpoint_id: 
         if not latest:
             raise ThreadNotFoundError(f"no conversation with thread id {thread_id}")
         if latest.config["configurable"]["checkpoint_id"] != checkpoint_id:
-            raise StaleCheckpointError("stale action: this conversation has changed since it was shown; reload it "
-                                       "before deleting")
+            raise StaleCheckpointError(
+                "stale action: this conversation has changed since it was shown; reload it before deleting"
+            )
         saver.delete_thread(thread_id)

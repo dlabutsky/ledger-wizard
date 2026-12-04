@@ -62,7 +62,7 @@ def with_query_instruction(query: str) -> str:
     """Add the BGE instruction once; an already-prefixed query is not prefixed again."""
     q = query.strip()
     if q.startswith(QUERY_INSTRUCTION.strip()):
-        q = q[len(QUERY_INSTRUCTION.strip()):].strip()
+        q = q[len(QUERY_INSTRUCTION.strip()) :].strip()
     if not q:
         raise ValueError("query is empty")
     return QUERY_INSTRUCTION + q
@@ -80,9 +80,7 @@ class BgeEmbedder:
         from tokenizers import Tokenizer
 
         self.cache_dir = Path(cache_dir or default_cache_dir())  # reported in provenance manifests
-        self._model = TextEmbedding(
-            MODEL_NAME, cache_dir=str(self.cache_dir), providers=["CPUExecutionProvider"]
-        )
+        self._model = TextEmbedding(MODEL_NAME, cache_dir=str(self.cache_dir), providers=["CPUExecutionProvider"])
         # FastEmbed's tokenizer truncates at 512 tokens; a copy without truncation lets us *measure*.
         self._tokenizer = Tokenizer.from_str(self._model.model.tokenizer.to_str())
         self._tokenizer.no_truncation()

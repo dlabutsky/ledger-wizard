@@ -82,14 +82,20 @@ class ProjectChatAnthropic(ChatAnthropic):
         return _Parsed(self.transport.create(**{k: payload.get(k) for k in PAYLOAD_PARTS}))
 
 
-def chat_model(settings: Settings, transport: ModelClient | None = None, max_retries: int | None = None
-               ) -> ProjectChatAnthropic:
+def chat_model(
+    settings: Settings, transport: ModelClient | None = None, max_retries: int | None = None
+) -> ProjectChatAnthropic:
     """ChatAnthropic configured from the project settings (``max_retries`` defaults to ``RAG_MAX_RETRIES``)."""
     return ProjectChatAnthropic(
-        model=settings.model, max_tokens=settings.max_tokens, timeout=settings.rag_timeout_s,
+        model=settings.model,
+        max_tokens=settings.max_tokens,
+        timeout=settings.rag_timeout_s,
         max_retries=settings.rag_max_retries if max_retries is None else max_retries,
-        thinking=thinking_param(settings.thinking), effort=settings.effort or None,
-        transport=transport, expected_options=inference_options(settings))
+        thinking=thinking_param(settings.thinking),
+        effort=settings.effort or None,
+        transport=transport,
+        expected_options=inference_options(settings),
+    )
 
 
 def agent_chain(model: ChatAnthropic) -> Runnable:

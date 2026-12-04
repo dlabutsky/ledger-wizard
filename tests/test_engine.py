@@ -11,14 +11,20 @@ from ledger_wizard.domain import BankBalanceClaim, JournalEntry
 
 
 def entry(dr_acc, cr_acc, amount, date="2026-02-10", dr_amount=None):
-    return JournalEntry.model_validate({
-        "entry_id": "X", "date": date, "description": "", "event_type": "supplier_invoice",
-        "document_ref": "R", "evidence": [],
-        "lines": [
-            {"account": dr_acc, "side": "debit", "amount": dr_amount or amount},
-            {"account": cr_acc, "side": "credit", "amount": amount, "counterparty": "C"},
-        ],
-    })
+    return JournalEntry.model_validate(
+        {
+            "entry_id": "X",
+            "date": date,
+            "description": "",
+            "event_type": "supplier_invoice",
+            "document_ref": "R",
+            "evidence": [],
+            "lines": [
+                {"account": dr_acc, "side": "debit", "amount": dr_amount or amount},
+                {"account": cr_acc, "side": "credit", "amount": amount, "counterparty": "C"},
+            ],
+        }
+    )
 
 
 def test_post_refuses_unbalanced():
@@ -50,10 +56,14 @@ def test_trial_balance_rejects_unknown_account(books):
 
 def test_reconciliation_unverified_claims(books):
     ctx, docs = books.context, books.documents
-    fake = BankBalanceClaim.model_validate({
-        "account": "1000", "date": "2026-02-28", "balance": "4500.00",
-        "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"},
-    })
+    fake = BankBalanceClaim.model_validate(
+        {
+            "account": "1000",
+            "date": "2026-02-28",
+            "balance": "4500.00",
+            "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"},
+        }
+    )
     (rec,) = bank_reconciliation(ctx, [fake], [], docs)
     assert rec.status == "unverified" and rec.difference is None
 

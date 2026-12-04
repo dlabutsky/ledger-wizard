@@ -83,17 +83,26 @@ def build_context(hits: list[RankedHit], scenario: Scenario, budget: int = DEFAU
         if any(s.char_start <= c.char_start and c.char_end <= s.char_end for s in same_doc):
             pack.skipped.append(SkippedChunk(c.chunk_id, c.doc_id, h.rank, "duplicate"))
             continue
-        text = docs[c.doc_id].text[c.char_start:c.char_end]  # the current document, at the chunk's own offsets
+        text = docs[c.doc_id].text[c.char_start : c.char_end]  # the current document, at the chunk's own offsets
         tokens = estimate_tokens(text)
         if pack.estimated_tokens + tokens > budget:
             pack.skipped.append(SkippedChunk(c.chunk_id, c.doc_id, h.rank, "budget", tokens))
             continue
         overlaps = tuple(s.label for s in same_doc if s.char_start < c.char_end and c.char_start < s.char_end)
-        pack.sources.append(ContextSource(
-            label=f"S{len(pack.sources) + 1}", chunk_id=c.chunk_id, doc_id=c.doc_id, doc_type=c.doc_type,
-            char_start=c.char_start, char_end=c.char_end, text=text, rank=h.rank, overlaps=overlaps,
-            estimated_tokens=tokens,
-        ))
+        pack.sources.append(
+            ContextSource(
+                label=f"S{len(pack.sources) + 1}",
+                chunk_id=c.chunk_id,
+                doc_id=c.doc_id,
+                doc_type=c.doc_type,
+                char_start=c.char_start,
+                char_end=c.char_end,
+                text=text,
+                rank=h.rank,
+                overlaps=overlaps,
+                estimated_tokens=tokens,
+            )
+        )
         pack.estimated_tokens += tokens
     return pack
 
@@ -103,8 +112,17 @@ def render_sources(pack: ContextPack) -> str:
     apart from the instructions, but it does not prevent prompt injection: a model can still act on text it reads.
     The actual boundaries are elsewhere: read-only tools, scenario isolation, deterministic validation, citation
     checks against the supplied sources, and bounded execution. None of them guarantees immunity."""
-    return json.dumps([
-        {"chunk_id": s.chunk_id, "doc_id": s.doc_id, "doc_type": s.doc_type,
-         "chars": [s.char_start, s.char_end], "text": s.text}
-        for s in pack.sources
-    ], ensure_ascii=False, indent=1)
+    return json.dumps(
+        [
+            {
+                "chunk_id": s.chunk_id,
+                "doc_id": s.doc_id,
+                "doc_type": s.doc_type,
+                "chars": [s.char_start, s.char_end],
+                "text": s.text,
+            }
+            for s in pack.sources
+        ],
+        ensure_ascii=False,
+        indent=1,
+    )

@@ -19,8 +19,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from qdrant_client import QdrantClient
-
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient
 from ledger_wizard.config import Settings
@@ -30,21 +28,15 @@ from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET, ContextPack, build
 from ledger_wizard.rag.generation import (
     ANSWER_TOOL,
     SYSTEM_PROMPT,
-    RagAnswer,
     ExtractiveMockClient,
+    RagAnswer,
     parse_answer,
     user_message,
 )
-from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.search import DEFAULT_CANDIDATES, DEFAULT_RRF_K, Mode, RetrievalResult, retrieve
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import Mode, Retrieval, RetrievalResult, retrieve
 
 Generation = Literal["mock", "live"]
 Outcome = Literal["answered", "insufficient_evidence", "conflicting_evidence", "retrieval_failed", "generation_failed"]
-DEFAULT_MODE: Mode = "hybrid"  # with reranking, when a reranker is passed
-DEFAULT_TOP_K = 5
 MOCK_MODEL = ExtractiveMockClient.model
 
 
@@ -93,31 +85,46 @@ class RagResult:
         return "verified" if self.citations else "no_citations"
 
 
-def _ms(start: float) -> float:
+def elapsed_ms(start: float) -> float:
+    """Milliseconds since ``start`` (``time.perf_counter``), as every RAG result records them."""
     return round(1000 * (time.perf_counter() - start), 2)
 
 
 def _ask_attributes(result: RagResult, *args: Any, **kwargs: Any) -> dict[str, Any]:
     gen = result.generation
-    return {"ledgerwizard__outcome": result.outcome, "ledgerwizard__decided_by": result.decided_by,
-            "ledgerwizard__citation_state": result.citation_state, "gen_ai__request__model": gen.model if gen else None,
-            "gen_ai__usage__input_tokens": gen.input_tokens if gen else None,
-            "gen_ai__usage__output_tokens": gen.output_tokens if gen else None,
-            "ledgerwizard__est_cost_usd": gen.est_cost_usd if gen else None,
-            "error_type": result.outcome if result.outcome.endswith("_failed") else None}
+    return {
+        "ledgerwizard__outcome": result.outcome,
+        "ledgerwizard__decided_by": result.decided_by,
+        "ledgerwizard__citation_state": result.citation_state,
+        "gen_ai__request__model": gen.model if gen else None,
+        "gen_ai__usage__input_tokens": gen.input_tokens if gen else None,
+        "gen_ai__usage__output_tokens": gen.output_tokens if gen else None,
+        "ledgerwizard__est_cost_usd": gen.est_cost_usd if gen else None,
+        "error_type": result.outcome if result.outcome.endswith("_failed") else None,
+    }
 
 
-@telemetry.instrument("invoke_workflow standard_rag", start=lambda *a, **k: {
-    "gen_ai__operation__name": "invoke_workflow", "ledgerwizard__pipeline": "standard",
-    "ledgerwizard__retrieval__mode": k.get("mode", DEFAULT_MODE), "ledgerwizard__retrieval__top_k": k.get(
-        "top_k", DEFAULT_TOP_K), "ledgerwizard__generation": k.get("generation", "mock")}, end=_ask_attributes)
+@telemetry.instrument(
+    "invoke_workflow standard_rag",
+    start=lambda retrieval, *a, **k: {
+        "gen_ai__operation__name": "invoke_workflow",
+        "ledgerwizard__pipeline": "standard",
+        "ledgerwizard__retrieval__mode": retrieval.settings.mode,
+        "ledgerwizard__retrieval__top_k": retrieval.settings.top_k,
+        "ledgerwizard__generation": k.get("generation", "mock"),
+    },
+    end=_ask_attributes,
+)
 def ask(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario, question: str, *,
-    mode: Mode = DEFAULT_MODE, reranker: Reranker | None = None, top_k: int = DEFAULT_TOP_K,
-    candidates: int = DEFAULT_CANDIDATES, rrf_k: int = DEFAULT_RRF_K, doc_type: str | None = None,
-    context_budget: int = DEFAULT_CONTEXT_BUDGET, generation: Generation = "mock", settings: Settings | None = None,
-    model_client: ModelClient | None = None, chunking: ChunkingConfig = ChunkingConfig(),
-    collection: str = COLLECTION,
+    retrieval: Retrieval,
+    scenario: Scenario,
+    question: str,
+    *,
+    doc_type: str | None = None,
+    context_budget: int = DEFAULT_CONTEXT_BUDGET,
+    generation: Generation = "mock",
+    settings: Settings | None = None,
+    model_client: ModelClient | None = None,
 ) -> RagResult:
     """Answer one question from one scenario's documents. ``generation="mock"`` never calls an API;
     ``"live"`` makes exactly one model call (``model_client`` overrides the client, e.g. in tests or replay).
@@ -128,27 +135,48 @@ def ask(
     """
     started = time.perf_counter()
     settings = settings or Settings.from_env()
-    result = RagResult(question=question, scenario=scenario.name, mode=mode, reranked=reranker is not None,
-                       outcome="retrieval_failed", decided_by="error")
+    r = retrieval.settings
+    result = RagResult(
+        question=question,
+        scenario=scenario.name,
+        mode=r.mode,
+        reranked=retrieval.reranker is not None,
+        outcome="retrieval_failed",
+        decided_by="error",
+    )
     try:
-        with telemetry.retrieval_span("local", ledgerwizard__retrieval__mode=mode,
-                                      ledgerwizard__retrieval__top_k=top_k) as found:
-            result.retrieval = retrieve(client, embedder, scenario, question, mode, top_k, candidates, doc_type,
-                                        reranker, rrf_k, chunking, collection)
+        with telemetry.retrieval_span(
+            "local", ledgerwizard__retrieval__mode=r.mode, ledgerwizard__retrieval__top_k=r.top_k
+        ) as found:
+            result.retrieval = retrieve(
+                retrieval.client,
+                retrieval.embedder,
+                scenario,
+                question,
+                r.mode,
+                r.top_k,
+                r.candidates,
+                doc_type,
+                retrieval.reranker,
+                r.rrf_k,
+                r.chunking,
+                r.collection,
+            )
             telemetry.record_retrieval(found, result.retrieval)
     except Exception as exc:
         result.error = f"retrieval failed: {type(exc).__name__}: {exc}"
-        result.timings_ms = {"retrieval": _ms(started), "total": _ms(started)}
+        result.timings_ms = {"retrieval": elapsed_ms(started), "total": elapsed_ms(started)}
         return result
-    result.timings_ms["retrieval"] = _ms(started)
+    result.timings_ms["retrieval"] = elapsed_ms(started)
     pack = result.context = build_context(result.retrieval.hits, scenario, context_budget)
 
     if not pack.sources:
         why = "No source was retrieved" if not result.retrieval.hits else "No retrieved source fits the context budget"
         result.outcome, result.decided_by = "insufficient_evidence", "pipeline"
-        result.answer = RagAnswer(status="insufficient_evidence", answer=f"{why}; no model call was made.",
-                                  citations=[])
-        result.timings_ms["total"] = _ms(started)
+        result.answer = RagAnswer(
+            status="insufficient_evidence", answer=f"{why}; no model call was made.", citations=[]
+        )
+        result.timings_ms["total"] = elapsed_ms(started)
         return result
 
     message = user_message(question, pack)
@@ -156,19 +184,21 @@ def ask(
     t = time.perf_counter()
     try:
         if model_client is None:
-            model_client = (ExtractiveMockClient()
-                            if generation == "mock"
-                            else LiveClient(settings, timeout_s=settings.rag_timeout_s,
-                                            max_retries=settings.rag_max_retries))
+            model_client = (
+                ExtractiveMockClient()
+                if generation == "mock"
+                else LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=settings.rag_max_retries)
+            )
         info = result.generation = GenerationInfo(mode=generation, model=model_client.model)
         response = telemetry.traced_client(model_client, generation).create(
-            system=SYSTEM_PROMPT, messages=[{"role": "user", "content": message}], tools=[ANSWER_TOOL])
+            system=SYSTEM_PROMPT, messages=[{"role": "user", "content": message}], tools=[ANSWER_TOOL]
+        )
     except Exception as exc:
         result.outcome = "generation_failed"
         result.error = f"generation failed: {type(exc).__name__}: {exc}"
-        result.timings_ms |= {"generation": _ms(t), "total": _ms(started)}
+        result.timings_ms |= {"generation": elapsed_ms(t), "total": elapsed_ms(started)}
         return result
-    info.latency_ms = _ms(t)
+    info.latency_ms = elapsed_ms(t)
     info.input_tokens, info.output_tokens = response.usage.input_tokens, response.usage.output_tokens
     info.est_cost_usd = settings.estimate_cost(info.input_tokens, info.output_tokens)
     info.stop_reason = response.stop_reason
@@ -182,5 +212,5 @@ def ask(
         with telemetry.span("validate answer", ledgerwizard__citations=len(answer.citations)) as check:
             result.citations, result.citation_problems = check_citations(answer, pack, scenario)
             telemetry.set_attributes(check, ledgerwizard__citation_state=result.citation_state)
-    result.timings_ms["total"] = _ms(started)
+    result.timings_ms["total"] = elapsed_ms(started)
     return result

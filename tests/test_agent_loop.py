@@ -1,8 +1,8 @@
 """Agent loop mechanics with scripted (mock) model responses. Tests plumbing, not reasoning."""
 
-import pytest
 import json
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.agent.llm import ScriptedClient
@@ -18,8 +18,11 @@ def tool(name, input, id="t"):
 
 
 def turn(*content, stop="tool_use", usage=(100, 10)):
-    return {"content": list(content), "stop_reason": stop,
-            "usage": {"input_tokens": usage[0], "output_tokens": usage[1]}}
+    return {
+        "content": list(content),
+        "stop_reason": stop,
+        "usage": {"input_tokens": usage[0], "output_tokens": usage[1]},
+    }
 
 
 def good_submit():
@@ -92,7 +95,9 @@ def test_iteration_cap(scenario_b):
 
 def test_token_budget_stop(scenario_b):
     s = Settings(token_budget=1000)
-    r, _ = run(scenario_b, *[turn(tool("get_accounting_context", {}, f"t{i}"), usage=(600, 10)) for i in range(5)], settings=s)
+    r, _ = run(
+        scenario_b, *[turn(tool("get_accounting_context", {}, f"t{i}"), usage=(600, 10)) for i in range(5)], settings=s
+    )
     assert r.termination == "budget_exhausted" and r.api_calls == 2
 
 
@@ -120,5 +125,6 @@ def test_max_tokens_and_api_error(scenario_b):
     assert r.termination == "max_tokens"
     r, _ = run(scenario_b)  # script empty -> client raises
     assert r.termination == "api_error" and "exhausted" in r.error
+
 
 pytestmark = pytest.mark.integration

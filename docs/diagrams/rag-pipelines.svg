@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="916" viewBox="0 0 1200 916" role="img" aria-labelledby="t d" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+<title id="t">Four RAG pipelines compared</title>
+<desc id="d">Standard RAG, native agentic RAG, the LangGraph graph and the multi-agent review share retrieval, the answer schema and deterministic citation checks. They differ in who writes the search query and who controls the loop.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6e7781"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="1199" height="915" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="40" y="48" font-size="22" font-weight="700" fill="#1f2328" text-anchor="start">Four RAG pipelines, one retrieval and one citation check</text>
+<text x="40" y="72" font-size="13.5" font-weight="normal" fill="#57606a" text-anchor="start">They differ in who writes the search query and who controls the loop. Purple: the model decides; blue: code decides.</text>
+<rect x="40" y="93" width="16" height="13" rx="3" fill="#ede9fe" stroke="#7c3aed"/>
+<text x="62" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">LLM decision</text>
+<rect x="149.2" y="93" width="16" height="13" rx="3" fill="#dbeafe" stroke="#2563eb"/>
+<text x="171.2" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">deterministic code</text>
+<rect x="298.0" y="93" width="16" height="13" rx="3" fill="#fee2e2" stroke="#dc2626"/>
+<text x="320.0" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">no model call / not published</text>
+<rect x="519.4" y="93" width="16" height="13" rx="3" fill="#f3f4f6" stroke="#6b7280"/>
+<text x="541.4" y="104" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start">input</text>
+<rect x="520" y="124" width="160" height="40" rx="20.0" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.5"/>
+<text x="600.0" y="149.0" font-size="14.5" font-weight="600" fill="#111827" text-anchor="middle">question</text>
+<rect x="480" y="190" width="240" height="46" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="600.0" y="218.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">dispatch.answer(pipeline, ...)</text>
+<path d="M600,164 V186" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="40" y="280" width="265" height="470" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="56" y="304" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">1 · STANDARD RAG</text>
+<text x="56" y="322" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">code writes the query;</text>
+<text x="56" y="339" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">1 model call, none if no evidence fits</text>
+<path d="M600,236 C600,262 172,250 172,276" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="325" y="280" width="265" height="470" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="341" y="304" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">2 · NATIVE AGENTIC</text>
+<text x="341" y="322" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">the model writes its searches;</text>
+<text x="341" y="339" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">Python loop, default 6 calls</text>
+<path d="M600,236 C600,262 457,250 457,276" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="610" y="280" width="265" height="470" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="626" y="304" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">3 · LANGGRAPH</text>
+<text x="626" y="322" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">the same agent as a StateGraph;</text>
+<text x="626" y="339" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">reuses search, validation, finalize</text>
+<path d="M600,236 C600,262 742,250 742,276" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="895" y="280" width="265" height="470" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="911" y="304" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">4 · MULTI-AGENT REVIEW</text>
+<text x="911" y="322" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">researcher, reviewer, supervisor;</text>
+<text x="911" y="339" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">limits shared by both roles</text>
+<path d="M600,236 C600,262 1027,250 1027,276" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<g transform="translate(0,26)">
+<rect x="62" y="340" width="221" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="172.5" y="362.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">retrieve(question)</text>
+<text x="172.5" y="380.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">one search, top-k</text>
+<rect x="62" y="420" width="221" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="172.5" y="442.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">build_context</text>
+<text x="172.5" y="460.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">evidence budget</text>
+<polygon points="172,493.0 247.0,530 172,567.0 97.0,530" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="172" y="535" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">source fits?</text>
+<rect x="52" y="610" width="115" height="60" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="109.5" y="636.0" font-size="14.5" font-weight="600" fill="#450a0a" text-anchor="middle">insufficient</text>
+<text x="109.5" y="654.0" font-size="12.5" font-weight="normal" fill="#450a0a" text-anchor="middle">evidence</text>
+<rect x="180" y="610" width="115" height="60" rx="30.0" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="237.5" y="627.0" font-size="14.5" font-weight="600" fill="#1e1b4b" text-anchor="middle">one call</text>
+<text x="237.5" y="645.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">status, answer,</text>
+<text x="237.5" y="663.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">citations</text>
+<path d="M172,392 V416" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M172,472 V491" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M135,548 L110,606" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="106" y="580" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">no</text>
+<path d="M209,548 L237,606" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="240" y="580" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">yes</text>
+<polygon points="457,345.0 527.0,380 457,415.0 387.0,380" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="457" y="385" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">limits left?</text>
+<rect x="342" y="450" width="231" height="62" rx="31.0" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="457.5" y="477.0" font-size="14.5" font-weight="600" fill="#1e1b4b" text-anchor="middle">model: search_documents</text>
+<text x="457.5" y="495.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">or submit_answer</text>
+<rect x="337" y="560" width="115" height="60" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="394.5" y="586.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">execute_search</text>
+<text x="394.5" y="604.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">budgeted evidence</text>
+<rect x="465" y="560" width="115" height="60" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="522.5" y="595.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">validate_answer</text>
+<path d="M457,415 V446" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M420,512 L395,556" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="391" y="536" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">search</text>
+<path d="M494,512 L522,556" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="525" y="536" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">answer</text>
+<path d="M347,560 C327,480 355,390 385,382" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<polygon points="742,345.0 812.0,380 742,415.0 672.0,380" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="742" y="385" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">check_limits</text>
+<rect x="672" y="440" width="140" height="48" rx="24.0" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="742.0" y="469.0" font-size="14.5" font-weight="600" fill="#1e1b4b" text-anchor="middle">call_model</text>
+<polygon points="742,498.0 822.0,530 742,562.0 662.0,530" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="742" y="535" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">route_tool_calls</text>
+<rect x="622" y="600" width="115" height="60" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="679.5" y="626.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">run_searches</text>
+<text x="679.5" y="644.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">execute_search</text>
+<rect x="750" y="600" width="115" height="60" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="807.5" y="626.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">accept_answer</text>
+<text x="807.5" y="644.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">validate_answer</text>
+<path d="M742,415 V436" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M742,488 V494" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M702,546 L680,596" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="676" y="576" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">search</text>
+<path d="M782,546 L807,596" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="810" y="576" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">answer</text>
+<path d="M632,600 C612,500 640,390 670,382" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="917" y="340" width="221" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="1027.5" y="362.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">research</text>
+<text x="1027.5" y="380.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">the LangGraph graph (3)</text>
+<rect x="917" y="420" width="221" height="46" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="1027.5" y="448.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">check_citations</text>
+<rect x="937" y="494" width="181" height="52" rx="26.0" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="1027.5" y="516.0" font-size="14.5" font-weight="600" fill="#1e1b4b" text-anchor="middle">reviewer</text>
+<text x="1027.5" y="534.0" font-size="12.5" font-weight="normal" fill="#1e1b4b" text-anchor="middle">submit_review</text>
+<polygon points="1027,570.0 1112.0,610 1027,650.0 942.0,610" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="1027" y="606" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">supervisor</text>
+<text x="1027" y="624" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">decide()</text>
+<path d="M1027,392 V416" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1027,466 V490" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1027,546 V566" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1112,610 C1157,600 1157,380 1142,368" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="1150" y="480" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">revise</text>
+<text x="1150" y="495" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="end" font-style="italic">(once)</text>
+<text x="1037" y="690" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">published only</text>
+<text x="1037" y="706" font-size="12" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">if accepted</text>
+</g>
+<rect x="330" y="790" width="540" height="64" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="600.0" y="818.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">RagResult: the model's status and answer,</text>
+<text x="600.0" y="836.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">with a structural citation verdict</text>
+<path d="M237,696 C237,750 472.95,750 472.95,786" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M522,646 C522,750 572.7,750 572.7,786" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M807,686 C807,750 672.45,750 672.45,786" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<path d="M1027,676 C1027,750 749.45,750 749.45,786" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="40" y="878" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start">The model proposes the answer status and citations; code verifies the citations against the evidence the model received.</text>
+<text x="40" y="894" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start">Pipelines 1-3 return answers with failed citations flagged; conversation threads and pipeline 4 gate publication. Limits are configurable.</text>
+</svg>

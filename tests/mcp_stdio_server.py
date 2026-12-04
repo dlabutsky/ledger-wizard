@@ -45,10 +45,23 @@ scenario = load_scenario(args.scenario)
 client, embedder = QdrantClient(":memory:"), FakeEmbedder(dim=1024)
 index_scenario(client, embedder, scenario, payload_index=False)
 if args.stale:
-    scenario = scenario.model_copy(update={"documents": [d.model_copy(update={"text": d.text + " Amended."}) if i == 0
-                                                         else d for i, d in enumerate(scenario.documents)]})
-config = RetrievalConfig(mode="hybrid", top_k=args.top_k, candidates=args.candidates, rrf_k=60, reranker=None,
-                         embedding=embedder.model_name, index="memory")
+    scenario = scenario.model_copy(
+        update={
+            "documents": [
+                d.model_copy(update={"text": d.text + " Amended."}) if i == 0 else d
+                for i, d in enumerate(scenario.documents)
+            ]
+        }
+    )
+config = RetrievalConfig(
+    mode="hybrid",
+    top_k=args.top_k,
+    candidates=args.candidates,
+    rrf_k=60,
+    reranker=None,
+    embedding=embedder.model_name,
+    index="memory",
+)
 if args.slow or args.exit_on_search:
     real_retrieve = server.retrieve
 

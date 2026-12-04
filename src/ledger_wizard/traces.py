@@ -24,7 +24,6 @@ reported as unavailable, never reconstructed from current code.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from dataclasses import asdict, fields
@@ -84,21 +83,22 @@ def default_trace_dir() -> Path:
     return Path(os.environ.get(TRACE_DIR_ENV) or Path.home() / ".ledgerwizard" / "traces")
 
 
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def document_hashes(scenario: Scenario) -> dict[str, str]:
-    return {d.doc_id: _sha256(d.text) for d in scenario.documents}
+    return {d.doc_id: sha256_text(d.text) for d in scenario.documents}
 
 
 def context_hash(scenario: Scenario) -> str:
     """Fingerprint of the full accounting context (chart, opening balances, rules, policies, period)."""
-    return _sha256(scenario.context.model_dump_json())
+    return sha256_text(scenario.context.model_dump_json())
 
 
-def build_trace(scenario: Scenario, settings: Settings, run: AgentRun, final_result: dict[str, Any] | None = None,
-                manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_trace(
+    scenario: Scenario,
+    settings: Settings,
+    run: AgentRun,
+    final_result: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "format": TRACE_FORMAT,
         "manifest": manifest,
@@ -114,22 +114,34 @@ def build_trace(scenario: Scenario, settings: Settings, run: AgentRun, final_res
     }
 
 
-def trace_manifest(scenario: Scenario, settings: Settings, model: str | None = None,
-                   client: Any = None) -> dict[str, Any]:
+def trace_manifest(
+    scenario: Scenario, settings: Settings, model: str | None = None, client: Any = None
+) -> dict[str, Any]:
     """The provenance manifest of an accounting run (see ``ledger_wizard.provenance``). The accounting agent does not
     configure SDK retries (``sdk_default``); for live runs the value the client exposes is recorded as observed (None
     when it exposes none)."""
     live = settings.mode == "live"
-    manifest = build_manifest(kind="accounting_trace", schema_version=TRACE_FORMAT, scenarios=[scenario],
-                              prompt=SYSTEM_PROMPT, tools=TOOL_SCHEMAS, pipeline={"name": "accounting_agent"},
-                              settings=settings, generation=settings.mode, model=model,
-                              agent={"max_iterations": settings.max_iterations,
-                                     "max_submit_retries": settings.max_submit_retries,
-                                     "token_budget": settings.token_budget},
-                              sdk_max_retries="sdk_default" if live else NOT_APPLICABLE)
+    manifest = build_manifest(
+        kind="accounting_trace",
+        schema_version=TRACE_FORMAT,
+        scenarios=[scenario],
+        prompt=SYSTEM_PROMPT,
+        tools=TOOL_SCHEMAS,
+        pipeline={"name": "accounting_agent"},
+        settings=settings,
+        generation=settings.mode,
+        model=model,
+        agent={
+            "max_iterations": settings.max_iterations,
+            "max_submit_retries": settings.max_submit_retries,
+            "token_budget": settings.token_budget,
+        },
+        sdk_max_retries="sdk_default" if live else NOT_APPLICABLE,
+    )
     retries = getattr(client, "max_retries", None)
     manifest["recorded"]["model"]["inference"]["observed_sdk_max_retries"] = (
-        (retries if isinstance(retries, int) and not isinstance(retries, bool) else None) if live else NOT_APPLICABLE)
+        (retries if isinstance(retries, int) and not isinstance(retries, bool) else None) if live else NOT_APPLICABLE
+    )
     return manifest
 
 
@@ -139,15 +151,26 @@ def recorded_trace_manifest(trace: dict[str, Any]) -> dict[str, Any]:
     if trace.get("manifest"):
         return trace["manifest"]
     st = trace["settings"]
-    return {"legacy": True, "recorded": {
-        "prompt_sha256": sha256_text(trace["system_prompt"]), "tools_sha256": sha256_json(trace["tools"]),
-        "pipeline": {"name": "accounting_agent"},
-        "model": {"id": st.get("model"), "generation": trace["run"]["mode"],
-                  "inference": {k: st[k] for k in ("thinking", "effort", "max_tokens") if k in st}},
-        "agent": {k: st[k] for k in ("max_iterations", "max_submit_retries", "token_budget") if k in st},
-        "pricing": {"prices": {"input_per_mtok": st.get("price_in_per_mtok"),
-                               "output_per_mtok": st.get("price_out_per_mtok")}},
-    }}
+    return {
+        "legacy": True,
+        "recorded": {
+            "prompt_sha256": sha256_text(trace["system_prompt"]),
+            "tools_sha256": sha256_json(trace["tools"]),
+            "pipeline": {"name": "accounting_agent"},
+            "model": {
+                "id": st.get("model"),
+                "generation": trace["run"]["mode"],
+                "inference": {k: st[k] for k in ("thinking", "effort", "max_tokens") if k in st},
+            },
+            "agent": {k: st[k] for k in ("max_iterations", "max_submit_retries", "token_budget") if k in st},
+            "pricing": {
+                "prices": {
+                    "input_per_mtok": st.get("price_in_per_mtok"),
+                    "output_per_mtok": st.get("price_out_per_mtok"),
+                }
+            },
+        },
+    }
 
 
 def trace_filename(trace: dict[str, Any]) -> str:
@@ -229,8 +252,9 @@ def _context_problem(trace: dict[str, Any], scenario: Scenario) -> str | None:
     if "accounting_context" in trace:
         return None if trace["accounting_context"] == context_hash(scenario) else "accounting context changed"
     # Traces recorded before the context hash existed: compare the context rendering the model received.
-    rendered = [c["output"] for c in trace["run"]["tool_calls"]
-                if c["name"] == "get_accounting_context" and not c["is_error"]]
+    rendered = [
+        c["output"] for c in trace["run"]["tool_calls"] if c["name"] == "get_accounting_context" and not c["is_error"]
+    ]
     if not rendered:
         return "accounting context not recorded in this trace; compatibility cannot be verified"
     if rendered[0] != get_accounting_context(scenario.context):
@@ -257,7 +281,9 @@ def compatibility_issues(trace: dict[str, Any], scenario: Scenario) -> list[str]
     if trace["task_message"] != task_message(scenario.context, scenario.documents):
         issues.append("task message changed since recording")
     current = document_hashes(scenario)
-    changed = sorted(d for d in trace["documents"].keys() | current.keys() if trace["documents"].get(d) != current.get(d))
+    changed = sorted(
+        d for d in trace["documents"].keys() | current.keys() if trace["documents"].get(d) != current.get(d)
+    )
     if changed:
         issues.append(f"documents changed, added or removed since recording: {', '.join(changed)}")
     problem = _context_problem(trace, scenario)
@@ -267,6 +293,8 @@ def compatibility_issues(trace: dict[str, Any], scenario: Scenario) -> list[str]
     unknown = sorted(trace["settings"].keys() - known)
     missing = sorted(known - trace["settings"].keys() - RAG_ONLY_SETTINGS)
     if unknown or missing:
-        issues.append(f"configuration fields differ (not supported now: {', '.join(unknown) or '-'}; "
-                      f"not recorded: {', '.join(missing) or '-'})")
+        issues.append(
+            f"configuration fields differ (not supported now: {', '.join(unknown) or '-'}; "
+            f"not recorded: {', '.join(missing) or '-'})"
+        )
     return issues

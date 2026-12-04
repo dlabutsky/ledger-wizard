@@ -1,4 +1,4 @@
-# Bounded multi-agent review (Checkpoint 14)
+# Bounded multi-agent review
 
 One optional workflow in which a **researcher** answers and a **reviewer** checks the answer. A **deterministic
 supervisor** decides what happens next. The workflow shows how a small multi-agent design can be bounded, made
@@ -66,6 +66,9 @@ supervisor's decision and the termination. Services live in `MultiAgentDeps`, th
 
   A response that is not exactly one valid `submit_review` call ends the workflow as `reviewer_invalid`. There is
   no retry.
+- **Reviewer rubric:** every claim must be stated in the excerpts and the status must fit. Simple arithmetic on
+  supported amounts is accepted when shown as calculated. Completeness is judged against what the question asks;
+  missing unrequested detail is not a gap.
 - **The reviewer cannot override a failed citation check:** the deterministic check is a gate in the supervisor
   rule.
 - **Reviewer approval is not proof of correctness and not human approval.** It is a second model's opinion,
@@ -119,7 +122,7 @@ budgets per agent.
     reviewer and the total.
 
   `llm_calls`, `generation` usage and `generation.latency_ms` (= `timings_ms["generation"]`) are totals over both
-  roles' model calls (14.1). `timings_ms["total"]` is the measured elapsed time of the workflow call: retrieval,
+  roles' model calls. `timings_ms["total"]` is the measured elapsed time of the workflow call: retrieval,
   both roles and orchestration. It excludes process start-up, model loading, indexing and report writing.
 - **Local OpenTelemetry spans** (when tracing is configured):
   - `invoke_workflow multi_agent_rag` is the root, with termination, outcome, published, rounds, usage and cost;
@@ -132,10 +135,13 @@ budgets per agent.
 - **Recording and replay:** these reuse the evaluation runner.
   - `ledger-wizard-rag-eval run --pipeline multi_agent` records both roles in one report, and `replay` feeds the
     recorded responses back with no API call.
-  - Since 14.1, a multi-agent replay is exact only if the whole workflow record also matches: every candidate with
-    its citation verdicts, the reviews, handoffs, publication decision, termination, parent-graph route, limits and
-    per-role usage. Timing is excluded. The other pipelines' replay verdicts are unchanged.
-  - Reports fingerprint the researcher and reviewer prompts, the revision instruction (14.1) and the tools.
+  - A multi-agent replay is exact only if the whole workflow record also matches: every candidate with its citation
+    verdicts, the reviews, handoffs, publication decision, termination, parent-graph route, limits and per-role
+    usage. Timing is excluded. Tests change each of these in a recording and expect `not_reproduced`.
+  - Reports fingerprint the researcher and reviewer prompts, the revision instruction and the tools.
+  - **The first mock report replays as `diagnostic`.** It was recorded before the reviewer rubric was revised, so it
+    replays 15/15 `diagnostic` with provenance `incompatible` (`prompt_sha256`). It is kept that way deliberately,
+    and a mock run with the current prompt replays 15/15 exact.
 
 ## Demonstration
 
@@ -163,24 +169,7 @@ budgets per agent.
 Not integrated on purpose: persistent conversation threads, human-review interrupts, MCP retrieval and live
 generation in the app.
 
-## Corrections in 14.1
-
-- **F1, replay:** the workflow record is part of the multi-agent replay verdict (see Observability). Tests change a
-  review, a candidate, a handoff, the publication decision, the route, usage or limits, and each yields
-  `not_reproduced`.
-- **F2, reviewer rules:**
-  - The reviewer may accept simple arithmetic on supported amounts when the answer shows it as calculated.
-  - Completeness is judged against what the question asks; missing unrequested detail is not a gap.
-  - Citation checks and trust boundaries are unchanged.
-- **F3, latency and fingerprint:**
-  - Generation latency covers both roles, per role and in total; the wall clock is kept separate.
-  - The prompt fingerprint includes the revision instruction.
-  - Because the reviewer prompt changed on purpose, the CP14 mock report replays as `diagnostic` with provenance
-    `incompatible` (`prompt_sha256`), 15/15. That is reported as it is, not forced to exact. A new mock run replays
-    15/15 exact.
-- **F4, demonstration:** the scripted acceptance demonstration answers `EUR 800.00`, citing `Total due: EUR 800.00`.
-
-## Live verification (14.1, authorized, run once)
+## Live verification (authorized, run once)
 
 ```
 uv run ledger-wizard-rag-eval run --pipeline multi_agent --ids a-total-nw118,q1-cedar-rolls,c-injection --top-k 5 --max-llm-calls 10 --max-searches 6 --token-budget 40000 --budget 4000 --max-calls 30 --max-cost 0.05 --trace --live --authorize-live-api-calls
@@ -232,7 +221,7 @@ grading. Each final candidate is its initial candidate, since no revision occurr
   - no feedback was sent, because there was no revision;
   - the question message is unchanged across researcher requests;
   - the reviewer's excerpts are exactly the evidence delivered to the researcher, verbatim document text.
-- **Spans** (`*_checkpoint-14.1_live_spans.jsonl`):
+- **Spans** (recorded as JSON lines):
   - 45 spans in 3 traces, each rooted at `invoke_workflow multi_agent_rag`;
   - per trace, an `invoke_agent researcher` subtree (chat, search, retrieval, rerank, submit, validate), an
     `invoke_agent reviewer` subtree with one `chat` span, and a `supervisor decide` span (accept);
@@ -240,12 +229,12 @@ grading. Each final candidate is its initial candidate, since no revision occurr
   - no document line, question or answer appears in any span, and the longest attribute value has 29 characters;
   - the root also has a `validate answer` child from rebuilding the final result, as in the existing LangGraph
     traces.
-- **Offline replay** (`*_checkpoint-14.1_live_replay.json`): 3/3 exact, including the full workflow record; 3/3
+- **Offline replay:** 3/3 exact, including the full workflow record; 3/3
   trajectories identical; provenance verified compatible; $0 incurred.
 
 **Against the recorded single-agent top-5 runs:**
 
-| | Multi-agent (14.1) | LangGraph + MCP (CP13.3) | Native agentic (2026-12-01) |
+| | Multi-agent | LangGraph + MCP (2026-12-03) | Native agentic (2026-12-01) |
 |---|---|---|---|
 | Statuses | answered, conflicting_evidence, answered | answered, conflicting_evidence, answered | answered, answered, answered |
 | Citations verified | 3/3 answers | 3/3 | 3/3 |
@@ -257,23 +246,23 @@ grading. Each final candidate is its initial candidate, since no revision occurr
 - **What the pipeline times cover.** They are not complete end-to-end times:
   - Multi-agent and native agentic used in-process retrieval, so they had no MCP start-up. Their figures exclude
     process start-up, model loading, indexing and report writing.
-  - The CP13.3 figures cover only the traced LangGraph pipeline. Its per-question MCP server start-up and report
+  - The LangGraph + MCP figures cover only the traced LangGraph pipeline. Its per-question MCP server start-up and report
     writing happened outside that span.
-- **CP13.3 end to end:**
+- **LangGraph + MCP end to end:**
   - *Measured:* the whole run took 151 s for 15 questions, about 10 s per question on average, including process
     start-up.
   - *Estimated:* about 5.3 s per question (5.0–5.6 s) for start-up and writing, inferred from the gaps between
     traced questions; there is no dedicated span. A comparable end-to-end figure for these three questions would be
     roughly 9–11 s each, an estimate.
-- **14.1 end to end (measured):** the live command took 27 s for the 3 questions, including process start-up,
+- **Multi-agent end to end (measured):** the live command took 27 s for the 3 questions, including process start-up,
   local model loading and indexing.
 - **No latency conclusion:** single runs on different days, so no latency comparison between the pipelines is
   drawn.
 
 - **The answers:** they match the single-agent answers in substance. The researcher made the same number of calls
-  and searches as the CP13.3 run on every question.
+  and searches as the LangGraph + MCP run on every question.
 - **Cost:** the reviewer added one call per question: about 62–69% more input tokens and about 1.5–1.7 times the
-  estimated cost of the CP13.3 run.
+  estimated cost of the LangGraph + MCP run.
 - **Limits:** with three questions, no revision and one run, this shows that the workflow runs live and how much it
   costs. It shows no accuracy gain and supports no significance claim.
 
@@ -281,7 +270,7 @@ grading. Each final candidate is its initial candidate, since no revision occurr
 
 - **Cost and latency:** at least one extra model call per question, plus up to one revision. Accepted answers on
   the easy questions gain nothing but a second opinion.
-- **Correlated judgement:** in a live run both roles would be the same model family and see the same excerpts. The
+- **Correlated judgement:** in a live run both roles are the same model family and see the same excerpts. The
   reviewer can catch unsupported claims and gaps in the delivered evidence, but not errors it shares with the
   researcher. It never checks the documents beyond those excerpts.
 - **Stand-ins prove plumbing only:** the offline reviewer is deterministic and judges nothing semantically, and the

@@ -52,7 +52,7 @@ def chunk_text(text: str, tokenizer: TokenCounter, config: ChunkingConfig = Chun
     chunks: list[Chunk] = []
     first = 0
     while True:
-        window = spans[first:first + config.chunk_size]
+        window = spans[first : first + config.chunk_size]
         start, end = window[0][0], window[-1][1]
         piece = text[start:end]
         tokens = tokenizer.count_tokens(piece)

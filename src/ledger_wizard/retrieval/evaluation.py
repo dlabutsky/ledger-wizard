@@ -65,8 +65,10 @@ def config_name(mode: Mode, rerank: bool) -> str:
 
 def load_queries(path: Path = DATASET) -> list[EvalQuery]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    queries = [EvalQuery(q["id"], q["scenario"], q["category"], q["query"], tuple(q["relevant"]), q.get("doc_type"))
-               for q in raw["queries"]]
+    queries = [
+        EvalQuery(q["id"], q["scenario"], q["category"], q["query"], tuple(q["relevant"]), q.get("doc_type"))
+        for q in raw["queries"]
+    ]
     ids = [q.id for q in queries]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate query ids in the evaluation dataset")
@@ -100,8 +102,15 @@ def _mean(values: list[float]) -> float | None:
 
 
 def evaluate(
-    client: QdrantClient, embedder: Embedder, reranker: Reranker, queries: list[EvalQuery],
-    scenarios: dict[str, Scenario], top_k: int = 5, candidates: int = 20, rrf_k: int = 60, repeats: int = 3,
+    client: QdrantClient,
+    embedder: Embedder,
+    reranker: Reranker,
+    queries: list[EvalQuery],
+    scenarios: dict[str, Scenario],
+    top_k: int = 5,
+    candidates: int = 20,
+    rrf_k: int = 60,
+    repeats: int = 3,
 ) -> list[ConfigReport]:
     """Run every query through every configuration; the scenarios must already be indexed."""
     for q in queries:
@@ -110,8 +119,18 @@ def evaluate(
             raise ValueError(f"{q.id}: unknown relevant document(s) {sorted(set(q.relevant) - known)}")
 
     def run(q: EvalQuery, mode: Mode, rerank: bool) -> RetrievalResult:
-        return retrieve(client, embedder, scenarios[q.scenario], q.query, mode, top_k, candidates, q.doc_type,
-                        reranker if rerank else None, rrf_k)
+        return retrieve(
+            client,
+            embedder,
+            scenarios[q.scenario],
+            q.query,
+            mode,
+            top_k,
+            candidates,
+            q.doc_type,
+            reranker if rerank else None,
+            rrf_k,
+        )
 
     reports = []
     for mode, rerank in CONFIGS:
@@ -155,8 +174,10 @@ def evaluate(
         report.no_relevant_top_score = _mean(top_none)
         report.relevant_top_score = _mean(top_rel)
         report.latency_ms = {
-            "median_total": round(statistics.median(totals), 1), "p95_total": round(_percentile(totals, 0.95), 1),
-            "mean_retrieval": round(statistics.fmean(retrieval), 1), "mean_rerank": round(statistics.fmean(rerank_ms), 1),
+            "median_total": round(statistics.median(totals), 1),
+            "p95_total": round(_percentile(totals, 0.95), 1),
+            "mean_retrieval": round(statistics.fmean(retrieval), 1),
+            "mean_rerank": round(statistics.fmean(rerank_ms), 1),
         }
         reports.append(report)
     return reports
@@ -164,18 +185,26 @@ def evaluate(
 
 def format_report(reports: list[ConfigReport], top_k: int, candidates: int) -> str:
     """Plain-text tables (ASCII only) for the CLI and the documentation."""
-    lines = [f"Ranked queries: {reports[0].ranked_queries} | top-k {top_k} | candidates {candidates}", "",
-             f"{'config':<15}{'R@1':>7}{'R@3':>7}{'R@5':>7}{'MRR':>7}{'misses':>8}{'filter err':>11}"
-             f"{'median ms':>11}{'p95 ms':>9}{'rerank ms':>11}"]
+    lines = [
+        f"Ranked queries: {reports[0].ranked_queries} | top-k {top_k} | candidates {candidates}",
+        "",
+        f"{'config':<15}{'R@1':>7}{'R@3':>7}{'R@5':>7}{'MRR':>7}{'misses':>8}{'filter err':>11}"
+        f"{'median ms':>11}{'p95 ms':>9}{'rerank ms':>11}",
+    ]
     for r in reports:
-        lines.append(f"{r.name:<15}{r.recall[1]:>7.3f}{r.recall[3]:>7.3f}{r.recall[5]:>7.3f}{r.mrr:>7.3f}"
-                     f"{len(r.misses):>8}{r.filter_violations:>11}{r.latency_ms['median_total']:>11.1f}"
-                     f"{r.latency_ms['p95_total']:>9.1f}{r.latency_ms['mean_rerank']:>11.1f}")
+        lines.append(
+            f"{r.name:<15}{r.recall[1]:>7.3f}{r.recall[3]:>7.3f}{r.recall[5]:>7.3f}{r.mrr:>7.3f}"
+            f"{len(r.misses):>8}{r.filter_violations:>11}{r.latency_ms['median_total']:>11.1f}"
+            f"{r.latency_ms['p95_total']:>9.1f}{r.latency_ms['mean_rerank']:>11.1f}"
+        )
     categories = list(reports[0].by_category)
     lines += ["", "MRR by category", f"{'config':<15}" + "".join(f"{c[:16]:>18}" for c in categories)]
     lines += [f"{r.name:<15}" + "".join(f"{r.by_category[c]:>18.3f}" for c in categories) for r in reports]
-    lines += ["", "Queries without a relevant document (behaviour, not a ranking metric)",
-              f"{'config':<15}{'returned':>10}{'top score (none)':>18}{'top score (ranked)':>20}"]
+    lines += [
+        "",
+        "Queries without a relevant document (behaviour, not a ranking metric)",
+        f"{'config':<15}{'returned':>10}{'top score (none)':>18}{'top score (ranked)':>20}",
+    ]
     for r in reports:
         none = "-" if r.no_relevant_top_score is None else f"{r.no_relevant_top_score:.3f}"
         rel = "-" if r.relevant_top_score is None else f"{r.relevant_top_score:.3f}"

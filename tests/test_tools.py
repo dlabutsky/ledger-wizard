@@ -1,6 +1,6 @@
-import pytest
 import json
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, Toolbox
@@ -73,5 +73,6 @@ def test_schemas_are_strict_and_closed():
     for tool in TOOL_SCHEMAS:
         assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
+
 
 pytestmark = pytest.mark.integration

@@ -5,18 +5,16 @@ index (no model download). The real model-backed server is covered by the opt-in
 """
 
 import json
-import os
 import sys
-from pathlib import Path
 
 import anthropic
 import anyio
 import pytest
 from conftest import FakeEmbedder
 from mcp import Client, StdioServerParameters
+from mcp_support import alive, expected, params
 from qdrant_client import QdrantClient
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import message
+from rag_support import Model, answer, message, search
 
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
@@ -24,16 +22,10 @@ from ledger_wizard.mcp_retrieval.client import McpRetrieval, _text
 from ledger_wizard.mcp_retrieval.contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, RetrievalConfig, SearchResult
 from ledger_wizard.rag.evaluation import _behaviour, result_json
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
-from ledger_wizard.retrieval.search import retrieve
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings, retrieve
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
-HELPER = Path(__file__).parent / "mcp_stdio_server.py"
-
-
-def params(scenario="a_normal", *flags, top_k=5):
-    return StdioServerParameters(command=sys.executable, args=[str(HELPER), "--scenario", scenario, "--top-k",
-                                                                str(top_k), *flags], env={"PYTHONIOENCODING": "utf-8"})
 
 
 @pytest.fixture(autouse=True)
@@ -44,34 +36,11 @@ def no_api(monkeypatch):
     monkeypatch.setattr(anthropic, "Anthropic", refuse)
 
 
-def expected(top_k=5):
-    """What the host expects from the test launcher (fake embeddings, no reranker, in-memory index)."""
-    return RetrievalConfig(mode="hybrid", top_k=top_k, candidates=10, rrf_k=60, reranker=None,
-                           embedding=FakeEmbedder(dim=1024).model_name, index="memory")
-
-
 def local(scenario_name, top_k=5):
     client, embedder = QdrantClient(":memory:"), FakeEmbedder(dim=1024)
     s = load_scenario(scenario_name)
     index_scenario(client, embedder, s, payload_index=False)
     return client, embedder, s
-
-
-def alive(pid: int) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def test_discovery_resources_structured_search_and_cleanup_over_stdio(monkeypatch):
@@ -82,8 +51,10 @@ def test_discovery_resources_structured_search_and_cleanup_over_stdio(monkeypatc
             assert c.protocol_version == "2026-07-28" and c.server_info.name == "ledgerwizard-retrieval"
             (tool,) = (await c.list_tools()).tools
             assert tool.name == TOOL_NAME and tool.annotations.read_only_hint is True
-            assert tool.input_schema["required"] == ["query"] and tool.input_schema["properties"]["query"][
-                "maxLength"] == 500
+            assert (
+                tool.input_schema["required"] == ["query"]
+                and tool.input_schema["properties"]["query"]["maxLength"] == 500
+            )
             assert set(tool.output_schema["properties"]) == set(SearchResult.model_fields)
             uris = {str(r.uri) for r in (await c.list_resources()).resources}
             assert {SCENARIO_URI, READINESS_URI} <= uris
@@ -111,31 +82,50 @@ def test_mcp_results_equal_local_retrieval_on_identical_settings():
             remote = backend.search(query, doc_type)
             here = retrieve(client, embedder, s, query, "hybrid", 5, 10, doc_type, None, 60)
             assert [(h.hit, h.rank, h.score, h.dense_rank, h.bm25_rank, h.rrf_score) for h in remote.hits] == [
-                (h.hit, h.rank, h.score, h.dense_rank, h.bm25_rank, h.rrf_score) for h in here.hits]
+                (h.hit, h.rank, h.score, h.dense_rank, h.bm25_rank, h.rrf_score) for h in here.hits
+            ]
     assert [c["status"] for c in backend.calls] == ["ok", "ok"]
 
 
-@pytest.mark.parametrize("scenario, question, top_k, script", [
-    ("a_normal", "What is the total due on invoice NW-118?", 5, "simple"),
-    ("fb_cov_pro_q1_0080", "Which rent rolls are for Cedar Plaza, and what is the total rent across them?", 1, "cedar"),
-])
+@pytest.mark.parametrize(
+    "scenario, question, top_k, script",
+    [
+        ("a_normal", "What is the total due on invoice NW-118?", 5, "simple"),
+        (
+            "fb_cov_pro_q1_0080",
+            "Which rent rolls are for Cedar Plaza, and what is the total rent across them?",
+            1,
+            "cedar",
+        ),
+    ],
+)
 def test_langgraph_behaves_the_same_with_local_and_mcp_retrieval(scenario, question, top_k, script):
     client, embedder, s = local(scenario)
 
     def responses():
         if script == "simple":
-            return [message(search("invoice NW-118 total due")),
-                    message(answer("insufficient_evidence", "Scripted stand-in."))]
-        return [message(search("Cedar Plaza rent roll", "rent_roll", id_="1"),
-                        search("Cedar Plaza total rent", None, id_="2")),
-                message(search("Property: Cedar Plaza Total Rent", "rent_roll")),
-                message(answer("insufficient_evidence", "Scripted stand-in."))]
+            return [
+                message(search("invoice NW-118 total due")),
+                message(answer("insufficient_evidence", "Scripted stand-in.")),
+            ]
+        return [
+            message(
+                search("Cedar Plaza rent roll", "rent_roll", id_="1"), search("Cedar Plaza total rent", None, id_="2")
+            ),
+            message(search("Property: Cedar Plaza Total Rent", "rent_roll")),
+            message(answer("insufficient_evidence", "Scripted stand-in.")),
+        ]
 
-    common = dict(top_k=top_k, candidates=10, generation="live", settings=Settings())
-    here = ask_langgraph(client, embedder, s, question, model_client=Model(*responses()), **common)
+    common = dict(generation="live", settings=Settings())
+    settings = RetrievalSettings(top_k=top_k, candidates=10)
+    here = ask_langgraph(
+        Retrieval(client, embedder, None, settings), s, question, model_client=Model(*responses()), **common
+    )
     model = Model(*responses())
     with McpRetrieval(params(scenario, top_k=top_k), s, expected(top_k)) as backend:
-        remote = ask_langgraph(None, None, s, question, model_client=model, retrieval_backend=backend, **common)
+        remote = ask_langgraph(
+            Retrieval(None, None, None, settings), s, question, model_client=model, retrieval_backend=backend, **common
+        )
     assert _behaviour(result_json(remote)) == _behaviour(result_json(here))  # trajectory, evidence, verdicts
     assert remote.retrieval_backend == "mcp (stdio)" and len(remote.backend_calls) == len(remote.searches)
     assert here.retrieval_backend == "local" and here.backend_calls == []
@@ -145,8 +135,15 @@ def test_a_stale_index_fails_preflight_before_any_model_call():
     _, _, s = local("a_normal")
     model = Model(message(answer()))
     with McpRetrieval(params("a_normal", "--stale"), s, expected()) as backend:
-        r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings(), candidates=10)
+        r = ask_langgraph(
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
+            s,
+            "What is due?",
+            model_client=model,
+            retrieval_backend=backend,
+            generation="live",
+            settings=Settings(),
+        )
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP): StaleIndexError")
 
@@ -156,8 +153,15 @@ def test_a_server_that_dies_or_hangs_ends_the_run_without_fallback(flag, message
     _, _, s = local("a_normal")
     model = Model(message(search("NW-118")), message(answer()))
     with McpRetrieval(params("a_normal", flag), s, expected(), timeout_s=2.0) as backend:
-        r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings(), candidates=10)
+        r = ask_langgraph(
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
+            s,
+            "What is due?",
+            model_client=model,
+            retrieval_backend=backend,
+            generation="live",
+            settings=Settings(),
+        )
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 1)
     assert message_part in r.error and r.backend_calls[0]["status"] == "transport error"
     assert r.context.sources == []  # nothing from a failed transport became evidence
@@ -168,8 +172,15 @@ def test_a_server_that_cannot_start_means_no_model_call():
     model = Model(message(answer()))
     broken = StdioServerParameters(command=sys.executable, args=["-c", "import sys; sys.exit(7)"])
     with McpRetrieval(broken, s, expected(), timeout_s=5.0) as backend:
-        r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                          generation="live", settings=Settings(), candidates=10)
+        r = ask_langgraph(
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
+            s,
+            "What is due?",
+            model_client=model,
+            retrieval_backend=backend,
+            generation="live",
+            settings=Settings(),
+        )
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP)")
 
@@ -182,12 +193,19 @@ def pid_after(tmp_path, *flags, timeout_s=3.0, question=True, config=None):
     pid_file = tmp_path / "server.pid"
     _, _, s = local("a_normal")
     model = Model(message(search("NW-118")), message(answer()))
-    with McpRetrieval(params("a_normal", "--pid-file", str(pid_file), *flags), s, config or expected(),
-                      timeout_s=timeout_s) as backend:
+    with McpRetrieval(
+        params("a_normal", "--pid-file", str(pid_file), *flags), s, config or expected(), timeout_s=timeout_s
+    ) as backend:
         if question:
-            r = ask_langgraph(None, None, s, "What is due?", model_client=model, retrieval_backend=backend,
-                              generation="live", settings=Settings(), candidates=10,
-                              top_k=(config or expected()).top_k)
+            r = ask_langgraph(
+                Retrieval(None, None, None, RetrievalSettings(top_k=(config or expected()).top_k, candidates=10)),
+                s,
+                "What is due?",
+                model_client=model,
+                retrieval_backend=backend,
+                generation="live",
+                settings=Settings(),
+            )
             assert r.outcome == "retrieval_failed"
         else:
             assert backend.preflight().startswith("retrieval preflight failed (MCP): could not connect")
@@ -202,9 +220,24 @@ def test_no_server_process_remains_after_a_request_timeout(tmp_path):
     assert not alive(pid_after(tmp_path, "--slow", timeout_s=2.0))
 
 
-@pytest.mark.parametrize("flags, config", [(("--stale",), None), ((), RetrievalConfig(  # wrong expected top-k
-    mode="hybrid", top_k=2, candidates=10, rrf_k=60, reranker=None, embedding=FakeEmbedder(dim=1024).model_name,
-    index="memory"))])
+@pytest.mark.parametrize(
+    "flags, config",
+    [
+        (("--stale",), None),
+        (
+            (),
+            RetrievalConfig(  # wrong expected top-k
+                mode="hybrid",
+                top_k=2,
+                candidates=10,
+                rrf_k=60,
+                reranker=None,
+                embedding=FakeEmbedder(dim=1024).model_name,
+                index="memory",
+            ),
+        ),
+    ],
+)
 def test_no_server_process_remains_after_a_failed_question_run(tmp_path, flags, config):
     assert not alive(pid_after(tmp_path, *flags, config=config))
 

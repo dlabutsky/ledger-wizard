@@ -19,6 +19,7 @@ from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, RESULT_HEADER, TOOLS, parse_search_result, task_message
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -27,9 +28,16 @@ FAKE_KEY = "test-key-offline-not-a-secret"
 
 
 def message(content, stop="tool_use", usage=(1424, 162)):
-    return {"id": "msg_offline", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
-            "content": content, "stop_reason": stop, "stop_sequence": None,
-            "usage": {"input_tokens": usage[0], "output_tokens": usage[1]}}
+    return {
+        "id": "msg_offline",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "content": content,
+        "stop_reason": stop,
+        "stop_sequence": None,
+        "usage": {"input_tokens": usage[0], "output_tokens": usage[1]},
+    }
 
 
 @pytest.fixture
@@ -62,32 +70,62 @@ def scenario():
 
 
 def search_turn(body):
-    return 200, message([{"type": "tool_use", "id": "toolu_1", "name": "search_documents",
-                          "input": {"query": "SI-0042", "doc_type": None}, "caller": {"type": "direct"}}])
+    return 200, message(
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "search_documents",
+                "input": {"query": "SI-0042", "doc_type": None},
+                "caller": {"type": "direct"},
+            }
+        ]
+    )
 
 
 def answer_from_tool_result(body):
     """Cites the remittance advice from the excerpts this request delivered, as a model would."""
     result = body["messages"][-1]["content"][0]
     excerpt = next(e for e in parse_search_result(result["content"])["excerpts"] if e["doc_id"] == "D004")
-    return 200, message([{"type": "tool_use", "id": "toolu_2", "name": "submit_answer", "caller": {"type": "direct"},
-                          "input": {"status": "answered", "answer": "EUR 1,200.00 paid; EUR 1,800.00 outstanding.",
-                                    "citations": [{"chunk_id": excerpt["chunk_id"],
-                                                   "quote": "The remaining balance of EUR 1,800.00"}]}}],
-                        usage=(2950, 120))
+    return 200, message(
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu_2",
+                "name": "submit_answer",
+                "caller": {"type": "direct"},
+                "input": {
+                    "status": "answered",
+                    "answer": "EUR 1,200.00 paid; EUR 1,800.00 outstanding.",
+                    "citations": [{"chunk_id": excerpt["chunk_id"], "quote": "The remaining balance of EUR 1,800.00"}],
+                },
+            }
+        ],
+        usage=(2950, 120),
+    )
 
 
 def test_a_search_and_answer_run_through_chat_anthropics_own_sdk_transport(sdk, scenario):
     calls, replies, built = sdk
     replies += [search_turn, answer_from_tool_result]
     client, embedder, s = scenario
-    r = ask_langgraph(client, embedder, s, QUESTION, generation="live", candidates=10, settings=Settings())
+    r = ask_langgraph(
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        s,
+        QUESTION,
+        generation="live",
+        settings=Settings(),
+    )
 
     assert (r.outcome, r.termination, r.verified, r.llm_calls) == ("answered", "submitted", True, 2)
     assert [c.doc_id for c in r.citations] == ["D004"] and r.undelivered == []
     assert "D004" in {src.doc_id for src in r.context.sources}  # cited evidence was delivered in request 2
     assert (r.generation.mode, r.generation.model, r.generation.input_tokens, r.generation.output_tokens) == (
-        "live", "claude-haiku-5-5", 1424 + 2950, 162 + 120)
+        "live",
+        "claude-haiku-5-5",
+        1424 + 2950,
+        162 + 120,
+    )
     assert r.generation.stop_reason == "tool_use" and "stop tool_use" in r.events[1]["detail"]
 
     (first, body1), (second, body2) = calls
@@ -96,14 +134,27 @@ def test_a_search_and_answer_run_through_chat_anthropics_own_sdk_transport(sdk, 
     assert FAKE_KEY in first.headers["authorization"] and "anthropic-version" in first.headers  # sent, never logged
     assert first.headers["x-stainless-retry-count"] == "0"  # the 60 s timeout is on the client (extensions above)
     assert {k: body1[k] for k in ("model", "max_tokens", "thinking", "output_config")} == {
-        "model": "claude-haiku-5-5", "max_tokens": 2048, "thinking": {"type": "disabled"},
-        "output_config": {"effort": "low"}}
+        "model": "claude-haiku-5-5",
+        "max_tokens": 2048,
+        "thinking": {"type": "disabled"},
+        "output_config": {"effort": "low"},
+    }
     assert body1["system"] == AGENT_SYSTEM_PROMPT and body1["tools"] == TOOLS and "stream" not in body1
-    assert body1["messages"] == [{"role": "user", "content": task_message(QUESTION, sorted(
-        {d.doc_type for d in s.documents}))}]
-    assert body2["messages"][1] == {"role": "assistant", "content": [  # resent with the caller field it came with
-        {"type": "tool_use", "name": "search_documents", "input": {"query": "SI-0042", "doc_type": None},
-         "id": "toolu_1", "caller": {"type": "direct"}}]}
+    assert body1["messages"] == [
+        {"role": "user", "content": task_message(QUESTION, sorted({d.doc_type for d in s.documents}))}
+    ]
+    assert body2["messages"][1] == {
+        "role": "assistant",
+        "content": [  # resent with the caller field it came with
+            {
+                "type": "tool_use",
+                "name": "search_documents",
+                "input": {"query": "SI-0042", "doc_type": None},
+                "id": "toolu_1",
+                "caller": {"type": "direct"},
+            }
+        ],
+    }
     (tool_result,) = body2["messages"][2]["content"]
     assert (tool_result["tool_use_id"], tool_result["is_error"]) == ("toolu_1", False)
     assert tool_result["content"].startswith(RESULT_HEADER) and body2["tools"] == TOOLS
@@ -113,7 +164,13 @@ def test_no_automatic_retry_and_a_failed_call_ends_the_run(sdk, scenario):
     calls, replies, _ = sdk
     replies += [lambda body: (529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})] * 3
     client, embedder, s = scenario
-    r = ask_langgraph(client, embedder, s, QUESTION, generation="live", candidates=10, settings=Settings())
+    r = ask_langgraph(
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        s,
+        QUESTION,
+        generation="live",
+        settings=Settings(),
+    )
     assert len(calls) == 1  # RAG_MAX_RETRIES = 0: one attempt, no retry
     assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 0)
     assert "overloaded" in r.error.lower() and FAKE_KEY not in r.error

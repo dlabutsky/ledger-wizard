@@ -94,8 +94,10 @@ def schema_structure(schema: Any) -> Any:
 # The input contract the host relies on: exactly query (1-500 chars, required) and an optional, nullable doc_type.
 EXPECTED_INPUT_STRUCTURE = {
     "type": "object",
-    "properties": {"query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS},
-                   "doc_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}},
+    "properties": {
+        "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS},
+        "doc_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+    },
     "required": ["query"],
 }
 

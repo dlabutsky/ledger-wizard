@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import hashlib
 import json
 import os
 import subprocess
@@ -77,7 +76,14 @@ from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
-from ledger_wizard.provenance import NOT_APPLICABLE, build_manifest, compare_manifests, model_artifact
+from ledger_wizard.provenance import (
+    NOT_APPLICABLE,
+    REPO,
+    build_manifest,
+    compare_manifests,
+    model_artifact,
+    sha256_text,
+)
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig
 from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import ContextPack, ContextSource
@@ -101,7 +107,6 @@ from ledger_wizard.retrieval.embedding import MODEL_NAME, MODEL_SOURCE, Embedder
 from ledger_wizard.retrieval.rerank import Reranker
 from ledger_wizard.retrieval.search import DEFAULT_RRF_K, Retrieval, RetrievalSettings
 
-REPO = Path(__file__).resolve().parents[3]
 REPORT_FORMAT = 4  # 3: manifest and usage (13); 4: transport, invocation budget, failure records (13.1)
 
 
@@ -142,10 +147,6 @@ def pipeline_prompt_and_tools(pipeline: str) -> tuple[str, Any]:
 
         return (f"{AGENT_SYSTEM_PROMPT}\n\n{REVIEWER_SYSTEM_PROMPT}\n\n{revision_instruction()}", [*TOOLS, REVIEW_TOOL])
     return (AGENT_SYSTEM_PROMPT, TOOLS) if pipeline in AGENTIC else (SYSTEM_PROMPT, ANSWER_TOOL)
-
-
-def sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def git_commit() -> str:
@@ -541,9 +542,9 @@ def run_evaluation(
         "format": REPORT_FORMAT,
         "created": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S"),
         "git_commit": git_commit(),
-        "dataset_sha256": sha256(Path(dataset).read_text(encoding="utf-8")),
-        "prompt_sha256": sha256(prompt),
-        "tool_sha256": sha256(json.dumps(tools, sort_keys=True)),
+        "dataset_sha256": sha256_text(Path(dataset).read_text(encoding="utf-8")),
+        "prompt_sha256": sha256_text(prompt),
+        "tool_sha256": sha256_text(json.dumps(tools, sort_keys=True)),
         "settings": dataclasses.asdict(settings),
         "config": cfg
         | {"reranker": getattr(reranker, "model_name", None), "embedding": getattr(embedder, "model_name", None)},

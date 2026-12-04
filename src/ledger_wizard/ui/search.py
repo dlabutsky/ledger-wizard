@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
 from ledger_wizard.retrieval.examples import ExampleQuery, examples_for, expected_rank
@@ -255,7 +255,7 @@ def render_semantic_search(scenario: Scenario) -> None:
         c2.number_input("Candidate depth", min_value=1, max_value=MAX_TOP_K, value=DEFAULT_CANDIDATES, step=1)
     )
     rrf_k = int(c3.number_input("RRF constant k (hybrid)", min_value=1, max_value=1000, value=DEFAULT_RRF_K, step=1))
-    doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
+    doc_types = document_types(scenario)
     choice_type = c4.selectbox("Document type", ["(all)"] + doc_types)
     doc_type = None if choice_type == "(all)" else choice_type
     reranker_cached = is_reranker_cached()

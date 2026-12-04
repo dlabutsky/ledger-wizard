@@ -85,7 +85,8 @@ class RagResult:
         return "verified" if self.citations else "no_citations"
 
 
-def _ms(start: float) -> float:
+def elapsed_ms(start: float) -> float:
+    """Milliseconds since ``start`` (``time.perf_counter``), as every RAG result records them."""
     return round(1000 * (time.perf_counter() - start), 2)
 
 
@@ -164,9 +165,9 @@ def ask(
             telemetry.record_retrieval(found, result.retrieval)
     except Exception as exc:
         result.error = f"retrieval failed: {type(exc).__name__}: {exc}"
-        result.timings_ms = {"retrieval": _ms(started), "total": _ms(started)}
+        result.timings_ms = {"retrieval": elapsed_ms(started), "total": elapsed_ms(started)}
         return result
-    result.timings_ms["retrieval"] = _ms(started)
+    result.timings_ms["retrieval"] = elapsed_ms(started)
     pack = result.context = build_context(result.retrieval.hits, scenario, context_budget)
 
     if not pack.sources:
@@ -175,7 +176,7 @@ def ask(
         result.answer = RagAnswer(
             status="insufficient_evidence", answer=f"{why}; no model call was made.", citations=[]
         )
-        result.timings_ms["total"] = _ms(started)
+        result.timings_ms["total"] = elapsed_ms(started)
         return result
 
     message = user_message(question, pack)
@@ -195,9 +196,9 @@ def ask(
     except Exception as exc:
         result.outcome = "generation_failed"
         result.error = f"generation failed: {type(exc).__name__}: {exc}"
-        result.timings_ms |= {"generation": _ms(t), "total": _ms(started)}
+        result.timings_ms |= {"generation": elapsed_ms(t), "total": elapsed_ms(started)}
         return result
-    info.latency_ms = _ms(t)
+    info.latency_ms = elapsed_ms(t)
     info.input_tokens, info.output_tokens = response.usage.input_tokens, response.usage.output_tokens
     info.est_cost_usd = settings.estimate_cost(info.input_tokens, info.output_tokens)
     info.stop_reason = response.stop_reason
@@ -211,5 +212,5 @@ def ask(
         with telemetry.span("validate answer", ledgerwizard__citations=len(answer.citations)) as check:
             result.citations, result.citation_problems = check_citations(answer, pack, scenario)
             telemetry.set_attributes(check, ledgerwizard__citation_state=result.citation_state)
-    result.timings_ms["total"] = _ms(started)
+    result.timings_ms["total"] = elapsed_ms(started)
     return result

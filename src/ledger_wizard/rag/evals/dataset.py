@@ -8,14 +8,14 @@ references used to re-analyse a saved report are the ones it was graded with, or
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-REPO = Path(__file__).resolve().parents[4]
+from ledger_wizard.provenance import REPO, sha256_text
+
 DATASET = REPO / "evaluation" / "rag_questions.json"
 REFERENCE_FIELDS = ("acceptable_statuses", "expected_answer", "expected_sources")
 
@@ -49,10 +49,6 @@ def load_references(path: Path = DATASET) -> dict[str, dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ reference integrity (Checkpoint 13.1)
-
-
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class ReferenceMismatch(ValueError):

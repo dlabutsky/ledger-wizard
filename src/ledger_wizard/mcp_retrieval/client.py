@@ -31,7 +31,7 @@ from mcp.types import TextContent, TextResourceContents
 from pydantic import BaseModel, ValidationError
 
 from ledger_wizard import telemetry
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
@@ -197,7 +197,7 @@ class McpRetrieval:
             self.info = self._resource(SCENARIO_URI, ScenarioInfo)
             if self.info.scenario != self.scenario.name:
                 raise McpContractError(f"server is bound to {self.info.scenario!r}, not {self.scenario.name!r}")
-            if self.info.doc_types != sorted({d.doc_type for d in self.scenario.documents if d.doc_type}):
+            if self.info.doc_types != document_types(self.scenario):
                 raise McpContractError("server reports other document types than the scenario has")
             if mismatch := _differences(self.info.config, self.expected):
                 raise McpContractError(f"configuration mismatch: {mismatch}")

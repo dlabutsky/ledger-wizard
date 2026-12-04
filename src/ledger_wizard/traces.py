@@ -24,7 +24,6 @@ reported as unavailable, never reconstructed from current code.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from dataclasses import asdict, fields
@@ -84,17 +83,13 @@ def default_trace_dir() -> Path:
     return Path(os.environ.get(TRACE_DIR_ENV) or Path.home() / ".ledgerwizard" / "traces")
 
 
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def document_hashes(scenario: Scenario) -> dict[str, str]:
-    return {d.doc_id: _sha256(d.text) for d in scenario.documents}
+    return {d.doc_id: sha256_text(d.text) for d in scenario.documents}
 
 
 def context_hash(scenario: Scenario) -> str:
     """Fingerprint of the full accounting context (chart, opening balances, rules, policies, period)."""
-    return _sha256(scenario.context.model_dump_json())
+    return sha256_text(scenario.context.model_dump_json())
 
 
 def build_trace(

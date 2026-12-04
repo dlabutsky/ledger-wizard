@@ -25,6 +25,7 @@ from rag_support import message, tool
 from ledger_wizard import telemetry
 from ledger_wizard.agent import llm
 from ledger_wizard.config import Settings
+from ledger_wizard.provenance import sha256_text
 from ledger_wizard.rag import agentic, cli, evaluation, pipeline
 from ledger_wizard.rag.evals import dataset as ds
 from ledger_wizard.rag.evals.usage import recorded_transport, transport_attempts
@@ -270,7 +271,7 @@ def test_cli_reports_a_stopped_run(cli_env, capsys, monkeypatch):
 def test_agentic_run_shares_the_report_format_and_records_every_call(tmp_path, dataset, stubbed):
     report, path = run_eval(tmp_path, dataset, AGENTIC, factory=agentic.AgenticMockClient)
     assert report["config"]["pipeline"] == "agentic" and report["config"]["max_searches"] == 5
-    assert report["prompt_sha256"] == evaluation.sha256(agentic.AGENT_SYSTEM_PROMPT)
+    assert report["prompt_sha256"] == sha256_text(agentic.AGENT_SYSTEM_PROMPT)
     first = report["questions"][0]
     assert len(first["model_calls"]) == 3 and first["result"]["termination"] == "submitted"
     assert [s["status"] for s in first["result"]["searches"]] == ["retrieved", "retrieved"]

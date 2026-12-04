@@ -22,6 +22,7 @@ from rag_support import INVOICE, ranked
 
 from ledger_wizard import telemetry
 from ledger_wizard.config import Settings
+from ledger_wizard.provenance import sha256_text
 from ledger_wizard.rag import agentic, cli, evaluation
 from ledger_wizard.rag.evaluation import RecordingClient, ReplayClient, RunConfig, replay_report, revalidate_report
 from ledger_wizard.rag.generation import ExtractiveMockClient
@@ -152,7 +153,7 @@ def test_agentic_replay_compares_every_call(tmp_path, dataset, stubbed):
 
 def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dataset, stubbed):
     report, _ = run_eval(tmp_path, dataset, LANGGRAPH, factory=agentic.AgenticMockClient)
-    assert report["config"]["pipeline"] == "langgraph" and report["prompt_sha256"] == evaluation.sha256(
+    assert report["config"]["pipeline"] == "langgraph" and report["prompt_sha256"] == sha256_text(
         agentic.AGENT_SYSTEM_PROMPT
     )
     first = report["questions"][0]
@@ -174,10 +175,10 @@ def test_multi_agent_runs_share_the_report_format_budgets_and_exact_replay(tmp_p
     )
     report, _ = run_eval(tmp_path, dataset, config, factory=MultiAgentMockClient)
     both = 2 * chr(10)  # the researcher and reviewer prompts and the revision instruction
-    assert report["prompt_sha256"] == evaluation.sha256(
+    assert report["prompt_sha256"] == sha256_text(
         agentic.AGENT_SYSTEM_PROMPT + both + REVIEWER_SYSTEM_PROMPT + both + revision_instruction()
     )
-    assert report["tool_sha256"] == evaluation.sha256(json.dumps([*agentic.TOOLS, REVIEW_TOOL], sort_keys=True))
+    assert report["tool_sha256"] == sha256_text(json.dumps([*agentic.TOOLS, REVIEW_TOOL], sort_keys=True))
     assert report["manifest"]["recorded"]["agent"] == {"max_llm_calls": 10, "max_searches": 6, "token_budget": 40_000}
     first = report["questions"][0]
     assert first["result"]["pipeline"] == "multi_agent" and first["result"]["limits"]["max_model_calls"] == 10

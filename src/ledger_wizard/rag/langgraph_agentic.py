@@ -55,7 +55,7 @@ from langsmith import tracing_context
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.rag.agentic import (
     ALREADY_ANSWERED,
     LAST_TURN,
@@ -501,7 +501,7 @@ def make_deps(
     if model_client is None and generation == "mock":
         model_client = AgenticMockClient()
     model = chat_model(settings, transport=model_client)
-    doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
+    doc_types = document_types(scenario)
     search = local_search(retrieval, scenario) if retrieval_backend is None else retrieval_backend.search
     return GraphDeps(
         question,

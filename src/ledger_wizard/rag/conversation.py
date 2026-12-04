@@ -63,7 +63,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.rag.agentic import AgentConfig, AgenticMockClient, task_message
 from ledger_wizard.rag.graph_state import result_from_json, result_to_json
 from ledger_wizard.rag.langgraph_agentic import (
@@ -80,7 +80,7 @@ from ledger_wizard.rag.langgraph_agentic import (
     stream_graph,
     turn_state,
 )
-from ledger_wizard.rag.pipeline import Generation
+from ledger_wizard.rag.pipeline import Generation, elapsed_ms
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
@@ -552,10 +552,6 @@ def _require_checkpoint(snap: Any, checkpoint_id: str | None) -> None:
         )
 
 
-def _ms(started: float) -> float:
-    return round(1000 * (time.perf_counter() - started), 2)
-
-
 def _turn(graph: Any, thread_id: str, events: list[dict[str, Any]], started: float) -> ThreadTurn:
     """The outcome of a call, read back from the persisted state while the thread's lock is still held."""
     snap = _snapshot(graph, thread_id)
@@ -571,7 +567,7 @@ def _turn(graph: Any, thread_id: str, events: list[dict[str, Any]], started: flo
         _checkpoint_id(snap),
         list(v["history"]),
         list(events),
-        _ms(started),
+        elapsed_ms(started),
     )
 
 
@@ -699,7 +695,7 @@ def ask_in_thread(
                 False,
                 checkpoint_id=_checkpoint_id(snap) if exists else "",
                 history=list(previous["history"]),
-                elapsed_ms=_ms(started),
+                elapsed_ms=elapsed_ms(started),
                 recorded=False,
             )
         graph_input = state | {"messages": Overwrite(state["messages"])}  # replace, not append to, the last turn
@@ -753,7 +749,7 @@ def decide_review(
         deps = GraphDeps(
             state["question"],
             scenario,
-            sorted({d.doc_type for d in scenario.documents if d.doc_type}),
+            document_types(scenario),
             agent,
             recorded_retrieval(b["retrieval"]),
             _no_search,

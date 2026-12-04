@@ -32,7 +32,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from qdrant_client import QdrantClient
 
-from ledger_wizard.ingestion import Scenario, load_scenario
+from ledger_wizard.ingestion import Scenario, document_types, load_scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import BgeEmbedder, Embedder, is_model_cached
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
@@ -121,7 +121,7 @@ def _version() -> str:
 
 
 def build_server(s: Services) -> MCPServer:
-    doc_types = sorted({d.doc_type for d in s.scenario.documents if d.doc_type})
+    doc_types = document_types(s.scenario)
     c = s.config
     mcp = MCPServer(
         "ledgerwizard-retrieval",

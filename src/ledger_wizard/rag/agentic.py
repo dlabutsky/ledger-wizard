@@ -45,11 +45,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
-from ledger_wizard.ingestion import Scenario
+from ledger_wizard.ingestion import Scenario, document_types
 from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET, ContextPack, ContextSource, estimate_tokens
 from ledger_wizard.rag.generation import ANSWER_TOOL, TOOL_NAME, RagAnswer, extractive_answer
-from ledger_wizard.rag.pipeline import Generation, GenerationInfo, RagResult
+from ledger_wizard.rag.pipeline import Generation, GenerationInfo, RagResult, elapsed_ms
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError, tokenize
 from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult, preflight, retrieve
 
@@ -164,10 +164,6 @@ class AgenticResult(RagResult):
     tool_calls: int = 0
     config: dict[str, Any] = field(default_factory=dict)
     undelivered: list[ContextSource] = field(default_factory=list)  # pending during the run
-
-
-def _ms(start: float) -> float:
-    return round(1000 * (time.perf_counter() - start), 2)
 
 
 def thinking_error(settings: Settings) -> str:
@@ -304,7 +300,7 @@ def ask_agentic(
         context=pack,
         config=run_config(retrieval, agent),
     )
-    doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
+    doc_types = document_types(scenario)
     messages: list[dict[str, Any]] = [{"role": "user", "content": task_message(question, doc_types)}]
     seen: dict[tuple[str, str | None], int] = {}
     all_hits: list[RankedHit] = []
@@ -342,7 +338,7 @@ def ask_agentic(
             pack.sources += result.undelivered
             pack.estimated_tokens += sum(s.estimated_tokens for s in result.undelivered)
             result.undelivered = []
-        info.latency_ms = round(info.latency_ms + _ms(t), 2)
+        info.latency_ms = round(info.latency_ms + elapsed_ms(t), 2)
         info.input_tokens += response.usage.input_tokens
         info.output_tokens += response.usage.output_tokens
         info.stop_reason = response.stop_reason
@@ -389,7 +385,7 @@ def ask_agentic(
                     agent,
                     search,
                 )
-                retrieval_ms += _ms(t)
+                retrieval_ms += elapsed_ms(t)
                 if content is None:  # retrieval itself failed: stop, do not loop on a broken index
                     break
                 results.append(_tool_result(b.id, content, is_error))
@@ -448,7 +444,11 @@ def finalize(
         result.error = f"stopped at the {result.termination.replace('_', ' ')} limit before an answer was submitted"
     elif result.termination == "retrieval_failed":
         result.outcome = "retrieval_failed"
-    result.timings_ms = {"retrieval": round(retrieval_ms, 2), "generation": info.latency_ms, "total": _ms(started)}
+    result.timings_ms = {
+        "retrieval": round(retrieval_ms, 2),
+        "generation": info.latency_ms,
+        "total": elapsed_ms(started),
+    }
     return result
 
 

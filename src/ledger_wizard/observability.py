@@ -109,9 +109,8 @@ def run_demo(out_dir: Path, client: Any, embedder: Any, reranker: Any = None, mc
     from ledger_wizard.config import Settings
     from ledger_wizard.ingestion import load_scenario
     from ledger_wizard.rag import conversation as cv
-    from ledger_wizard.rag.agentic import ask_agentic
-    from ledger_wizard.rag.langgraph_agentic import ask_langgraph
-    from ledger_wizard.rag.pipeline import ask
+    from ledger_wizard.rag.dispatch import answer
+    from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
     from ledger_wizard.retrieval.store import index_scenario
     from ledger_wizard.workflow import run_scenario
 
@@ -122,32 +121,24 @@ def run_demo(out_dir: Path, client: Any, embedder: Any, reranker: Any = None, mc
         scenario, settings = load_scenario("a_normal"), Settings()
         index_scenario(client, embedder, scenario, payload_index=False)
         accounting = run_scenario("a_normal", Settings(mode="mock"))
-        kw = dict(candidates=10, settings=settings, reranker=reranker)
-        standard = ask(client, embedder, scenario, QUESTION, **kw)
-        native = ask_agentic(client, embedder, scenario, QUESTION, **kw)
-        graph = ask_langgraph(client, embedder, scenario, QUESTION, **kw)
+        retrieval = Retrieval(client, embedder, reranker, RetrievalSettings(candidates=10))
+        standard, native, graph = (
+            answer(p, retrieval, scenario, QUESTION, settings=settings) for p in ("standard", "agentic", "langgraph")
+        )
         via_mcp = None
         if mcp:  # the same question with retrieval behind the stdio MCP server (host-side retrieval spans)
             from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
 
             config = expected_config(top_k=5, candidates=10, rerank=reranker is not None, index="memory")
             with McpRetrieval(server_parameters("a_normal", config), scenario, config) as backend:
-                via_mcp = ask_langgraph(None, None, scenario, QUESTION, retrieval_backend=backend, **kw)
+                via_mcp = answer(
+                    "langgraph", retrieval, scenario, QUESTION, settings=settings, retrieval_backend=backend
+                )
         db = Path(tempfile.mkdtemp()) / "conversations.sqlite"  # a throwaway database for the demo
         tid = cv.new_thread_id()
         with cv.open_store(db) as saver:
             paused = cv.ask_in_thread(
-                saver,
-                tid,
-                client,
-                embedder,
-                scenario,
-                QUESTION,
-                cv.ThreadConfig(candidates=10, reranker=getattr(reranker, "model_name", None)),
-                new=True,
-                review=True,
-                settings=settings,
-                reranker=reranker,
+                saver, tid, retrieval, scenario, QUESTION, cv.ThreadConfig(), new=True, review=True, settings=settings
             )
         with cv.open_store(db) as saver:
             decided = cv.decide_review(

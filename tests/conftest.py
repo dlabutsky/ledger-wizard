@@ -16,6 +16,7 @@ from ledger_wizard.domain import (
     SourceDocument,
 )
 from ledger_wizard.ingestion import load_scenario
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 pytest_plugins = ["marker_policy", "pytester"]
 
@@ -233,3 +234,12 @@ class FakeEmbedder:
 @pytest.fixture
 def fake_embedder():
     return FakeEmbedder()
+
+
+RETRIEVAL_KEYS = ("mode", "top_k", "candidates", "rrf_k", "chunking", "collection")
+
+
+def retrieval_from(kw: dict, client="qdrant", embedder="embedder", reranker=None) -> Retrieval:
+    """Pop a test's retrieval options (``reranker`` and the ``RetrievalSettings`` fields) into a ``Retrieval``."""
+    settings = RetrievalSettings(**{k: kw.pop(k) for k in RETRIEVAL_KEYS if k in kw})
+    return Retrieval(client, embedder, kw.pop("reranker", reranker), settings)

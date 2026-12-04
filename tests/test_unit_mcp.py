@@ -39,7 +39,7 @@ from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
+from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult, RetrievalSettings
 from ledger_wizard.retrieval.store import IncompatibleIndexError, SearchHit, StaleIndexError
 
 pytestmark = pytest.mark.unit
@@ -85,10 +85,10 @@ def env(monkeypatch):
     return env
 
 
-def run_config(config):
-    """The run settings a host derives from the retrieval configuration it expects (what it reports in results)."""
-    return dict(
-        mode=config.mode, top_k=config.top_k, candidates=config.candidates, rrf_k=config.rrf_k, reranker=config.reranker
+def host_retrieval(config):
+    """The retrieval a host derives from the configuration it expects (what it reports in results); no local services."""
+    return Retrieval(
+        None, None, config.reranker, RetrievalSettings(config.mode, config.top_k, config.candidates, config.rrf_k)
     )
 
 
@@ -538,15 +538,13 @@ def test_langgraph_routes_searches_through_mcp_and_records_them(env):
     model = Model(message(search("total due")), message(answer("insufficient_evidence", "Not stated.")))
     with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(
-            None,
-            None,
+            host_retrieval(CONFIG),
             SC,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            **run_config(CONFIG),
         )
     assert (r.retrieval_backend, [c["query"] for c in r.backend_calls]) == ("mcp (stdio)", ["total due"])
     assert [s.doc_id for s in r.context.sources] == [DOCS[0].doc_id, DOCS[2].doc_id] and r.llm_calls == 2
@@ -557,15 +555,13 @@ def test_a_failed_mcp_preflight_means_no_model_call(env):
     model = Model(message(answer()))
     with McpRetrieval(env.server, SC, CONFIG) as backend:
         r = ask_langgraph(
-            None,
-            None,
+            host_retrieval(CONFIG),
             SC,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            **run_config(CONFIG),
         )
     assert (r.outcome, r.llm_calls, model.requests, r.retrieval_backend) == ("retrieval_failed", 0, [], "mcp (stdio)")
 
@@ -628,15 +624,13 @@ def test_any_configuration_mismatch_fails_preflight_with_no_model_call(env, fiel
     model = Model(message(answer()))
     with McpRetrieval(env.server, SC, intended) as backend:  # the host runs (and expects) ``intended``
         r = ask_langgraph(
-            None,
-            None,
+            host_retrieval(intended),
             SC,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            **run_config(intended),
         )
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert f"configuration mismatch: {field}: server {getattr(CONFIG, field)!r}, expected {value!r}" in r.error

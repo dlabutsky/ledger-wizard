@@ -78,9 +78,10 @@ from ledger_wizard.agent.llm import ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.provenance import NOT_APPLICABLE, build_manifest, compare_manifests, model_artifact
-from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig, ask_agentic
+from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig
 from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import ContextPack, ContextSource
+from ledger_wizard.rag.dispatch import answer
 from ledger_wizard.rag.evals.dataset import (  # noqa: F401  (re-exported: the CLI and callers import them here)
     DATASET,
     REFERENCE_FIELDS,
@@ -94,10 +95,11 @@ from ledger_wizard.rag.evals.dataset import (  # noqa: F401  (re-exported: the C
 from ledger_wizard.rag.evals.metrics import citation_state, grade
 from ledger_wizard.rag.evals.usage import question_usage, recorded_transport, report_prices, run_usage
 from ledger_wizard.rag.generation import ANSWER_TOOL, SYSTEM_PROMPT, RagAnswer
-from ledger_wizard.rag.pipeline import Generation, RagResult, ask
+from ledger_wizard.rag.pipeline import Generation, RagResult
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.embedding import MODEL_NAME, MODEL_SOURCE, Embedder
 from ledger_wizard.retrieval.rerank import Reranker
+from ledger_wizard.retrieval.search import DEFAULT_RRF_K, Retrieval, RetrievalSettings
 
 REPO = Path(__file__).resolve().parents[3]
 REPORT_FORMAT = 4  # 3: manifest and usage (13); 4: transport, invocation budget, failure records (13.1)
@@ -241,100 +243,18 @@ def result_json(res: RagResult) -> dict[str, Any]:
     return out | {"verified": res.verified, "citation_state": res.citation_state}
 
 
-def _ask(
-    client: QdrantClient,
-    embedder: Embedder,
-    reranker: Reranker | None,
-    scenario: Scenario,
-    question: str,
-    config: dict[str, Any],
-    settings: Settings,
-    model_client: ModelClient,
-    generation: Generation,
-    retrieval_backend: Any = None,
-) -> RagResult:
-    pipeline = config.get("pipeline", "standard")
-    if retrieval_backend is not None:  # LangGraph with another retrieval transport (one connection per question)
-        from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+AGENT_FIELDS = ("max_llm_calls", "max_searches", "token_budget", "context_budget")
 
-        agent = AgentConfig(
-            config["max_llm_calls"], config["max_searches"], config["token_budget"], config["context_budget"]
-        )
-        with retrieval_backend(scenario) as backend:
-            return ask_langgraph(
-                client,
-                embedder,
-                scenario,
-                question,
-                mode=config["mode"],
-                reranker=reranker if config["rerank"] else None,
-                top_k=config["top_k"],
-                candidates=config["candidates"],
-                rrf_k=config.get("rrf_k", 60),
-                agent=agent,
-                generation=generation,
-                settings=settings,
-                model_client=model_client,
-                retrieval_backend=backend,
-            )
-    if pipeline == "multi_agent":  # imported here: the other pipelines never load it
-        from ledger_wizard.rag.multi_agent import MultiAgentLimits, ask_multi_agent
 
-        limits = MultiAgentLimits(
-            config["max_llm_calls"], config["max_searches"], config["token_budget"], config["context_budget"]
-        )
-        return ask_multi_agent(
-            client,
-            embedder,
-            scenario,
-            question,
-            mode=config["mode"],
-            reranker=reranker if config["rerank"] else None,
-            top_k=config["top_k"],
-            candidates=config["candidates"],
-            rrf_k=config.get("rrf_k", 60),
-            limits=limits,
-            generation=generation,
-            settings=settings,
-            model_client=model_client,
-        )
-    if pipeline in ("agentic", "langgraph"):
-        agent = AgentConfig(
-            config["max_llm_calls"], config["max_searches"], config["token_budget"], config["context_budget"]
-        )
-        run = ask_agentic
-        if pipeline == "langgraph":  # imported here: Standard and native Agentic RAG never load the frameworks
-            from ledger_wizard.rag.langgraph_agentic import ask_langgraph as run
-        return run(
-            client,
-            embedder,
-            scenario,
-            question,
-            mode=config["mode"],
-            reranker=reranker if config["rerank"] else None,
-            top_k=config["top_k"],
-            candidates=config["candidates"],
-            rrf_k=config.get("rrf_k", 60),
-            agent=agent,
-            generation=generation,
-            settings=settings,
-            model_client=model_client,
-        )
-    return ask(
-        client,
-        embedder,
-        scenario,
-        question,
-        mode=config["mode"],
-        reranker=reranker if config["rerank"] else None,
-        top_k=config["top_k"],
-        candidates=config["candidates"],
-        rrf_k=config.get("rrf_k", 60),
-        context_budget=config["context_budget"],
-        generation=generation,
-        settings=settings,
-        model_client=model_client,
+def retrieval_for(
+    config: dict[str, Any], client: QdrantClient, embedder: Embedder, reranker: Reranker | None
+) -> Retrieval:
+    """The local retrieval a run configuration describes (recorded reports included: missing values take the
+    defaults the run used)."""
+    settings = RetrievalSettings(
+        config["mode"], config["top_k"], config["candidates"], config.get("rrf_k", DEFAULT_RRF_K)
     )
+    return Retrieval(client, embedder, reranker if config["rerank"] else None, settings)
 
 
 FAILURE_CATEGORIES = ("invocation_limit", "api", "model_integration", "unexpected")
@@ -397,9 +317,7 @@ def failed_result(
 
 
 def run_question(
-    client: QdrantClient,
-    embedder: Embedder,
-    reranker: Reranker | None,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     config: dict[str, Any],
@@ -408,24 +326,20 @@ def run_question(
     generation: Generation,
     retrieval_backend: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Run one question through ``_ask``; an exception becomes a failed-question record (the recorder keeps every
-    exchange made before it). Returns the result JSON and the failure (None on success)."""
+    """Run one question through its pipeline (``dispatch.answer``); an exception becomes a failed-question record (the
+    recorder keeps every exchange made before it). Returns the result JSON and the failure (None on success).
+    ``retrieval_backend(scenario)`` opens one backend connection (e.g. MCP) for this question."""
     started = time.perf_counter()
+    pipeline = config.get("pipeline", "standard")
+    agent = AgentConfig(**{k: config[k] for k in AGENT_FIELDS if k in config})
+    options = {"agent": agent, "generation": generation, "settings": settings, "model_client": recorder}
     try:
-        return result_json(
-            _ask(
-                client,
-                embedder,
-                reranker,
-                scenario,
-                question,
-                config,
-                settings,
-                recorder,
-                generation,
-                retrieval_backend,
-            )
-        ), None
+        if retrieval_backend is None:
+            return result_json(answer(pipeline, retrieval, scenario, question, **options)), None
+        with retrieval_backend(scenario) as backend:
+            return result_json(
+                answer(pipeline, retrieval, scenario, question, retrieval_backend=backend, **options)
+            ), None
     except Exception as exc:
         failed = failed_result(scenario.name, question, config, generation, recorder, exc, started)
         return failed, failed["failure"]
@@ -701,9 +615,7 @@ def run_evaluation(
             recorder = RecordingClient(model_client, budget)
             pending = (q, recorder, time.perf_counter())
             res, failure = run_question(
-                client,
-                embedder,
-                reranker,
+                retrieval_for(cfg, client, embedder, reranker),
                 scenarios[q.scenario],
                 q.question,
                 cfg,
@@ -1080,9 +992,7 @@ def replay_report(
         # the pipeline gets the recorded generation mode (identical requests); telemetry labels the run a replay
         with telemetry.replaying(info.get("mode", "mock")):
             res, _ = run_question(
-                client,
-                embedder,
-                reranker,
+                retrieval_for(config, client, embedder, reranker),
                 scenarios[e["scenario"]],
                 e["question"],
                 config,
@@ -1232,9 +1142,7 @@ def parity_report(
         recorder = RecordingClient(ReplayClient(recorded, info.get("model", "none")))
         with telemetry.replaying(info.get("mode", "mock")):
             replayed, _ = run_question(
-                client,
-                embedder,
-                reranker,
+                retrieval_for(config, client, embedder, reranker),
                 scenarios[e["scenario"]],
                 e["question"],
                 config,

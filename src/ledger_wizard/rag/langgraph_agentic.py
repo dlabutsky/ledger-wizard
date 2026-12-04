@@ -51,7 +51,6 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
 from langsmith import tracing_context
-from qdrant_client import QdrantClient
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
@@ -73,6 +72,7 @@ from ledger_wizard.rag.agentic import (
     local_search,
     preflight_error,
     record_search,
+    run_config,
     task_message,
     thinking_error,
     unknown_tool,
@@ -93,8 +93,7 @@ from ledger_wizard.rag.graph_state import (
 from ledger_wizard.rag.langchain_model import agent_chain, chat_model, tool_message
 from ledger_wizard.rag.pipeline import Generation, GenerationInfo
 from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
+from ledger_wizard.retrieval.search import Retrieval
 from ledger_wizard.retrieval.store import COLLECTION
 
 
@@ -142,7 +141,7 @@ class GraphDeps:
     scenario: Scenario
     doc_types: list[str]
     agent: AgentConfig
-    retrieval: dict[str, Any]  # the configuration (mode, top_k, candidates, rrf_k, reranker), for the result
+    retrieval: Retrieval  # the run's retrieval services and settings (also reported in the result)
     search: Search  # the retrieval boundary: local retrieval or an MCP client
     chain: Runnable
     settings: Settings
@@ -168,7 +167,7 @@ def _scratch(state: AgentState, deps: GraphDeps) -> AgenticResult:
     return AgenticResult(
         question="",
         scenario=deps.scenario.name,
-        mode=deps.retrieval["mode"],
+        mode=deps.retrieval.settings.mode,
         reranked=False,
         outcome="",
         decided_by="error",
@@ -366,8 +365,8 @@ def _result(state: AgentState, deps: GraphDeps, termination: str, error: str) ->
     result = LangGraphResult(
         question=deps.question,
         scenario=deps.scenario.name,
-        mode=deps.retrieval["mode"],
-        reranked=deps.retrieval["reranker"] is not None,
+        mode=deps.retrieval.settings.mode,
+        reranked=deps.retrieval.reranker is not None,
         outcome="generation_failed",
         decided_by="error",
         context=pack,
@@ -378,7 +377,7 @@ def _result(state: AgentState, deps: GraphDeps, termination: str, error: str) ->
         llm_calls=state["llm_calls"],
         tool_calls=state["tool_calls"],
         undelivered=[source_from_json(s) for s in state["pending"]],
-        config={k: deps.retrieval[k] for k in ("mode", "top_k", "candidates", "rrf_k")} | deps.agent.__dict__,
+        config=run_config(deps.retrieval, deps.agent),
         generation=GenerationInfo(
             mode=deps.generation,
             model=deps.model,
@@ -484,22 +483,14 @@ def turn_state(task: str) -> dict[str, Any]:
 
 
 def make_deps(
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     *,
-    mode: str,
-    reranker: Reranker | None,
-    top_k: int,
-    candidates: int,
-    rrf_k: int,
     agent: AgentConfig,
     generation: Generation,
     settings: Settings,
     model_client: ModelClient | None,
-    chunking: ChunkingConfig,
-    collection: str,
     retrieval_backend: RetrievalBackend | None,
     started: float,
 ) -> GraphDeps:
@@ -511,18 +502,13 @@ def make_deps(
         model_client = AgenticMockClient()
     model = chat_model(settings, transport=model_client)
     doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
-    if retrieval_backend is None:
-        search = local_search(
-            client, embedder, scenario, mode, top_k, candidates, reranker, rrf_k, chunking, collection
-        )
-    else:
-        search = retrieval_backend.search
+    search = local_search(retrieval, scenario) if retrieval_backend is None else retrieval_backend.search
     return GraphDeps(
         question,
         scenario,
         doc_types,
         agent,
-        dict(mode=mode, top_k=top_k, candidates=candidates, rrf_k=rrf_k, reranker=reranker),
+        retrieval,
         search,
         agent_chain(model),
         settings,
@@ -533,17 +519,7 @@ def make_deps(
     )
 
 
-def backend_config_error(
-    backend: RetrievalBackend,
-    *,
-    mode: str,
-    top_k: int,
-    candidates: int,
-    rrf_k: int,
-    reranker: Any,
-    chunking: ChunkingConfig,
-    collection: str,
-) -> str:
+def backend_config_error(backend: RetrievalBackend, retrieval: Retrieval) -> str:
     """'' when ``backend`` serves exactly the retrieval configuration this run reports; otherwise why not. Checked
     before any model call, so a backend set up for top-k 1 can never answer a run that advertises top-k 5."""
     served = getattr(backend, "expected", None)
@@ -552,23 +528,33 @@ def backend_config_error(
             "retrieval preflight failed: retrieval backend configuration differs: the backend does not "
             "declare the configuration it serves"
         )
+    r = retrieval.settings
     wanted = {
-        "mode": mode,
-        "top_k": top_k,
-        "candidates": candidates,
-        "rrf_k": rrf_k,
-        "reranker": getattr(reranker, "model_name", reranker),
+        "mode": r.mode,
+        "top_k": r.top_k,
+        "candidates": r.candidates,
+        "rrf_k": r.rrf_k,
+        "reranker": retrieval.reranker_name,
     }
     diffs = [
         f"{k} {getattr(served, k)!r} (backend) vs {v!r} (this run)"
         for k, v in wanted.items()
         if getattr(served, k) != v
     ]
-    if chunking != ChunkingConfig():
+    if r.chunking != ChunkingConfig():
         diffs.append("custom chunking is not supported by the retrieval backend")
-    if collection != COLLECTION:
-        diffs.append(f"collection {collection!r} is not supported by the retrieval backend (it uses {COLLECTION!r})")
+    if r.collection != COLLECTION:
+        diffs.append(f"collection {r.collection!r} is not supported by the retrieval backend (it uses {COLLECTION!r})")
     return f"retrieval preflight failed: retrieval backend configuration differs: {'; '.join(diffs)}" if diffs else ""
+
+
+def retrieval_preflight(retrieval: Retrieval, scenario: Scenario, backend: RetrievalBackend | None) -> str:
+    """'' when the run can retrieve; checked before the first model call. A backend (e.g. MCP) must serve exactly this
+    run's configuration and be ready; it is never replaced by local retrieval. Shared by the stateless and the
+    conversation graphs."""
+    if backend is not None:
+        return backend_config_error(backend, retrieval) or backend.preflight()
+    return preflight_error(retrieval, scenario)
 
 
 def stream_graph(
@@ -629,27 +615,19 @@ def _langgraph_attributes(result: LangGraphResult, *args: Any, **kwargs: Any) ->
         "gen_ai__agent__name": "langgraph_rag",
         "ledgerwizard__pipeline": "langgraph",
         "ledgerwizard__generation": k.get("generation", "mock"),
-        "ledgerwizard__retrieval__top_k": k.get("top_k", 5),
+        "ledgerwizard__retrieval__top_k": a[0].settings.top_k,
     },
     end=_langgraph_attributes,
 )
 def ask_langgraph(
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     *,
-    mode: str = "hybrid",
-    reranker: Reranker | None = None,
-    top_k: int = 5,
-    candidates: int = 20,
-    rrf_k: int = 60,
     agent: AgentConfig = AgentConfig(),
     generation: Generation = "mock",
     settings: Settings | None = None,
     model_client: ModelClient | None = None,
-    chunking: ChunkingConfig = ChunkingConfig(),
-    collection: str = COLLECTION,
     recursion_limit: int | None = None,
     retrieval_backend: RetrievalBackend | None = None,
 ) -> LangGraphResult:
@@ -664,43 +642,19 @@ def ask_langgraph(
     started = time.perf_counter()
     settings = settings or Settings.from_env()
     deps = make_deps(
-        client,
-        embedder,
+        retrieval,
         scenario,
         question,
-        mode=mode,
-        reranker=reranker,
-        top_k=top_k,
-        candidates=candidates,
-        rrf_k=rrf_k,
         agent=agent,
         generation=generation,
         settings=settings,
         model_client=model_client,
-        chunking=chunking,
-        collection=collection,
         retrieval_backend=retrieval_backend,
         started=started,
     )
     state = turn_state(task_message(question, deps.doc_types))
     events = deps.events
-    if retrieval_backend is not None:  # the backend must serve exactly this run's configuration, and be ready
-        error = (
-            backend_config_error(
-                retrieval_backend,
-                mode=mode,
-                top_k=top_k,
-                candidates=candidates,
-                rrf_k=rrf_k,
-                reranker=reranker,
-                chunking=chunking,
-                collection=collection,
-            )
-            or retrieval_backend.preflight()
-        )
-    else:
-        error = preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection)
-    if error:
+    if error := retrieval_preflight(retrieval, scenario, retrieval_backend):
         return _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)  # no model call
     limit = recursion_limit or recursion_backstop(agent)
     state, error = stream_graph(GRAPH, state, {"recursion_limit": limit}, deps, events, state)

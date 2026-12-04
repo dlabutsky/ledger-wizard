@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from conftest import retrieval_from
 from test_unit_rag import INVOICE, LONG, SCENARIO, STATEMENT, doc, message, ranked
 
 from ledger_wizard.config import Settings
@@ -27,7 +28,7 @@ from ledger_wizard.rag.agentic import (
 from ledger_wizard.rag.context import estimate_tokens
 from ledger_wizard.rag.generation import ANSWER_TOOL
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
+from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult
 from ledger_wizard.retrieval.store import SearchHit
 
 pytestmark = pytest.mark.unit
@@ -99,15 +100,13 @@ def index(monkeypatch):
 
 def run(model, agent=AgentConfig(), scenario=SCENARIO, question=QUESTION, **kw):
     return ask_agentic(
-        "qdrant",
-        "embedder",
+        retrieval_from(kw, reranker="RERANKER"),
         scenario,
         question,
         agent=agent,
         generation=kw.pop("generation", "live"),
         settings=Settings(),
         model_client=model,
-        reranker=kw.pop("reranker", "RERANKER"),
         **kw,
     )
 
@@ -301,7 +300,9 @@ def test_thinking_modes_that_return_thinking_blocks_are_refused_before_any_call(
     """Audit B4: resending assistant turns keeps text and tool use only; thinking blocks would be lost."""
     model = Model(message(answer()))
     with pytest.raises(ValueError, match=f"THINKING='{mode}' is not supported by the agentic pipelines"):
-        ask_agentic("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model)
+        ask_agentic(
+            Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model
+        )
     assert model.requests == [] and index.preflight == []
 
 
@@ -492,7 +493,7 @@ def test_only_the_question_reaches_the_model_and_search_stays_in_the_scenario(in
 def test_mock_client_searches_twice_then_answers_offline(index, monkeypatch):
     monkeypatch.setattr(agentic, "LiveClient", lambda *a, **k: pytest.fail("no live client in mock mode"))
     index.results = {QUESTION: [INV], "what due invoice nw-118 nw 118 paid": [STMT, INV]}
-    r = ask_agentic("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings())
+    r = ask_agentic(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings())
     assert [c.query for c in index.calls] == [QUESTION, "what due invoice nw-118 nw 118 paid"]  # a reformulation
     assert (r.generation.mode, r.generation.model, r.generation.est_cost_usd) == ("mock", "agentic-mock", 0.0)
     assert r.outcome == "answered" and r.verified and len(r.context.sources) == 2 and r.llm_calls == 3
@@ -521,7 +522,7 @@ def test_live_generation_uses_the_rag_timeout_and_settings_from_env(index, monke
 
     monkeypatch.setattr(agentic, "LiveClient", fake_live)
     monkeypatch.setattr(agentic.Settings, "from_env", classmethod(lambda cls: Settings(rag_timeout_s=45.0)))
-    r = ask_agentic("qdrant", "embedder", SCENARIO, QUESTION, generation="live")
+    r = ask_agentic(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, generation="live")
     assert made == [(45.0, 0)] and r.outcome == "insufficient_evidence" and r.generation.mode == "live"
 
 

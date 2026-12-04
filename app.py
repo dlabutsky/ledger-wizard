@@ -25,7 +25,7 @@ from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, se
 from ledger_wizard.mcp_retrieval.server import missing_models
 from ledger_wizard.observability import default_dir as default_telemetry_dir
 from ledger_wizard.observability import review_phases, span_rows, traces
-from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
+from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
 from ledger_wizard.rag.conversation import (
     DRAWING,
@@ -43,14 +43,15 @@ from ledger_wizard.rag.conversation import (
     new_thread_id,
     open_store,
 )
+from ledger_wizard.rag.dispatch import answer
 from ledger_wizard.rag.evals.analysis import analyze_report, describe, load_report
 from ledger_wizard.rag.evals.annotations import load_annotation_dir, load_decision_dir, report_fingerprint
 from ledger_wizard.rag.evals.dataset import DATASET, GitHistory, ReferenceMismatch, resolve_references
 from ledger_wizard.rag.evaluation import default_out_dir
-from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
+from ledger_wizard.rag.langgraph_agentic import LangGraphResult, graph_dot, graph_mermaid
 from ledger_wizard.rag.multi_agent import WORKFLOW, MultiAgentResult, ask_multi_agent, workflow_mermaid
 from ledger_wizard.rag.multi_agent_demos import DEMOS
-from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
+from ledger_wizard.rag.pipeline import Generation, RagResult
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
 from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
@@ -59,9 +60,12 @@ from ledger_wizard.retrieval.rerank import RERANK_DOWNLOAD_MB, RERANK_MODEL, Cro
 from ledger_wizard.retrieval.search import (
     DEFAULT_CANDIDATES,
     DEFAULT_RRF_K,
+    DEFAULT_TOP_K,
     MODES,
     Mode,
+    Retrieval,
     RetrievalResult,
+    RetrievalSettings,
     retrieve,
 )
 from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
@@ -1150,15 +1154,27 @@ def retrieval_models(backend: str, mode: str, rerank: bool) -> tuple:
     return (BgeEmbedder if mode == "bm25" else get_embedder()), (get_reranker() if rerank else None)
 
 
-def thread_config(params: dict, chunking: ChunkingConfig) -> ThreadConfig:
+def retrieval_settings(params: dict, chunking: ChunkingConfig) -> RetrievalSettings:
+    return RetrievalSettings(params["mode"], params["top_k"], params["candidates"], chunking=chunking)
+
+
+def build_retrieval(client, backend: str, settings: RetrievalSettings, rerank: bool) -> Retrieval:
+    """The run's retrieval: this app's client, the cached models (none with MCP) and the chosen settings."""
+    embedder, reranker = retrieval_models(backend, settings.mode, rerank)
+    return Retrieval(client, embedder, reranker, settings)
+
+
+def mcp_backend(scenario: Scenario, settings: RetrievalSettings, rerank: bool) -> McpRetrieval:
+    """A stdio MCP server for one run, serving exactly these settings over this app's Qdrant collection."""
+    config = expected_config(
+        mode=settings.mode, top_k=settings.top_k, candidates=settings.candidates, rerank=rerank, index="qdrant"
+    )
+    return McpRetrieval(server_parameters(scenario.name, config, qdrant_url()), scenario, config)
+
+
+def thread_config(params: dict) -> ThreadConfig:
     return ThreadConfig(
-        mode=params["mode"],
-        top_k=params["top_k"],
-        candidates=params["candidates"],
-        reranker=RERANK_MODEL if params["rerank"] else None,
-        agent=dataclasses.replace(AGENT, context_budget=params["budget"]),
-        generation=params["generation"],
-        chunking=chunking,
+        agent=dataclasses.replace(AGENT, context_budget=params["budget"]), generation=params["generation"]
     )
 
 
@@ -1310,32 +1326,15 @@ def _conversation_action(
             return decide_review(saver, info.thread_id, scenario, decision, checkpoint_id=seen, settings=settings)
         if params["generation"] == "live":
             spend_consent()  # one confirmation, one turn
-        embedder, reranker = retrieval_models(params["backend"], params["mode"], params["rerank"])
+        rsettings = retrieval_settings(params, ChunkingConfig())  # the app's chunking, as in the stateless path
+        retrieval = build_retrieval(client, params["backend"], rsettings, params["rerank"])
         thread_id = info.thread_id if info else new_thread_id()
-        kw = dict(new=info is None, checkpoint_id=seen, review=review, reranker=reranker, settings=settings)
+        args = (saver, thread_id, retrieval, scenario, params["question"], config)
+        kw = dict(new=info is None, checkpoint_id=seen, review=review, settings=settings)
         if params["backend"] == "mcp":  # one server process for this question; closed when the turn ends or pauses
-            mcp_config = expected_config(
-                mode=params["mode"],
-                top_k=params["top_k"],
-                candidates=params["candidates"],
-                rerank=params["rerank"],
-                index="qdrant",
-            )
-            with McpRetrieval(
-                server_parameters(scenario.name, mcp_config, qdrant_url()), scenario, mcp_config
-            ) as backend:
-                return ask_in_thread(
-                    saver,
-                    thread_id,
-                    client,
-                    embedder,
-                    scenario,
-                    params["question"],
-                    config,
-                    retrieval_backend=backend,
-                    **kw,
-                )
-        return ask_in_thread(saver, thread_id, client, embedder, scenario, params["question"], config, **kw)
+            with mcp_backend(scenario, rsettings, params["rerank"]) as backend:
+                return ask_in_thread(*args, retrieval_backend=backend, **kw)
+        return ask_in_thread(*args, **kw)
 
 
 def render_conversation(
@@ -1350,7 +1349,7 @@ def render_conversation(
     """Stateful LangGraph mode: threads with bounded memory, SQLite checkpoints and optional human review. Listing,
     inspecting, deciding and deleting need no retrieval; only a new question does. Every model call, decision and
     deletion needs a button press and refers to the checkpoint the user saw; a rerun only reads stored state."""
-    config = thread_config(params, chunking)
+    config = thread_config(params)
     st.caption(
         f"Each conversation is a LangGraph thread bound to this scenario and its settings, checkpointed in "
         f"SQLite (`{default_db_path()}`, outside Git; local storage only). The last {MEMORY_TURNS} published "
@@ -1588,50 +1587,21 @@ def render_rag(scenario: Scenario, settings: Settings) -> None:
             st.warning("Candidate depth must be at least the final top-k.")
         else:
             try:
-                embedder, reranker = retrieval_models(backend, mode, rerank)
+                rsettings = retrieval_settings(params, chunking)
+                retrieval = build_retrieval(client, backend, rsettings, rerank)
             except Exception as exc:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
                 if generation == "live":
                     spend_consent()  # this confirmation is used up by this run, whatever its outcome
-                if agentic:
-                    kw = dict(
-                        mode=mode,
-                        reranker=reranker,
-                        top_k=top_k,
-                        candidates=candidates,
-                        agent=dataclasses.replace(AGENT, context_budget=budget),
-                        generation=generation,
-                        settings=settings,
-                        chunking=chunking,
-                    )
-                    if backend == "mcp":  # the server uses the same Qdrant collection; launched for this run only
-                        config = expected_config(
-                            mode=mode, top_k=top_k, candidates=candidates, rerank=rerank, index="qdrant"
-                        )
-                        target = server_parameters(scenario.name, config, qdrant_url())
-                        with McpRetrieval(target, scenario, config) as mcp_backend:
-                            result = ask_langgraph(
-                                client, embedder, scenario, params["question"], retrieval_backend=mcp_backend, **kw
-                            )
-                    else:
-                        run = ask_langgraph if pipeline == "langgraph" else ask_agentic
-                        result = run(client, embedder, scenario, params["question"], **kw)
+                agent = dataclasses.replace(AGENT, context_budget=budget)
+                args = (pipeline, retrieval, scenario, params["question"])
+                kw = dict(agent=agent, generation=generation, settings=settings)
+                if backend == "mcp":  # the server uses the same Qdrant collection; launched for this run only
+                    with mcp_backend(scenario, rsettings, rerank) as b:
+                        result = answer(*args, retrieval_backend=b, **kw)
                 else:
-                    result = ask(
-                        client,
-                        embedder,
-                        scenario,
-                        params["question"],
-                        mode=mode,
-                        reranker=reranker,
-                        top_k=top_k,
-                        candidates=candidates,
-                        context_budget=budget,
-                        generation=generation,
-                        settings=settings,
-                        chunking=chunking,
-                    )
+                    result = answer(*args, **kw)
                 st.session_state[RAG_KEY] = {**params, "result": result}
 
     stored = st.session_state.get(RAG_KEY)
@@ -1720,22 +1690,13 @@ def render_multi_agent(scenario: Scenario, settings: Settings, client, chunking:
             st.warning("Enter a question.")
         else:
             try:
-                embedder, reranker = retrieval_models("local", "hybrid", rerank)
+                rsettings = RetrievalSettings(top_k=demo.top_k if demo else DEFAULT_TOP_K, chunking=chunking)
+                retrieval = build_retrieval(client, "local", rsettings, rerank)
             except Exception as exc:
                 st.error(f"Could not load a model: {type(exc).__name__}: {exc}")
             else:
-                kw = {"limits": demo.limits, "top_k": demo.top_k, "model_client": demo.client()} if demo else {}
-                result = ask_multi_agent(
-                    client,
-                    embedder,
-                    scenario,
-                    question,
-                    reranker=reranker,
-                    generation="mock",
-                    settings=settings,
-                    chunking=chunking,
-                    **kw,
-                )
+                kw = {"limits": demo.limits, "model_client": demo.client()} if demo else {}
+                result = ask_multi_agent(retrieval, scenario, question, generation="mock", settings=settings, **kw)
                 st.session_state[MULTI_AGENT_KEY] = {
                     "scenario": scenario.name,
                     "choice": choice,

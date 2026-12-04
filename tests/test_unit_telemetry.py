@@ -27,6 +27,7 @@ from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval.client import McpRetrieval
 from ledger_wizard.rag import conversation as cv
+from ledger_wizard.retrieval.search import Retrieval
 
 pytestmark = pytest.mark.unit
 
@@ -172,8 +173,7 @@ def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F8
     paused = cv.ask_in_thread(
         saver,
         tid,
-        "q",
-        "e",
+        Retrieval("q", "e"),
         sc,
         QUESTION,
         cv.ThreadConfig(),
@@ -204,8 +204,7 @@ def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F8
     failed = cv.ask_in_thread(
         saver,
         tid,
-        "q",
-        "e",
+        Retrieval("q", "e"),
         sc,
         "Next?",
         cv.ThreadConfig(),
@@ -292,8 +291,7 @@ def sample_spans(index):  # noqa: F811
         paused = cv.ask_in_thread(
             saver,
             tid,
-            "q",
-            "e",
+            Retrieval("q", "e"),
             sc,
             QUESTION,
             cv.ThreadConfig(),
@@ -338,9 +336,7 @@ def test_span_rows_traces_and_review_phases(index):  # noqa: F811
 def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     import ledger_wizard.ingestion as ingestion
     import ledger_wizard.mcp_retrieval.client as mcp_client
-    import ledger_wizard.rag.agentic as agentic
-    import ledger_wizard.rag.langgraph_agentic as lg
-    import ledger_wizard.rag.pipeline as pipeline
+    import ledger_wizard.rag.dispatch as dispatch
     import ledger_wizard.retrieval.store as store
 
     calls = []
@@ -348,11 +344,7 @@ def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(ingestion, "load_scenario", lambda name: SimpleNamespace(name=name))
     monkeypatch.setattr(store, "index_scenario", lambda *a, **k: calls.append("index"))
     monkeypatch.setattr(workflow, "run_scenario", lambda *a, **k: calls.append("accounting") or done)
-    monkeypatch.setattr(pipeline, "ask", lambda *a, **k: calls.append("standard") or done)
-    monkeypatch.setattr(agentic, "ask_agentic", lambda *a, **k: calls.append("agentic") or done)
-    monkeypatch.setattr(
-        lg, "ask_langgraph", lambda *a, **k: calls.append(("langgraph", "retrieval_backend" in k)) or done
-    )
+    monkeypatch.setattr(dispatch, "answer", lambda p, *a, **k: calls.append((p, "retrieval_backend" in k)) or done)
 
     class FakeMcp:
         def __init__(self, *a):
@@ -375,8 +367,8 @@ def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     assert calls == [
         "index",
         "accounting",
-        "standard",
-        "agentic",
+        ("standard", False),
+        ("agentic", False),
         ("langgraph", False),
         ("langgraph", True),
         "mcp closed",

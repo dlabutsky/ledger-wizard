@@ -19,7 +19,8 @@ from mcp import Client
 
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
-from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+from ledger_wizard.rag.dispatch import answer
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 from . import server
 from .client import DEFAULT_TIMEOUT_S, McpRetrieval, _text, expected_config, server_parameters
@@ -68,19 +69,10 @@ def ask(args: argparse.Namespace, out: Any = print) -> int:
     config = _config(args)
     with McpRetrieval(server_parameters(args.scenario, config), scenario, config) as backend:
         # the run reports exactly the configuration the server is launched with and checked against
-        r = ask_langgraph(
-            None,
-            None,
-            scenario,
-            args.question,
-            mode=config.mode,
-            top_k=config.top_k,
-            candidates=config.candidates,
-            rrf_k=config.rrf_k,
-            reranker=config.reranker,
-            generation="mock",
-            settings=Settings.from_env(),
-            retrieval_backend=backend,
+        settings = RetrievalSettings(config.mode, config.top_k, config.candidates, config.rrf_k)
+        retrieval = Retrieval(None, None, config.reranker, settings)  # type: ignore[arg-type]  # served by MCP
+        r = answer(
+            "langgraph", retrieval, scenario, args.question, settings=Settings.from_env(), retrieval_backend=backend
         )
         out(f"backend {r.retrieval_backend}: {backend.connection}")
     for call in r.backend_calls:

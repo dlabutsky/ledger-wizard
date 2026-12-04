@@ -19,6 +19,7 @@ from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, RESULT_HEADER, TOOLS, parse_search_result, task_message
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -108,7 +109,13 @@ def test_a_search_and_answer_run_through_chat_anthropics_own_sdk_transport(sdk, 
     calls, replies, built = sdk
     replies += [search_turn, answer_from_tool_result]
     client, embedder, s = scenario
-    r = ask_langgraph(client, embedder, s, QUESTION, generation="live", candidates=10, settings=Settings())
+    r = ask_langgraph(
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        s,
+        QUESTION,
+        generation="live",
+        settings=Settings(),
+    )
 
     assert (r.outcome, r.termination, r.verified, r.llm_calls) == ("answered", "submitted", True, 2)
     assert [c.doc_id for c in r.citations] == ["D004"] and r.undelivered == []
@@ -157,7 +164,13 @@ def test_no_automatic_retry_and_a_failed_call_ends_the_run(sdk, scenario):
     calls, replies, _ = sdk
     replies += [lambda body: (529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})] * 3
     client, embedder, s = scenario
-    r = ask_langgraph(client, embedder, s, QUESTION, generation="live", candidates=10, settings=Settings())
+    r = ask_langgraph(
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        s,
+        QUESTION,
+        generation="live",
+        settings=Settings(),
+    )
     assert len(calls) == 1  # RAG_MAX_RETRIES = 0: one attempt, no retry
     assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 0)
     assert "overloaded" in r.error.lower() and FAKE_KEY not in r.error

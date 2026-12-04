@@ -17,6 +17,7 @@ from ledger_wizard.rag.evaluation import RecordingClient, RunConfig, load_questi
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 from ledger_wizard.rag.multi_agent import REVIEWER_SYSTEM_PROMPT, MultiAgentMockClient, ask_multi_agent
 from ledger_wizard.rag.multi_agent_demos import DEMOS
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -45,12 +46,9 @@ def no_api(monkeypatch):
 def test_every_scripted_demonstration_reaches_its_documented_end(indexed, demo):
     client, embedder, scenarios = indexed
     r = ask_multi_agent(
-        client,
-        embedder,
+        Retrieval(client, embedder, None, RetrievalSettings(top_k=demo.top_k, candidates=10)),
         scenarios[demo.scenario],
         demo.question,
-        top_k=demo.top_k,
-        candidates=10,
         limits=demo.limits,
         settings=Settings(),
         model_client=demo.client(),
@@ -69,11 +67,9 @@ def test_dataset_questions_never_publish_failed_citations_and_never_leak_referen
     for q in load_questions():
         recorder = RecordingClient(MultiAgentMockClient())
         r = ask_multi_agent(
-            client,
-            embedder,
+            Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
             scenarios[q.scenario],
             q.question,
-            candidates=10,
             settings=Settings(),
             model_client=recorder,
         )
@@ -91,9 +87,20 @@ def test_the_researcher_is_the_unchanged_langgraph_agent(indexed):
     alone, team = RecordingClient(MultiAgentMockClient()), RecordingClient(MultiAgentMockClient())
     first_round = AgentConfig(max_llm_calls=4, max_searches=6, token_budget=40_000, context_budget=4_000)
     single = ask_langgraph(
-        client, embedder, scenario, question, candidates=10, settings=Settings(), model_client=alone, agent=first_round
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        scenario,
+        question,
+        settings=Settings(),
+        model_client=alone,
+        agent=first_round,
     )  # the limits the first round runs under
-    multi = ask_multi_agent(client, embedder, scenario, question, candidates=10, settings=Settings(), model_client=team)
+    multi = ask_multi_agent(
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+        scenario,
+        question,
+        settings=Settings(),
+        model_client=team,
+    )
     researcher = [c["request"] for c in team.calls if c["request"]["system"] != REVIEWER_SYSTEM_PROMPT]
     assert researcher == [c["request"] for c in alone.calls]  # same prompt, tools, question and evidence
     assert (multi.answer, multi.citations) == (single.answer, single.citations) and multi.published
@@ -137,12 +144,9 @@ def test_spans_separate_the_roles_and_carry_no_document_content(indexed):
     telemetry.configure(exporter)
     try:
         r = ask_multi_agent(
-            client,
-            embedder,
+            Retrieval(client, embedder, None, RetrievalSettings(top_k=demo.top_k, candidates=10)),
             scenarios[demo.scenario],
             demo.question,
-            top_k=demo.top_k,
-            candidates=10,
             settings=Settings(),
             model_client=demo.client(),
         )

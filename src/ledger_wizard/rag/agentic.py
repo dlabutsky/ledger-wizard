@@ -41,7 +41,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from qdrant_client import QdrantClient
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient, ScriptedClient
@@ -51,12 +50,8 @@ from ledger_wizard.rag.citations import check_citations
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET, ContextPack, ContextSource, estimate_tokens
 from ledger_wizard.rag.generation import ANSWER_TOOL, TOOL_NAME, RagAnswer, extractive_answer
 from ledger_wizard.rag.pipeline import Generation, GenerationInfo, RagResult
-from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError, tokenize
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult, preflight, retrieve
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult, preflight, retrieve
 
 SEARCH_TOOL_NAME = "search_documents"
 SEARCH_TOOL: dict[str, Any] = {
@@ -272,33 +267,25 @@ def _agentic_attributes(result: AgenticResult, *args: Any, **kwargs: Any) -> dic
 
 
 def _agent_start(name: str) -> Any:
-    return lambda *a, **k: {
+    return lambda retrieval, *a, **k: {
         "gen_ai__operation__name": "invoke_agent",
         "gen_ai__agent__name": name,
         "ledgerwizard__pipeline": name,
         "ledgerwizard__generation": k.get("generation", "mock"),
-        "ledgerwizard__retrieval__top_k": k.get("top_k", 5),
+        "ledgerwizard__retrieval__top_k": retrieval.settings.top_k,
     }
 
 
 @telemetry.instrument("invoke_agent agentic_rag", start=_agent_start("agentic_rag"), end=_agentic_attributes)
 def ask_agentic(
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     *,
-    mode: str = "hybrid",
-    reranker: Reranker | None = None,
-    top_k: int = 5,
-    candidates: int = 20,
-    rrf_k: int = 60,
     agent: AgentConfig = AgentConfig(),
     generation: Generation = "mock",
     settings: Settings | None = None,
     model_client: ModelClient | None = None,
-    chunking: ChunkingConfig = ChunkingConfig(),
-    collection: str = COLLECTION,
 ) -> AgenticResult:
     """Answer one question with model-directed retrieval. ``generation="mock"`` uses ``AgenticMockClient``
     (offline); ``"live"`` uses ``LiveClient`` with the RAG timeout and retry settings."""
@@ -310,12 +297,12 @@ def ask_agentic(
     result = AgenticResult(
         question=question,
         scenario=scenario.name,
-        mode=mode,
-        reranked=reranker is not None,
+        mode=retrieval.settings.mode,
+        reranked=retrieval.reranker is not None,
         outcome="generation_failed",
         decided_by="error",
         context=pack,
-        config={"mode": mode, "top_k": top_k, "candidates": candidates, "rrf_k": rrf_k} | agent.__dict__,
+        config=run_config(retrieval, agent),
     )
     doc_types = sorted({d.doc_type for d in scenario.documents if d.doc_type})
     messages: list[dict[str, Any]] = [{"role": "user", "content": task_message(question, doc_types)}]
@@ -330,9 +317,10 @@ def ask_agentic(
             else LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=settings.rag_max_retries)
         )
     info = result.generation = GenerationInfo(mode=generation, model=model_client.model)
-    if error := preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection):
+    if error := preflight_error(retrieval, scenario):
         result.termination, result.error = "retrieval_failed", error  # no model call
         return finalize(result, scenario, settings, all_hits, retrieval_ms, started)
+    search = local_search(retrieval, scenario)
 
     while True:
         if result.llm_calls >= agent.max_llm_calls:
@@ -399,9 +387,7 @@ def ask_agentic(
                     pack,
                     all_hits,
                     agent,
-                    local_search(
-                        client, embedder, scenario, mode, top_k, candidates, reranker, rrf_k, chunking, collection
-                    ),
+                    search,
                 )
                 retrieval_ms += _ms(t)
                 if content is None:  # retrieval itself failed: stop, do not loop on a broken index
@@ -470,21 +456,28 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool) -> dict[str, An
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error}
 
 
-def preflight_error(
-    client: QdrantClient,
-    embedder: Embedder,
-    scenario: Scenario,
-    mode: str,
-    top_k: int,
-    candidates: int,
-    rrf_k: int,
-    chunking: ChunkingConfig,
-    collection: str,
-) -> str:
+def run_config(retrieval: Retrieval, agent: AgentConfig) -> dict[str, Any]:
+    """The run configuration an agentic result reports: retrieval settings and agent limits."""
+    r = retrieval.settings
+    return {"mode": r.mode, "top_k": r.top_k, "candidates": r.candidates, "rrf_k": r.rrf_k} | agent.__dict__
+
+
+def preflight_error(retrieval: Retrieval, scenario: Scenario) -> str:
     """'' when retrieval can run; otherwise why not. Checked before the first model call (settings, index presence,
     compatibility and freshness; no query, no reindexing, no model download). Shared with the LangGraph pipeline."""
+    r = retrieval.settings
     try:
-        preflight(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection)
+        preflight(
+            retrieval.client,
+            retrieval.embedder,
+            scenario,
+            r.mode,
+            r.top_k,
+            r.candidates,
+            r.rrf_k,
+            r.chunking,
+            r.collection,
+        )
     except Exception as exc:
         return f"retrieval preflight failed: {type(exc).__name__}: {exc}"
     return ""
@@ -522,37 +515,27 @@ def record_search(args: Any, result: AgenticResult, status: str, note: str = "")
 Search = Callable[[str, str | None], RetrievalResult]
 
 
-def local_search(
-    client: QdrantClient,
-    embedder: Embedder,
-    scenario: Scenario,
-    mode: str,
-    top_k: int,
-    candidates: int,
-    reranker: Reranker | None,
-    rrf_k: int,
-    chunking: ChunkingConfig,
-    collection: str,
-) -> Search:
+def local_search(retrieval: Retrieval, scenario: Scenario) -> Search:
     """In-process retrieval (``search.retrieve``) behind the boundary; an MCP client can stand in for it."""
+    s = retrieval.settings
 
     def search(query: str, doc_type: str | None) -> RetrievalResult:
         with telemetry.retrieval_span(
-            "local", ledgerwizard__retrieval__mode=mode, ledgerwizard__retrieval__top_k=top_k
+            "local", ledgerwizard__retrieval__mode=s.mode, ledgerwizard__retrieval__top_k=s.top_k
         ) as found:
             r = retrieve(
-                client,
-                embedder,
+                retrieval.client,
+                retrieval.embedder,
                 scenario,
                 query,
-                mode,
-                top_k,
-                candidates,
+                s.mode,
+                s.top_k,
+                s.candidates,
                 doc_type,
-                reranker,
-                rrf_k,  # type: ignore[arg-type]
-                chunking,
-                collection,
+                retrieval.reranker,
+                s.rrf_k,
+                s.chunking,
+                s.collection,
             )
             telemetry.record_retrieval(found, r)
             return r

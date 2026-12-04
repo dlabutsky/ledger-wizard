@@ -7,6 +7,7 @@ call order, exactly as the evaluation recorder sees them. No API, no Qdrant, no 
 import json
 
 import pytest
+from conftest import retrieval_from
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from test_unit_agentic import INV, QUESTION, STMT, Model, answer, index, search, tool_results  # noqa: F401
 from test_unit_rag import SCENARIO, message
@@ -33,6 +34,7 @@ from ledger_wizard.rag.multi_agent import (
     review_response,
 )
 from ledger_wizard.rag.multi_agent_demos import DEMOS, CorruptingResearcher
+from ledger_wizard.retrieval.search import Retrieval
 
 pytestmark = pytest.mark.unit
 CITE_INV = [(INV.hit.chunk_id, "Total due: EUR 800.00")]
@@ -45,15 +47,13 @@ def rv(decision="accept", **kw):
 
 def run(model, limits=MultiAgentLimits(), **kw):
     return ask_multi_agent(
-        "qdrant",
-        "embedder",
+        retrieval_from(kw, reranker="RERANKER"),
         SCENARIO,
         QUESTION,
         limits=limits,
         generation=kw.pop("generation", "live"),
         settings=Settings(),
         model_client=model,
-        reranker="RERANKER",
         **kw,
     )
 
@@ -412,7 +412,7 @@ def test_review_parsing_requires_one_complete_submit_review_call():
 
 def test_the_offline_default_needs_no_client_and_live_uses_the_rag_transport(index, monkeypatch):
     index.results = {QUESTION: [INV]}
-    r = ask_multi_agent("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(), reranker="RERANKER")
+    r = ask_multi_agent(Retrieval("qdrant", "embedder", "RERANKER"), SCENARIO, QUESTION, settings=Settings())
     assert r.published and r.generation.mode == "mock" and r.usage_by_role["total"]["model_calls"] == 4
     built = []
     monkeypatch.setattr(
@@ -420,7 +420,7 @@ def test_the_offline_default_needs_no_client_and_live_uses_the_rag_transport(ind
         "LiveClient",
         lambda s, timeout_s, max_retries: built.append((timeout_s, max_retries)) or MultiAgentMockClient(),
     )
-    ask_multi_agent("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(), generation="live")
+    ask_multi_agent(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings(), generation="live")
     assert built == [(Settings().rag_timeout_s, Settings().rag_max_retries)]
 
 
@@ -500,7 +500,7 @@ def test_scripted_demonstrations_are_labelled_and_corrupt_only_quotes(index):
     corrupt = next(d for d in DEMOS if d.corrupt_citations).client()
     assert isinstance(corrupt.researcher, CorruptingResearcher) and corrupt.model == "scripted-demo"
     index.results = {QUESTION: [INV]}
-    r = ask_multi_agent("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(), model_client=corrupt)
+    r = ask_multi_agent(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings(), model_client=corrupt)
     assert r.termination == "citation_check_failed"
     assert all(c["quote"].startswith("paraphrased: ") for c in r.candidates[0]["citations"])
     search_only = CorruptingResearcher().create(
@@ -560,6 +560,8 @@ def test_the_acceptance_demonstration_answers_with_the_quoted_total(index):
     index.results = {QUESTION: [INV]}
     demo = next(d for d in DEMOS if d.key == "accept")
     assert isinstance(demo.client().researcher, QuotingResearcher)
-    r = ask_multi_agent("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(), model_client=demo.client())
+    r = ask_multi_agent(
+        Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings(), model_client=demo.client()
+    )
     assert r.published and r.answer.answer.startswith("EUR 800.00 (scripted answer")
     assert [(c.quote, c.verified) for c in r.citations] == [("Total due: EUR 800.00", True)]

@@ -37,7 +37,6 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from qdrant_client import QdrantClient
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient, ScriptedClient
@@ -63,10 +62,7 @@ from ledger_wizard.rag.langgraph_agentic import (
     turn_state,
 )
 from ledger_wizard.rag.pipeline import Generation
-from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import Retrieval
 
 MAX_REVISIONS = 1
 REVIEW_TOOL_NAME = "submit_review"
@@ -594,22 +590,14 @@ def _attributes(result: MultiAgentResult, *args: Any, **kwargs: Any) -> dict[str
     end=_attributes,
 )
 def ask_multi_agent(
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     *,
-    mode: str = "hybrid",
-    reranker: Reranker | None = None,
-    top_k: int = 5,
-    candidates: int = 20,
-    rrf_k: int = 60,
     limits: MultiAgentLimits = MultiAgentLimits(),
     generation: Generation = "mock",
     settings: Settings | None = None,
     model_client: ModelClient | None = None,
-    chunking: ChunkingConfig = ChunkingConfig(),
-    collection: str = COLLECTION,
 ) -> MultiAgentResult:
     """Answer one question with the researcher–reviewer workflow (stateless, local in-process retrieval).
     ``model_client`` serves both roles (offline stand-ins by default in mock mode; a recorder or replay in
@@ -623,21 +611,13 @@ def ask_multi_agent(
             else LiveClient(settings, timeout_s=settings.rag_timeout_s, max_retries=settings.rag_max_retries)
         )
     rdeps = make_deps(
-        client,
-        embedder,
+        retrieval,
         scenario,
         question,
-        mode=mode,
-        reranker=reranker,
-        top_k=top_k,
-        candidates=candidates,
-        rrf_k=rrf_k,
         agent=AgentConfig(),
         generation=generation,
         settings=settings,
         model_client=model_client,
-        chunking=chunking,
-        collection=collection,
         retrieval_backend=None,
         started=started,
     )
@@ -658,7 +638,7 @@ def ask_multi_agent(
         "note": "",
     }
     events: list[dict[str, Any]] = []
-    if error := preflight_error(client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection):
+    if error := preflight_error(retrieval, scenario):
         state |= {"termination": "retrieval_failed", "error": error}  # no model call
     else:
         state, error = stream_graph(WORKFLOW, state, {"recursion_limit": 20}, deps, events, state)

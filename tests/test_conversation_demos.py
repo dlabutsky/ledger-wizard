@@ -17,7 +17,7 @@ import threading
 
 import anthropic
 import pytest
-from conftest import FakeEmbedder
+from conftest import FakeEmbedder, retrieval_from
 from qdrant_client import QdrantClient
 from test_mcp_stdio import alive, expected, params
 from test_unit_agentic import Model, search
@@ -48,10 +48,11 @@ from ledger_wizard.rag.conversation import (
     open_store,
     thread_info,
 )
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
-CFG = ThreadConfig(candidates=10)
+CFG = ThreadConfig()
 SI_0042 = ["What is the total of invoice SI-0042?", "How much has been paid?", "How much is still outstanding?"]
 
 
@@ -99,14 +100,14 @@ def turn(
     world, tid, question, *, scenario="a_normal", new=False, review=False, model=None, config=CFG, checkpoint=None, **kw
 ):
     """One question with a freshly opened database and freshly built services, continuing from what is stored."""
+    kw.setdefault("candidates", 10)
     if not new and checkpoint is None:
         checkpoint = latest(world, tid)
     with open_store(world.db) as saver:
         return ask_in_thread(
             saver,
             tid,
-            world.client,
-            FakeEmbedder(dim=1024),
+            retrieval_from(kw, world.client, FakeEmbedder(dim=1024)),
             world.scenarios[scenario],
             question,
             config,
@@ -241,7 +242,7 @@ def test_demo_c_stale_documents_and_changed_settings_are_detected(world):
         decide(world, paused)  # a decision about evidence that no longer matches the documents
     world.scenarios["a_normal"] = original
     for change, field in (
-        (dict(config=ThreadConfig(candidates=12)), "retrieval.candidates: 10 → 12"),
+        (dict(candidates=12), "retrieval.candidates: 10 → 12"),
         (dict(settings=Settings(model="claude-sonnet-5-5")), "model.model"),
     ):
         with pytest.raises(IncompatibleThreadError, match=field):
@@ -296,9 +297,7 @@ def test_demo_c_store_and_retrieval_failures(world, tmp_path):
             pass  # a path that cannot be a database fails before anything runs
     tid = new_thread_id()
     start = len(world.sent)
-    missing = turn(
-        world, tid, SI_0042[0], new=True, config=ThreadConfig(candidates=10, collection="no_such_collection")
-    )
+    missing = turn(world, tid, SI_0042[0], new=True, collection="no_such_collection")
     assert (missing.status, missing.recorded, missing.result.outcome, world.sent[start:]) == (
         "failed",
         False,
@@ -319,8 +318,7 @@ def test_demo_c_mcp_connection_ends_when_the_turn_pauses(world, tmp_path):
             paused = ask_in_thread(
                 saver,
                 tid,
-                None,
-                None,
+                Retrieval(None, None, None, RetrievalSettings(candidates=10)),
                 scenario,
                 SI_0042[0],
                 CFG,

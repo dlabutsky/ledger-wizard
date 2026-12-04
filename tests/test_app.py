@@ -12,6 +12,7 @@ from qdrant_client import QdrantClient
 from streamlit.testing.v1 import AppTest
 
 from ledger_wizard.retrieval import cli
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 APP = str(Path(__file__).parents[1] / "app.py")
 
@@ -175,11 +176,10 @@ def saved(monkeypatch, tmp_path):
             out[name] = ask_in_thread(
                 store,
                 new_thread_id(),
-                client,
-                embedder,
+                Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
                 scenario,
                 question,
-                ThreadConfig(candidates=10),
+                ThreadConfig(),
                 new=True,
                 settings=Settings(),
                 **kw,

@@ -133,16 +133,16 @@ def test_reports_are_written_incrementally_and_never_overwrite(tmp_path, dataset
 
 
 def test_an_interruption_keeps_completed_and_running_questions(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
-    calls, real = [], evaluation._ask
+    calls, real = [], evaluation.answer
 
-    def second_interrupted(*args):
+    def second_interrupted(*args, **options):
         calls.append(1)
         if len(calls) == 2:
-            args[7].create(system="s", messages=[], tools=[])  # the response arrived, then the run was interrupted
+            options["model_client"].create(system="s", messages=[], tools=[])  # the response arrived, then interrupted
             raise KeyboardInterrupt
-        return real(*args)
+        return real(*args, **options)
 
-    monkeypatch.setattr(evaluation, "_ask", second_interrupted)
+    monkeypatch.setattr(evaluation, "answer", second_interrupted)
     with pytest.raises(KeyboardInterrupt):
         run(tmp_path, dataset, RunConfig(generation="live", max_calls=6), Counting)
     saved = json.loads(next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8"))

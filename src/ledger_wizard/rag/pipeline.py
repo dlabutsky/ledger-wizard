@@ -19,8 +19,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from qdrant_client import QdrantClient
-
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient, ModelClient
 from ledger_wizard.config import Settings
@@ -35,16 +33,10 @@ from ledger_wizard.rag.generation import (
     parse_answer,
     user_message,
 )
-from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.search import DEFAULT_CANDIDATES, DEFAULT_RRF_K, Mode, RetrievalResult, retrieve
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import Mode, Retrieval, RetrievalResult, retrieve
 
 Generation = Literal["mock", "live"]
 Outcome = Literal["answered", "insufficient_evidence", "conflicting_evidence", "retrieval_failed", "generation_failed"]
-DEFAULT_MODE: Mode = "hybrid"  # with reranking, when a reranker is passed
-DEFAULT_TOP_K = 5
 MOCK_MODEL = ExtractiveMockClient.model
 
 
@@ -113,33 +105,25 @@ def _ask_attributes(result: RagResult, *args: Any, **kwargs: Any) -> dict[str, A
 
 @telemetry.instrument(
     "invoke_workflow standard_rag",
-    start=lambda *a, **k: {
+    start=lambda retrieval, *a, **k: {
         "gen_ai__operation__name": "invoke_workflow",
         "ledgerwizard__pipeline": "standard",
-        "ledgerwizard__retrieval__mode": k.get("mode", DEFAULT_MODE),
-        "ledgerwizard__retrieval__top_k": k.get("top_k", DEFAULT_TOP_K),
+        "ledgerwizard__retrieval__mode": retrieval.settings.mode,
+        "ledgerwizard__retrieval__top_k": retrieval.settings.top_k,
         "ledgerwizard__generation": k.get("generation", "mock"),
     },
     end=_ask_attributes,
 )
 def ask(
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     *,
-    mode: Mode = DEFAULT_MODE,
-    reranker: Reranker | None = None,
-    top_k: int = DEFAULT_TOP_K,
-    candidates: int = DEFAULT_CANDIDATES,
-    rrf_k: int = DEFAULT_RRF_K,
     doc_type: str | None = None,
     context_budget: int = DEFAULT_CONTEXT_BUDGET,
     generation: Generation = "mock",
     settings: Settings | None = None,
     model_client: ModelClient | None = None,
-    chunking: ChunkingConfig = ChunkingConfig(),
-    collection: str = COLLECTION,
 ) -> RagResult:
     """Answer one question from one scenario's documents. ``generation="mock"`` never calls an API;
     ``"live"`` makes exactly one model call (``model_client`` overrides the client, e.g. in tests or replay).
@@ -150,31 +134,32 @@ def ask(
     """
     started = time.perf_counter()
     settings = settings or Settings.from_env()
+    r = retrieval.settings
     result = RagResult(
         question=question,
         scenario=scenario.name,
-        mode=mode,
-        reranked=reranker is not None,
+        mode=r.mode,
+        reranked=retrieval.reranker is not None,
         outcome="retrieval_failed",
         decided_by="error",
     )
     try:
         with telemetry.retrieval_span(
-            "local", ledgerwizard__retrieval__mode=mode, ledgerwizard__retrieval__top_k=top_k
+            "local", ledgerwizard__retrieval__mode=r.mode, ledgerwizard__retrieval__top_k=r.top_k
         ) as found:
             result.retrieval = retrieve(
-                client,
-                embedder,
+                retrieval.client,
+                retrieval.embedder,
                 scenario,
                 question,
-                mode,
-                top_k,
-                candidates,
+                r.mode,
+                r.top_k,
+                r.candidates,
                 doc_type,
-                reranker,
-                rrf_k,
-                chunking,
-                collection,
+                retrieval.reranker,
+                r.rrf_k,
+                r.chunking,
+                r.collection,
             )
             telemetry.record_retrieval(found, result.retrieval)
     except Exception as exc:

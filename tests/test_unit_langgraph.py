@@ -8,6 +8,7 @@ model is a scripted transport behind ChatAnthropic. No API, no Qdrant, no LangSm
 from contextlib import contextmanager
 
 import pytest
+from conftest import retrieval_from
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableLambda
@@ -29,6 +30,7 @@ from ledger_wizard.rag.agentic import (
 from ledger_wizard.rag.evaluation import _behaviour, result_json
 from ledger_wizard.rag.langchain_model import _Parsed, agent_chain, chat_model, inference_options, tool_message
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
+from ledger_wizard.retrieval.search import Retrieval
 from ledger_wizard.retrieval.store import SearchHit
 
 pytestmark = pytest.mark.unit
@@ -37,15 +39,13 @@ DOC_TYPES = ["bank_statement", "memo", "supplier_invoice"]
 
 def graph(model, agent=AgentConfig(), **kw):
     return ask_langgraph(
-        "qdrant",
-        "embedder",
+        retrieval_from(kw, reranker="RERANKER"),
         SCENARIO,
         QUESTION,
         agent=agent,
         generation=kw.pop("generation", "live"),
         settings=Settings(),
         model_client=model,
-        reranker="RERANKER",
         **kw,
     )
 
@@ -132,7 +132,7 @@ def test_live_mode_without_a_client_uses_chat_anthropic_itself(index, monkeypatc
     monkeypatch.setattr(
         ChatAnthropic, "_create", lambda self, payload: _Parsed(message(answer("insufficient_evidence", "Not stated.")))
     )
-    r = ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, generation="live", settings=Settings())
+    r = ask_langgraph(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, generation="live", settings=Settings())
     assert (r.outcome, r.generation.mode, r.generation.model) == ("insufficient_evidence", "live", "claude-haiku-5-5")
 
 
@@ -209,7 +209,9 @@ def test_the_graph_refuses_thinking_modes_before_any_call(index, mode):
     paths all refuse before a model is called."""
     model = Model(message(answer()))
     with pytest.raises(ValueError, match="not supported by the agentic pipelines"):
-        ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model)
+        ask_langgraph(
+            Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model
+        )
     assert model.requests == []
 
 
@@ -265,7 +267,7 @@ def test_the_recursion_limit_is_only_a_backstop(index):
 
 def test_mock_generation_runs_offline_through_chat_anthropic(index):
     index.results = {QUESTION: [INV]}
-    r = ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings())
+    r = ask_langgraph(Retrieval("qdrant", "embedder"), SCENARIO, QUESTION, settings=Settings())
     assert (r.outcome, r.generation.model, r.generation.est_cost_usd, r.llm_calls) == (
         "answered",
         "agentic-mock",

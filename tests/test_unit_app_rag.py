@@ -19,7 +19,7 @@ from ledger_wizard.rag.citations import CitationCheck
 from ledger_wizard.rag.context import build_context
 from ledger_wizard.rag.generation import Citation, RagAnswer
 from ledger_wizard.rag.pipeline import GenerationInfo, RagResult
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
+from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult
 from ledger_wizard.retrieval.store import IndexStatus, SearchHit
 
 pytestmark = pytest.mark.unit
@@ -129,6 +129,7 @@ def ui(monkeypatch):
         generation=MOCK_LABEL,
         pipeline=STANDARD,
         asked_agentic=[],
+        answer_with={},
         backend=LOCAL_BACKEND,
         memory=STATELESS,
         boxes={"Rerank": True, "I": False},
@@ -154,8 +155,17 @@ def ui(monkeypatch):
             raise env.status
         return env.status
 
-    def fake_ask(client, embedder, scenario, question, **kw):
-        env.asked.append((embedder, scenario.name, question, kw))
+    def fake_answer(pipeline, retrieval, scenario, question, **kw):
+        """Records each run with its retrieval settings spelled out; standard runs in ``asked``, the others in
+        ``asked_agentic``, unless the test installed its own stand-in for that pipeline in ``answer_with``."""
+        s = retrieval.settings
+        kw |= {"mode": s.mode, "top_k": s.top_k, "candidates": s.candidates, "reranker": retrieval.reranker}
+        kw["context_budget"] = kw["agent"].context_budget
+        if pipeline in env.answer_with:
+            return env.answer_with[pipeline](kw)
+        (env.asked if pipeline == "standard" else env.asked_agentic).append(
+            (retrieval.embedder, scenario.name, question, kw)
+        )
         return env.result
 
     def load_embedder():
@@ -171,12 +181,7 @@ def ui(monkeypatch):
     monkeypatch.setattr(app, "is_reranker_cached", lambda: env.reranker_cached)
     monkeypatch.setattr(app, "index_status", status)
 
-    def fake_ask_agentic(client, embedder, scenario, question, **kw):
-        env.asked_agentic.append((embedder, scenario.name, question, kw))
-        return env.result
-
-    monkeypatch.setattr(app, "ask", fake_ask)
-    monkeypatch.setattr(app, "ask_agentic", fake_ask_agentic)
+    monkeypatch.setattr(app, "answer", fake_answer)
     return env
 
 
@@ -472,15 +477,13 @@ def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(co
     monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
     monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     return agentic.ask_agentic(
-        "qdrant",
-        "embedder",
+        Retrieval("qdrant", "embedder", "R"),
         RAG_SCENARIO,
         "What is due?",
         agent=agent,
         generation=gen,
         settings=Settings(),
         model_client=model,
-        reranker="R",
     )
 
 
@@ -588,8 +591,7 @@ def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypa
 def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkeypatch):
     agentic_result(monkeypatch, Model(), {})  # installs the stubbed retrieval
     result = langgraph_agentic.ask_langgraph(
-        "qdrant",
-        "embedder",
+        Retrieval("qdrant", "embedder"),
         RAG_SCENARIO,
         "What is due?",
         generation="mock",
@@ -597,7 +599,7 @@ def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkey
         model_client=Model(message(search("rows")), message(answer("insufficient_evidence", "Not stated."))),
     )
     asked = []
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.answer_with["langgraph"] = lambda kw: asked.append(kw) or result
     ui.pipeline, ui.generation = LANGGRAPH, AGENTIC_MOCK
     render(ui, click=True)
     assert len(asked) == 1 and ui.asked_agentic == [] and asked[0]["agent"] == AgentConfig(context_budget=3000)
@@ -632,8 +634,7 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
     """The MCP choice launches the server for this run with the tab's retrieval settings and the app's Qdrant."""
     agentic_result(monkeypatch, Model(), {})
     result = langgraph_agentic.ask_langgraph(
-        "qdrant",
-        "embedder",
+        Retrieval("qdrant", "embedder"),
         RAG_SCENARIO,
         "What is due?",
         generation="mock",
@@ -661,7 +662,7 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
     monkeypatch.setattr(app, "server_parameters", lambda name, config, url: ("params", name, config.index, url))
     monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: [])
     ui.load_error = OSError("the app must not load local models for the MCP backend")
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: asked.append(kw) or result)
+    ui.answer_with["langgraph"] = lambda kw: asked.append(kw) or result
     ui.pipeline, ui.generation, ui.backend = LANGGRAPH, AGENTIC_MOCK, MCP_BACKEND
     render(ui, click=True)
     (target, scenario), closed = launched
@@ -703,7 +704,6 @@ def consent_keys(ui):
     "pipeline, generation", [(STANDARD, LIVE_LABEL), (AGENTIC, AGENTIC_LIVE), (LANGGRAPH, AGENTIC_LIVE)]
 )
 def test_each_paid_run_uses_up_its_confirmation(ui, monkeypatch, pipeline, generation):
-    monkeypatch.setattr(app, "ask_langgraph", lambda *a, **kw: ui.asked_agentic.append(kw) or ui.result)
     ui.pipeline, ui.generation, ui.boxes["I"] = pipeline, generation, True
     render(ui, click=True)
     assert len(ui.asked) + len(ui.asked_agentic) == 1 and ui.st.session_state[app.CONSENT_NONCE] == 1

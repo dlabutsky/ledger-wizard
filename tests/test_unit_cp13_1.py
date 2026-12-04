@@ -134,14 +134,14 @@ def test_a_post_response_failure_stops_the_whole_comparison(tmp_path, dataset, s
     ],
 )
 def test_failure_categories_are_preserved(tmp_path, dataset, stubbed, monkeypatch, scenario, category, stage):  # noqa: F811
-    def fake_ask(client, embedder, reranker, sc, question, config, settings, recorder, generation, backend=None):
+    def fake_answer(*args, model_client, **options):
         if scenario == "api_raised":
-            recorder.create(system="s", messages=[], tools=[])
+            model_client.create(system="s", messages=[], tools=[])
         if scenario == "limit":
             raise evaluation.InvocationLimitExceeded("invocation limit 1 reached; the call was not sent")
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(evaluation, "_ask", fake_ask)
+    monkeypatch.setattr(evaluation, "answer", fake_answer)
     factory = (lambda: FakeLiveClient(TimeoutError("slow"))) if scenario == "api_raised" else FakeLiveClient
     report, _ = run(tmp_path, dataset, RunConfig(generation="live", max_calls=6), factory)
     failure = report["questions"][0]["result"]["failure"]
@@ -152,11 +152,11 @@ def test_failure_categories_are_preserved(tmp_path, dataset, stubbed, monkeypatc
 
 
 def test_an_interrupt_keeps_the_running_questions_exchanges(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
-    def interrupted(client, embedder, reranker, sc, question, config, settings, recorder, generation, backend=None):
-        recorder.create(system="s", messages=[], tools=[])
+    def interrupted(*args, model_client, **options):
+        model_client.create(system="s", messages=[], tools=[])
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(evaluation, "_ask", interrupted)
+    monkeypatch.setattr(evaluation, "answer", interrupted)
     with pytest.raises(KeyboardInterrupt):
         run(tmp_path, dataset, RunConfig(generation="live", max_calls=6), NoRetries)
     saved = json.loads(next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8"))
@@ -221,13 +221,13 @@ def test_failure_records_replay_honestly(tmp_path, dataset, stubbed, monkeypatch
     # not recur: reported as not reproduced, never as exact
     (q,) = replay_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())["questions"]
     assert q["status"] == "not_reproduced" and "failure" in q["differences"][0]
-    real_ask = evaluation._ask
+    real_answer = evaluation.answer
 
-    def fails_after_response(*args):
-        real_ask(*args)
+    def fails_after_response(*args, **options):
+        real_answer(*args, **options)
         raise AttributeError("post-processing failed")
 
-    monkeypatch.setattr(evaluation, "_ask", fails_after_response)
+    monkeypatch.setattr(evaluation, "answer", fails_after_response)
     report, _ = run(tmp_path / "again", dataset, RunConfig(generation="live", max_calls=6), NoRetries)
     out = replay_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
     assert out["counts"]["exact"] == 1 and out["usage"]["input_tokens"] == 1200  # recorded, not incurred

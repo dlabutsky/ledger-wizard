@@ -16,6 +16,7 @@ from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.retrieval.chunking import ChunkingConfig, chunk_text
 from ledger_wizard.retrieval.cli import connect
 from ledger_wizard.retrieval.embedding import BgeEmbedder
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import StaleIndexError, index_scenario, index_status, search_documents
 
 pytestmark = [
@@ -167,7 +168,9 @@ def test_rag_with_real_retrieval_and_mock_generation(env, reranker, monkeypatch)
     client, e, col = env
     a = load_scenario("a_normal")
     index_scenario(client, e, a, collection=col)
-    r = ask(client, e, a, "What is the total due on invoice NW-118?", reranker=reranker, collection=col)
+    r = ask(
+        Retrieval(client, e, reranker, RetrievalSettings(collection=col)), a, "What is the total due on invoice NW-118?"
+    )
     assert r.outcome == "answered" and r.verified and r.generation.mode == "mock"
     assert r.citations and all(c.verified and c.doc_id in {"D001", "D003"} for c in r.citations)
     assert r.context.estimated_tokens <= r.context.budget and r.retrieval.reranked
@@ -188,13 +191,9 @@ def test_agentic_rag_with_real_retrieval_and_mock_generation(env, reranker, monk
     index_scenario(client, e, a, collection=col)
     for top_k in (5, 1):
         r = ask_agentic(
-            client,
-            e,
+            Retrieval(client, e, reranker, RetrievalSettings(top_k=top_k, collection=col)),
             a,
             "What is the total due on invoice NW-118?",
-            reranker=reranker,
-            top_k=top_k,
-            collection=col,
             settings=Settings(),
         )
         assert (r.outcome, r.termination, r.generation.mode) == ("answered", "submitted", "mock") and r.verified
@@ -220,8 +219,9 @@ def test_langgraph_rag_with_real_retrieval_and_the_offline_stand_in(env, reranke
     a = load_scenario("a_normal")
     index_scenario(client, e, a, collection=col)
     for top_k in (5, 1):
-        args = (client, e, a, "How much of invoice SI-0042 has been paid and how much is still outstanding?")
-        kw = dict(reranker=reranker, top_k=top_k, collection=col, settings=Settings())
+        retrieval = Retrieval(client, e, reranker, RetrievalSettings(top_k=top_k, collection=col))
+        args = (retrieval, a, "How much of invoice SI-0042 has been paid and how much is still outstanding?")
+        kw = dict(settings=Settings())
         lg, native = ask_langgraph(*args, **kw), ask_agentic(*args, **kw)
         assert (lg.outcome, lg.termination, lg.generation.mode) == ("answered", "submitted", "mock") and lg.verified
         assert _behaviour(result_json(lg)) == _behaviour(result_json(native))
@@ -252,9 +252,15 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
         here = retrieve(client, embedder, s, "Cedar Plaza rent roll", "hybrid", 1, 20, "rent_roll", reranker)
         assert [(h.hit, h.rank, h.score) for h in remote.hits] == [(h.hit, h.rank, h.score) for h in here.hits]
         via_mcp = ask_langgraph(
-            None, None, s, question, top_k=1, reranker=reranker, settings=Settings(), retrieval_backend=backend
+            Retrieval(None, None, reranker, RetrievalSettings(top_k=1)),
+            s,
+            question,
+            settings=Settings(),
+            retrieval_backend=backend,
         )
-    local = ask_langgraph(client, embedder, s, question, top_k=1, reranker=reranker, settings=Settings())
+    local = ask_langgraph(
+        Retrieval(client, embedder, reranker, RetrievalSettings(top_k=1)), s, question, settings=Settings()
+    )
     assert _behaviour(result_json(via_mcp)) == _behaviour(result_json(local)) and via_mcp.verified
 
 
@@ -270,32 +276,29 @@ def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranke
     client, e, col = env
     a = load_scenario("a_normal")
     index_scenario(client, e, a, collection=col)
-    config, db, tid = ThreadConfig(reranker=reranker.model_name, collection=col), tmp_path / "c.sqlite", new_thread_id()
+    config, db, tid = ThreadConfig(), tmp_path / "c.sqlite", new_thread_id()
+    retrieval = Retrieval(client, e, reranker, RetrievalSettings(collection=col))
     with open_store(db) as saver:
         first = ask_in_thread(
             saver,
             tid,
-            client,
-            e,
+            retrieval,
             a,
             "What is the total of invoice SI-0042?",
             config,
             new=True,
-            reranker=reranker,
             settings=Settings(),
         )
     with open_store(db) as saver:
         paused = ask_in_thread(
             saver,
             tid,
-            client,
-            e,
+            retrieval,
             a,
             "How much has been paid?",
             config,
             review=True,
             checkpoint_id=first.checkpoint_id,
-            reranker=reranker,
             settings=Settings(),
         )
     assert (first.status, first.result.citation_state, paused.status, paused.turn) == (

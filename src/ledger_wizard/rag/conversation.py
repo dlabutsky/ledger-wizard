@@ -59,13 +59,12 @@ from langgraph.graph import END
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Overwrite, interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from qdrant_client import QdrantClient
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
-from ledger_wizard.rag.agentic import AgentConfig, AgenticMockClient, preflight_error, task_message
+from ledger_wizard.rag.agentic import AgentConfig, AgenticMockClient, task_message
 from ledger_wizard.rag.graph_state import result_from_json, result_to_json
 from ledger_wizard.rag.langgraph_agentic import (
     AgentState,
@@ -74,18 +73,16 @@ from ledger_wizard.rag.langgraph_agentic import (
     RetrievalBackend,
     _result,
     _with_backend,
-    backend_config_error,
     graph_builder,
     make_deps,
     recursion_backstop,
+    retrieval_preflight,
     stream_graph,
     turn_state,
 )
 from ledger_wizard.rag.pipeline import Generation
 from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.embedding import Embedder
-from ledger_wizard.retrieval.rerank import Reranker
-from ledger_wizard.retrieval.store import COLLECTION
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 STATE_FORMAT = "ledgerwizard.conversation/2"  # bump when the checkpointed state changes shape
 DB_ENV = "LEDGERWIZARD_MEMORY_DB"
@@ -164,17 +161,11 @@ class HumanDecision(BaseModel):
 
 @dataclass(frozen=True)
 class ThreadConfig:
-    """How every turn of a thread runs; part of the thread binding."""
+    """How every turn of a thread runs besides retrieval (the ``Retrieval`` passed in): agent limits and the
+    generation mode. Both are part of the thread binding."""
 
-    mode: str = "hybrid"
-    top_k: int = 5
-    candidates: int = 20
-    rrf_k: int = 60
-    reranker: str | None = None  # reranker model name, or None for no reranking
     agent: AgentConfig = AgentConfig()
     generation: Generation = "mock"
-    chunking: ChunkingConfig = ChunkingConfig()
-    collection: str = COLLECTION
 
 
 @dataclass
@@ -317,17 +308,33 @@ def source_binding(scenario: Scenario) -> dict[str, Any]:
     }
 
 
-def thread_binding(scenario: Scenario, config: ThreadConfig, settings: Settings) -> dict[str, Any]:
+def recorded_retrieval(recorded: dict[str, Any]) -> Retrieval:
+    """A thread's recorded retrieval settings, without services: a review decision never retrieves."""
+    settings = RetrievalSettings(
+        recorded["mode"],
+        recorded["top_k"],
+        recorded["candidates"],
+        recorded["rrf_k"],
+        ChunkingConfig(**recorded["chunking"]),
+        recorded["collection"],
+    )
+    return Retrieval(None, None, recorded["reranker"], settings)  # type: ignore[arg-type]
+
+
+def thread_binding(
+    scenario: Scenario, retrieval: Retrieval, config: ThreadConfig, settings: Settings
+) -> dict[str, Any]:
     """What a thread's checkpoints are only valid for; recomputed and compared before every follow-up."""
+    r = retrieval.settings
     return source_binding(scenario) | {
         "retrieval": {
-            "mode": config.mode,
-            "top_k": config.top_k,
-            "candidates": config.candidates,
-            "rrf_k": config.rrf_k,
-            "reranker": config.reranker,
-            "chunking": asdict(config.chunking),
-            "collection": config.collection,
+            "mode": r.mode,
+            "top_k": r.top_k,
+            "candidates": r.candidates,
+            "rrf_k": r.rrf_k,
+            "reranker": retrieval.reranker_name,
+            "chunking": asdict(r.chunking),
+            "collection": r.collection,
         },
         "agent": asdict(config.agent),
         "model": {
@@ -612,8 +619,7 @@ def _conversation_start(name: str) -> Any:
 def ask_in_thread(
     saver: BaseCheckpointSaver,
     thread_id: str,
-    client: QdrantClient,
-    embedder: Embedder,
+    retrieval: Retrieval,
     scenario: Scenario,
     question: str,
     config: ThreadConfig,
@@ -621,7 +627,6 @@ def ask_in_thread(
     new: bool = False,
     checkpoint_id: str | None = None,
     review: bool = False,
-    reranker: Reranker | None = None,
     settings: Settings | None = None,
     model_client: ModelClient | None = None,
     retrieval_backend: RetrievalBackend | None = None,
@@ -631,17 +636,14 @@ def ask_in_thread(
     ``checkpoint_id`` the user continued from. With ``review=True`` a publishable answer pauses for a human decision
     (``decide_review``). Raises ``ConversationError`` subclasses when the thread is missing, already exists, has
     moved on, is busy, has a pending review or no longer matches its inputs. A failed retrieval preflight (or a
-    retrieval backend serving another configuration) records nothing and returns ``recorded=False``."""
+    retrieval backend serving another configuration) records nothing and returns ``recorded=False``. With a backend
+    (e.g. MCP), retrieval and reranking run behind it and ``retrieval`` may carry the reranker's name only."""
     started = time.perf_counter()
     settings = settings or Settings.from_env()
-    if retrieval_backend is not None:  # retrieval (and reranking) runs behind the backend, e.g. an MCP server
-        reranker = config.reranker  # type: ignore[assignment]
-    elif (reranker.model_name if reranker else None) != config.reranker:
-        raise ValueError("the reranker does not match ThreadConfig.reranker")
     if not new and checkpoint_id is None:
         raise ValueError("a follow-up must name the checkpoint the user continued from")
     graph = build_conversation_graph(saver)
-    binding = thread_binding(scenario, config, settings)
+    binding = thread_binding(scenario, retrieval, config, settings)
     with thread_lock(saver, thread_id):
         snap = _snapshot(graph, thread_id)
         exists = bool(snap.values)
@@ -662,21 +664,13 @@ def ask_in_thread(
         if model_client is None and config.generation == "mock":
             model_client = AgenticMockClient(history=previous["history"])  # host-owned memory, handed over
         deps = make_deps(
-            client,
-            embedder,
+            retrieval,
             scenario,
             question,
-            mode=config.mode,
-            reranker=reranker,
-            top_k=config.top_k,
-            candidates=config.candidates,
-            rrf_k=config.rrf_k,
             agent=config.agent,
             generation=config.generation,
             settings=settings,
             model_client=model_client,
-            chunking=config.chunking,
-            collection=config.collection,
             retrieval_backend=retrieval_backend,
             started=started,
         )
@@ -694,32 +688,7 @@ def ask_in_thread(
             "turn_status": "running",
             "candidate": None,
         }
-        if retrieval_backend is not None:
-            error = (
-                backend_config_error(
-                    retrieval_backend,
-                    mode=config.mode,
-                    top_k=config.top_k,
-                    candidates=config.candidates,
-                    rrf_k=config.rrf_k,
-                    reranker=config.reranker,
-                    chunking=config.chunking,
-                    collection=config.collection,
-                )
-                or retrieval_backend.preflight()
-            )
-        else:
-            error = preflight_error(
-                client,
-                embedder,
-                scenario,
-                config.mode,
-                config.top_k,
-                config.candidates,
-                config.rrf_k,
-                config.chunking,
-                config.collection,
-            )
+        error = retrieval_preflight(retrieval, scenario, retrieval_backend)
         if error:  # nothing is recorded: no model call, no checkpoint, the turn number is not used
             failed = _with_backend(_result(state, deps, "retrieval_failed", error), retrieval_backend)
             return ThreadTurn(
@@ -786,7 +755,7 @@ def decide_review(
             scenario,
             sorted({d.doc_type for d in scenario.documents if d.doc_type}),
             agent,
-            {k: b["retrieval"][k] for k in ("mode", "top_k", "candidates", "rrf_k", "reranker")},
+            recorded_retrieval(b["retrieval"]),
             _no_search,
             RunnableLambda(_no_model_call),
             settings,

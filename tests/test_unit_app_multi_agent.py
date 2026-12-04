@@ -29,8 +29,15 @@ def ma(ui, index, monkeypatch):  # noqa: F811
         env.choice if label == "Demonstration" else MULTI if label == "Pipeline" else options[0]
     )
 
-    def fake_ask(client, embedder, scenario, question, **kw):
-        env.calls.append((embedder, scenario.name, question, kw))
+    def fake_ask(retrieval, scenario, question, **kw):
+        env.calls.append(
+            (
+                retrieval.embedder,
+                scenario.name,
+                question,
+                kw | {"reranker": retrieval.reranker, "top_k": retrieval.settings.top_k},
+            )
+        )
         return env.result
 
     monkeypatch.setattr(app, "ask_multi_agent", fake_ask)

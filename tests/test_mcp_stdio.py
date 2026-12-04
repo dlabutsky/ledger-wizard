@@ -24,7 +24,7 @@ from ledger_wizard.mcp_retrieval.client import McpRetrieval, _text
 from ledger_wizard.mcp_retrieval.contract import READINESS_URI, SCENARIO_URI, TOOL_NAME, RetrievalConfig, SearchResult
 from ledger_wizard.rag.evaluation import _behaviour, result_json
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
-from ledger_wizard.retrieval.search import retrieve
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings, retrieve
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -158,11 +158,16 @@ def test_langgraph_behaves_the_same_with_local_and_mcp_retrieval(scenario, quest
             message(answer("insufficient_evidence", "Scripted stand-in.")),
         ]
 
-    common = dict(top_k=top_k, candidates=10, generation="live", settings=Settings())
-    here = ask_langgraph(client, embedder, s, question, model_client=Model(*responses()), **common)
+    common = dict(generation="live", settings=Settings())
+    settings = RetrievalSettings(top_k=top_k, candidates=10)
+    here = ask_langgraph(
+        Retrieval(client, embedder, None, settings), s, question, model_client=Model(*responses()), **common
+    )
     model = Model(*responses())
     with McpRetrieval(params(scenario, top_k=top_k), s, expected(top_k)) as backend:
-        remote = ask_langgraph(None, None, s, question, model_client=model, retrieval_backend=backend, **common)
+        remote = ask_langgraph(
+            Retrieval(None, None, None, settings), s, question, model_client=model, retrieval_backend=backend, **common
+        )
     assert _behaviour(result_json(remote)) == _behaviour(result_json(here))  # trajectory, evidence, verdicts
     assert remote.retrieval_backend == "mcp (stdio)" and len(remote.backend_calls) == len(remote.searches)
     assert here.retrieval_backend == "local" and here.backend_calls == []
@@ -173,15 +178,13 @@ def test_a_stale_index_fails_preflight_before_any_model_call():
     model = Model(message(answer()))
     with McpRetrieval(params("a_normal", "--stale"), s, expected()) as backend:
         r = ask_langgraph(
-            None,
-            None,
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
             s,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            candidates=10,
         )
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP): StaleIndexError")
@@ -193,15 +196,13 @@ def test_a_server_that_dies_or_hangs_ends_the_run_without_fallback(flag, message
     model = Model(message(search("NW-118")), message(answer()))
     with McpRetrieval(params("a_normal", flag), s, expected(), timeout_s=2.0) as backend:
         r = ask_langgraph(
-            None,
-            None,
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
             s,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            candidates=10,
         )
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 1)
     assert message_part in r.error and r.backend_calls[0]["status"] == "transport error"
@@ -214,15 +215,13 @@ def test_a_server_that_cannot_start_means_no_model_call():
     broken = StdioServerParameters(command=sys.executable, args=["-c", "import sys; sys.exit(7)"])
     with McpRetrieval(broken, s, expected(), timeout_s=5.0) as backend:
         r = ask_langgraph(
-            None,
-            None,
+            Retrieval(None, None, None, RetrievalSettings(candidates=10)),
             s,
             "What is due?",
             model_client=model,
             retrieval_backend=backend,
             generation="live",
             settings=Settings(),
-            candidates=10,
         )
     assert (r.outcome, r.llm_calls, model.requests) == ("retrieval_failed", 0, [])
     assert r.error.startswith("retrieval preflight failed (MCP)")
@@ -241,16 +240,13 @@ def pid_after(tmp_path, *flags, timeout_s=3.0, question=True, config=None):
     ) as backend:
         if question:
             r = ask_langgraph(
-                None,
-                None,
+                Retrieval(None, None, None, RetrievalSettings(top_k=(config or expected()).top_k, candidates=10)),
                 s,
                 "What is due?",
                 model_client=model,
                 retrieval_backend=backend,
                 generation="live",
                 settings=Settings(),
-                candidates=10,
-                top_k=(config or expected()).top_k,
             )
             assert r.outcome == "retrieval_failed"
         else:

@@ -40,8 +40,38 @@ from ledger_wizard.retrieval.store import (
 
 Mode = Literal["dense", "bm25", "hybrid"]
 MODES: tuple[Mode, ...] = ("dense", "bm25", "hybrid")
+DEFAULT_MODE: Mode = "hybrid"
+DEFAULT_TOP_K = 5
 DEFAULT_RRF_K = 60  # the constant from Cormack et al. (2009); dampens the weight of top ranks
 DEFAULT_CANDIDATES = 20
+
+
+@dataclass(frozen=True)
+class RetrievalSettings:
+    """How a RAG pipeline retrieves: the one source of the retrieval defaults. Pure configuration."""
+
+    mode: Mode = DEFAULT_MODE
+    top_k: int = DEFAULT_TOP_K
+    candidates: int = DEFAULT_CANDIDATES
+    rrf_k: int = DEFAULT_RRF_K
+    chunking: ChunkingConfig = ChunkingConfig()
+    collection: str = COLLECTION
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    """Local retrieval for one run: the runtime services (Qdrant client, embedder and, when results are reranked,
+    the reranker) and the settings they serve. Immutable; it holds no execution state. ``reranker_name`` is what a
+    run reports and what an MCP backend must serve (a backend run may pass the name instead of a model object)."""
+
+    client: QdrantClient
+    embedder: Embedder
+    reranker: Reranker | None = None
+    settings: RetrievalSettings = RetrievalSettings()
+
+    @property
+    def reranker_name(self) -> str | None:
+        return getattr(self.reranker, "model_name", self.reranker)
 
 
 @dataclass(frozen=True)
@@ -101,8 +131,8 @@ def preflight(
     client: QdrantClient,
     embedder: Embedder,
     scenario: Scenario,
-    mode: Mode = "hybrid",
-    top_k: int = 5,
+    mode: Mode = DEFAULT_MODE,
+    top_k: int = DEFAULT_TOP_K,
     candidates: int = DEFAULT_CANDIDATES,
     rrf_k: int = DEFAULT_RRF_K,
     chunking: ChunkingConfig = ChunkingConfig(),
@@ -120,8 +150,8 @@ def retrieve(
     embedder: Embedder,
     scenario: Scenario,
     query: str,
-    mode: Mode = "hybrid",
-    top_k: int = 5,
+    mode: Mode = DEFAULT_MODE,
+    top_k: int = DEFAULT_TOP_K,
     candidates: int = DEFAULT_CANDIDATES,
     doc_type: str | None = None,
     reranker: Reranker | None = None,

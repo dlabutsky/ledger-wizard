@@ -12,7 +12,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_context
+from conftest import make_context, retrieval_from
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
@@ -58,7 +58,7 @@ from ledger_wizard.rag.conversation import (
     thread_lock,
 )
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
-from ledger_wizard.retrieval.search import RetrievalResult
+from ledger_wizard.retrieval.search import Retrieval, RetrievalResult, RetrievalSettings
 
 pytestmark = pytest.mark.unit
 SC = SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context())
@@ -79,8 +79,7 @@ def ask(saver, tid, model, question=QUESTION, *, new=False, checkpoint=None, **k
     return ask_in_thread(
         saver,
         tid,
-        "qdrant",
-        "embedder",
+        retrieval_from(kw),
         kw.pop("scenario", SC),
         question,
         kw.pop("config", CFG),
@@ -158,11 +157,11 @@ def test_project_records_round_trip_through_plain_json():
 
 def test_a_whole_result_round_trips_field_for_field(index):
     index.results = {"NW-118 due": [INV]}
-    r = ask_langgraph("qdrant", "embedder", SC, QUESTION, settings=Settings(), model_client=answered())
+    r = ask_langgraph(Retrieval("qdrant", "embedder"), SC, QUESTION, settings=Settings(), model_client=answered())
     back = graph_state.result_from_json(json.loads(json.dumps(graph_state.result_to_json(r))), LangGraphResult)
     assert back == r and isinstance(back, LangGraphResult) and back.citation_state == "verified"
     failed = ask_langgraph(
-        "qdrant", "embedder", SC, QUESTION, settings=Settings(), model_client=Model(RuntimeError("down"))
+        Retrieval("qdrant", "embedder"), SC, QUESTION, settings=Settings(), model_client=Model(RuntimeError("down"))
     )
     assert graph_state.result_from_json(graph_state.result_to_json(failed), LangGraphResult) == failed
 
@@ -252,7 +251,9 @@ def test_the_mock_uses_host_owned_history_never_question_text():
 def test_the_first_turn_sends_exactly_the_stateless_request(index, saver, tid):
     index.results = {"NW-118 due": [INV]}
     stateless_model, stateful_model = answered(), answered()
-    stateless = ask_langgraph("qdrant", "embedder", SC, QUESTION, settings=Settings(), model_client=stateless_model)
+    stateless = ask_langgraph(
+        Retrieval("qdrant", "embedder"), SC, QUESTION, settings=Settings(), model_client=stateless_model
+    )
     turn = ask(saver, tid, stateful_model, new=True)
     assert stateful_model.requests == stateless_model.requests  # prompt, task message, tools: unchanged
     assert stateful_model.requests[0]["system"] == AGENT_SYSTEM_PROMPT
@@ -274,7 +275,7 @@ def test_the_default_mock_receives_the_threads_memory(index, saver, tid, monkeyp
     first = ask(saver, tid, None, new=True)
     ask(saver, tid, None, "Paid?")
     assert seen == [[], first.history] or seen[1] == []  # abstentions are not remembered
-    ask_in_thread(saver, new_thread_id(), "q", "e", SC, QUESTION, CFG, new=True, settings=Settings())
+    ask_in_thread(saver, new_thread_id(), Retrieval("q", "e"), SC, QUESTION, CFG, new=True, settings=Settings())
     assert seen[-1] == []
 
 
@@ -323,7 +324,7 @@ def test_thread_existence_ids_and_checkpoints_are_checked(index, saver, tid):
     with pytest.raises(ThreadNotFoundError, match="invalid thread id"):
         ask(saver, "../x", Model(), new=True)
     with pytest.raises(ValueError, match="must name the checkpoint"):
-        ask_in_thread(saver, tid, "q", "e", SC, QUESTION, CFG, settings=Settings())
+        ask_in_thread(saver, tid, Retrieval("q", "e"), SC, QUESTION, CFG, settings=Settings())
     first = ask(saver, tid, answered(), new=True)
     with pytest.raises(ConversationError, match="already exists"):
         ask(saver, tid, Model(), new=True)
@@ -351,8 +352,8 @@ def test_thread_existence_ids_and_checkpoints_are_checked(index, saver, tid):
             dict(scenario=SimpleNamespace(name="s2", documents=SCENARIO.documents, context=make_context())),
             "scenario: 's1' → 's2'",
         ),
-        (dict(config=ThreadConfig(top_k=3)), "retrieval.top_k: 5 → 3"),
-        (dict(config=ThreadConfig(agent=AgentConfig(max_searches=2))), "agent.max_searches: 5 → 2"),
+        (dict(top_k=3), "retrieval.top_k: 5 → 3"),
+        (dict(config=ThreadConfig(AgentConfig(max_searches=2))), "agent.max_searches: 5 → 2"),
         (dict(settings=Settings(model="claude-other")), "model.model: 'claude-haiku-5-5' → 'claude-other'"),
     ],
 )
@@ -400,13 +401,14 @@ def test_retrieval_failures_end_the_turn_as_failed(index, saver, tid):
     assert (turn.status, turn.result.outcome, turn.review) == ("failed", "retrieval_failed", None)
 
 
-def test_the_reranker_must_match_the_thread_configuration(index, saver, tid):
-    with pytest.raises(ValueError, match="reranker"):
-        ask(saver, tid, Model(), new=True, reranker=SimpleNamespace(model_name="R"))
-    turn = ask(
-        saver, tid, answered(), new=True, reranker=SimpleNamespace(model_name="R"), config=ThreadConfig(reranker="R")
-    )
+def test_the_thread_binds_its_reranker(index, saver, tid):
+    turn = ask(saver, tid, answered(), new=True, reranker=SimpleNamespace(model_name="R"))
     assert turn.result.reranked and index.calls[0].reranker.model_name == "R"
+    assert thread_info(saver, tid).config["retrieval"]["reranker"] == "R"
+    model = Model()
+    with pytest.raises(IncompatibleThreadError, match="retrieval.reranker: 'R' → None"):
+        ask(saver, tid, model)
+    assert model.requests == []
 
 
 @pytest.mark.parametrize("limit", range(1, 16))
@@ -735,17 +737,16 @@ def test_the_stateful_graph_can_be_drawn():
 
 def test_an_mcp_connection_ends_when_a_turn_pauses_and_the_decision_restores_its_record(env, saver, tid):  # noqa: F811
     scenario = SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS, context=make_context())
-    config = ThreadConfig(top_k=3, candidates=10)  # what the backend serves (CONFIG)
+    served = Retrieval(None, None, None, RetrievalSettings(top_k=3, candidates=10))  # what the backend serves (CONFIG)
     model = Model(message(search("total due")), message(answer(cites=[(env.hits[0].hit.chunk_id, DOCS[0].text[:20])])))
     with McpRetrieval(env.server, scenario, CONFIG) as backend:
         turn = ask_in_thread(
             saver,
             tid,
-            None,
-            None,
+            served,
             scenario,
             "What is due?",
-            config,
+            CFG,
             new=True,
             review=True,
             settings=Settings(),
@@ -771,11 +772,10 @@ def test_a_backend_serving_another_configuration_is_refused_before_any_model_cal
         turn = ask_in_thread(
             saver,
             tid,
-            None,
-            None,
+            Retrieval(None, None, None, RetrievalSettings(top_k=5, candidates=10)),
             scenario,
             "What is due?",
-            ThreadConfig(top_k=5, candidates=10),
+            CFG,
             new=True,
             settings=Settings(),
             model_client=model,
@@ -787,16 +787,20 @@ def test_a_backend_serving_another_configuration_is_refused_before_any_model_cal
         custom = ask_in_thread(
             saver,
             tid,
-            None,
-            None,
+            Retrieval(
+                None,
+                None,
+                None,
+                RetrievalSettings(
+                    top_k=3,
+                    candidates=10,
+                    collection="mine",
+                    chunking=dataclasses.replace(conversation.ChunkingConfig(), chunk_size=128),
+                ),
+            ),
             scenario,
             "x",
-            ThreadConfig(
-                top_k=3,
-                candidates=10,
-                collection="mine",
-                chunking=dataclasses.replace(conversation.ChunkingConfig(), chunk_size=128),
-            ),
+            CFG,
             new=True,
             settings=Settings(),
             model_client=model,
@@ -807,8 +811,7 @@ def test_a_backend_serving_another_configuration_is_refused_before_any_model_cal
     turn = ask_in_thread(
         saver,
         tid,
-        None,
-        None,
+        Retrieval(None, None),
         scenario,
         "x",
         CFG,

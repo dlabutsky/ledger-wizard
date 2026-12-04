@@ -16,6 +16,7 @@ from ledger_wizard.rag import pipeline
 from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.rag.pipeline import ask
 from ledger_wizard.retrieval.chunking import ChunkingConfig
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -92,7 +93,11 @@ def test_every_dataset_question_runs_offline_and_no_expectation_reaches_the_mode
     monkeypatch.setattr(pipeline, "ExtractiveMockClient", RecordingScriptedClient)
     for q in questions():
         scenario = scenarios[q["scenario"]]
-        r = ask(client, embedder, scenario, q["question"], mode="hybrid", top_k=5, candidates=10)
+        r = ask(
+            Retrieval(client, embedder, None, RetrievalSettings(mode="hybrid", top_k=5, candidates=10)),
+            scenario,
+            q["question"],
+        )
         assert r.outcome in ("answered", "insufficient_evidence"), (q["id"], r.error)
         assert r.generation.mode == "mock" and r.generation.input_tokens == 0
         assert all(c.verified for c in r.citations), q["id"]  # the extractive mock always quotes real text
@@ -110,7 +115,11 @@ def test_every_dataset_question_runs_offline_and_no_expectation_reaches_the_mode
 
 def test_context_only_contains_the_asked_scenario(indexed):
     client, embedder, scenarios = indexed
-    r = ask(client, embedder, scenarios["b_duplicate"], "Northwind invoice NW-118 total due", top_k=5, candidates=10)
+    r = ask(
+        Retrieval(client, embedder, None, RetrievalSettings(top_k=5, candidates=10)),
+        scenarios["b_duplicate"],
+        "Northwind invoice NW-118 total due",
+    )
     assert {h.hit.scenario_id for h in r.retrieval.hits} == {"b_duplicate"}
     assert "NW-118" not in json.dumps([s.text for s in r.context.sources])  # it exists only in scenario A
 
@@ -125,7 +134,7 @@ def test_stale_index_is_a_retrieval_failure_without_generation(indexed):
             ]
         }
     )
-    r = ask(client, embedder, changed, "How much was paid for BM-552?")
+    r = ask(Retrieval(client, embedder), changed, "How much was paid for BM-552?")
     assert r.outcome == "retrieval_failed" and "StaleIndexError" in r.error and r.generation is None
 
 
@@ -140,15 +149,14 @@ def test_overlapping_chunks_from_the_real_chunker_are_sent_whole(indexed):
     s = scenarios["a_normal"]
     index_scenario(client, embedder, s, small, collection="small_chunks", payload_index=False)
     r = ask(
-        client,
-        embedder,
+        Retrieval(
+            client,
+            embedder,
+            None,
+            RetrievalSettings(mode="hybrid", top_k=10, candidates=20, chunking=small, collection="small_chunks"),
+        ),
         s,
         "Contoso SI-0042 remittance partial payment EUR 1,200.00",
-        mode="hybrid",
-        top_k=10,
-        candidates=20,
-        chunking=small,
-        collection="small_chunks",
     )
     hits = {h.hit.chunk_id: h.hit for h in r.retrieval.hits}
     texts = {d.doc_id: d.text for d in s.documents}

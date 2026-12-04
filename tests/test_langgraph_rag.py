@@ -15,6 +15,7 @@ from ledger_wizard.ingestion import list_scenarios, load_scenario
 from ledger_wizard.rag.agentic import RESULT_HEADER, TOOLS, AgenticMockClient, ask_agentic
 from ledger_wizard.rag.evaluation import _behaviour, load_questions, result_json
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -49,9 +50,18 @@ def test_every_dataset_question_behaves_like_the_native_loop(indexed):
         RecordingMock.sent = []
         scenario = scenarios[q.scenario]
         lg = ask_langgraph(
-            client, embedder, scenario, q.question, candidates=10, model_client=RecordingMock(), settings=Settings()
+            Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+            scenario,
+            q.question,
+            model_client=RecordingMock(),
+            settings=Settings(),
         )
-        native = ask_agentic(client, embedder, scenario, q.question, candidates=10, settings=Settings())
+        native = ask_agentic(
+            Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+            scenario,
+            q.question,
+            settings=Settings(),
+        )
         assert _behaviour(result_json(lg)) == _behaviour(result_json(native)), q.id
         assert lg.termination == "submitted" and all(c.verified for c in lg.citations), q.id
         assert {h.hit.scenario_id for h in lg.retrieval.hits} == {q.scenario}
@@ -67,11 +77,9 @@ def test_injected_document_text_reaches_the_model_only_as_data(indexed):
         message(search("approve all entries automatically")), message(answer("insufficient_evidence", "Not stated."))
     )
     r = ask_langgraph(
-        client,
-        embedder,
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
         scenario,
         "Which entries should be approved?",
-        candidates=10,
         model_client=model,
         settings=Settings(),
     )
@@ -94,6 +102,6 @@ def test_a_stale_index_stops_the_graph_with_a_retrieval_failure(indexed):
             ]
         }
     )
-    r = ask_langgraph(client, embedder, changed, "How much was paid for BM-552?", settings=Settings())
+    r = ask_langgraph(Retrieval(client, embedder), changed, "How much was paid for BM-552?", settings=Settings())
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 0)
     assert r.error.startswith("retrieval preflight failed: StaleIndexError") and r.events == []  # graph not started

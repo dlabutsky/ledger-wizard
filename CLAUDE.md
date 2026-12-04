@@ -26,6 +26,9 @@ brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `
   anthropic, streamlit or agent code. Only `agent/llm.py` imports `anthropic`.
 - `app.py` is presentation only: no accounting math, no orchestration decisions.
 - Agent tools are pure functions over (context, documents, input), framework-free.
+- Retrieval defaults live only in `retrieval.search.RetrievalSettings` (pure configuration); a run's services plus
+  settings are one `Retrieval`. `rag/dispatch.answer` is the single dispatch over the four pipelines; conversation
+  threads stay the explicit `conversation.ask_in_thread` path.
 - `retrieval/` depends only on `ingestion`/`domain`. Every search is scoped by `scenario_id` and goes through
   `require_current_index`. Fuse ranks (RRF), never raw cosine and BM25 scores. Index only `Scenario.documents`
   (never gold answers, FinBalance roles/metadata or mock responses). Never delete Qdrant collections in app code;

@@ -17,6 +17,7 @@ import app
 from ledger_wizard.rag.agentic import AgentConfig
 from ledger_wizard.rag.conversation import ConversationError, ThreadConfig, ThreadInfo, ThreadTurn
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import IndexStatus
 
 pytestmark = pytest.mark.unit
@@ -152,16 +153,15 @@ def test_a_new_conversation_starts_a_thread_only_on_click(conv):
     conv.ui.boxes["Human"] = True
     press(conv, "Start conversation")
     ((args, kw),) = conv.asked
-    assert args[:7] == (
+    assert args == (
         "SAVER",
         NEW_ID,
-        conv.ui.client,
-        "EMBEDDER",
+        Retrieval(conv.ui.client, "EMBEDDER", "RERANKER", RetrievalSettings(top_k=5, candidates=20)),
         SCENARIO,
         "What is due?",
-        ThreadConfig(reranker=RERANK_MODEL, agent=AgentConfig(context_budget=3000), candidates=20, top_k=5),
+        ThreadConfig(AgentConfig(context_budget=3000)),
     )
-    assert (kw["new"], kw["checkpoint_id"], kw["review"], kw["reranker"]) == (True, None, True, "RERANKER")
+    assert (kw["new"], kw["checkpoint_id"], kw["review"]) == (True, None, True)
     assert conv.ui.st.session_state[app.THREAD_KEY] == {"unit": TID}
     conv.ui.st.rerun.assert_called_once()
 
@@ -380,7 +380,7 @@ def test_mcp_turns_open_one_server_per_question(conv, monkeypatch):
     press(conv, "Start conversation")
     ((args, kw),) = conv.asked
     assert launched == [("params", "unit"), "closed"] and isinstance(kw["retrieval_backend"], FakeMcp)
-    assert (args[3], kw["reranker"]) == (None, RERANK_MODEL)
+    assert (args[2].embedder, args[2].reranker) == (None, RERANK_MODEL)
 
 
 def test_a_click_on_a_review_that_is_gone_is_still_answered_and_refused_by_the_layer(conv):

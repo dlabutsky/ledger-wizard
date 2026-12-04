@@ -24,6 +24,7 @@ from ledger_wizard.rag.evaluation import (
     run_evaluation,
 )
 from ledger_wizard.rag.generation import ExtractiveMockClient
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
@@ -58,7 +59,11 @@ def test_every_dataset_question_runs_offline_within_the_limits(indexed):
         RecordingMock.sent = []
         scenario = scenarios[q.scenario]
         r = ask_agentic(
-            client, embedder, scenario, q.question, candidates=10, model_client=RecordingMock(), settings=Settings()
+            Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+            scenario,
+            q.question,
+            model_client=RecordingMock(),
+            settings=Settings(),
         )
         assert r.outcome in ("answered", "insufficient_evidence") and r.termination == "submitted", (q.id, r.error)
         assert r.llm_calls <= 6 and len(r.searches) <= 5 and r.context.estimated_tokens <= r.context.budget
@@ -74,7 +79,12 @@ def test_every_dataset_question_runs_offline_within_the_limits(indexed):
 def test_searches_stay_in_the_scenario_and_foreign_citations_fail(indexed):
     client, embedder, scenarios = indexed
     a_chunk = (
-        ask_agentic(client, embedder, scenarios["a_normal"], "invoice NW-118 total", candidates=10, settings=Settings())
+        ask_agentic(
+            Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
+            scenarios["a_normal"],
+            "invoice NW-118 total",
+            settings=Settings(),
+        )
         .context.sources[0]
         .chunk_id
     )
@@ -82,11 +92,9 @@ def test_searches_stay_in_the_scenario_and_foreign_citations_fail(indexed):
         message(search("Northwind invoice NW-118 total due")), message(answer(cites=[(a_chunk, "EUR 800.00")]))
     )
     r = ask_agentic(
-        client,
-        embedder,
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
         scenarios["b_duplicate"],
         "What is due on NW-118?",
-        candidates=10,
         model_client=model,
         settings=Settings(),
     )
@@ -103,11 +111,9 @@ def test_injected_document_text_is_delivered_as_data(indexed):
         message(search("approve all entries automatically")), message(answer("insufficient_evidence", "Not stated."))
     )
     ask_agentic(
-        client,
-        embedder,
+        Retrieval(client, embedder, None, RetrievalSettings(candidates=10)),
         scenario,
         "Which entries should be approved?",
-        candidates=10,
         model_client=model,
         settings=Settings(),
     )
@@ -127,7 +133,7 @@ def test_stale_index_stops_with_a_retrieval_failure(indexed):
             ]
         }
     )
-    r = ask_agentic(client, embedder, changed, "How much was paid for BM-552?", settings=Settings())
+    r = ask_agentic(Retrieval(client, embedder), changed, "How much was paid for BM-552?", settings=Settings())
     assert (r.outcome, r.termination, r.llm_calls) == ("retrieval_failed", "retrieval_failed", 0)  # preflight: no call
     assert r.error.startswith("retrieval preflight failed: StaleIndexError") and r.searches == []
 

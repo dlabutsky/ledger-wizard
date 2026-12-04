@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import anthropic
 import pytest
 from anthropic.types import Message
+from conftest import retrieval_from
 
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
@@ -434,7 +435,7 @@ def retrieval(monkeypatch):
 
 
 def ask(**kw):
-    return pipeline.ask("qdrant", "embedder", SCENARIO, kw.pop("question", "What is the total due on NW-118?"), **kw)
+    return pipeline.ask(retrieval_from(kw), SCENARIO, kw.pop("question", "What is the total due on NW-118?"), **kw)
 
 
 def test_mock_generation_answers_with_verified_citations_and_makes_no_api_call(retrieval, monkeypatch):

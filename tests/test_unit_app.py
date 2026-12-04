@@ -105,10 +105,10 @@ def test_statement_row_builders(result):
     assert app.recon_rows(result.bank_reconciliation)[0] == {
         "Account": "1000", "Date": "2026-02-28", "Bank statement (source document)": "4,000.00",
         "Provisional ledger": "4,000.00", "Unreconciled difference": "0.00", "Status": "reconciled", "Note": ""}
-    pnl = app.pnl_rows(result.profit_and_loss)
+    pnl = app.pnl_rows(result.profit_and_loss, "EUR")
     assert pnl[0] == {"Line": "Total revenue", "EUR": "0.00"}
     assert {"Line": "6100 Consulting Expense", "EUR": "-1,000.00"} in pnl and pnl[-1]["EUR"] == "-1,000.00"
-    bs = app.bs_rows(result.balance_sheet)
+    bs = app.bs_rows(result.balance_sheet, "EUR")
     assert {"Line": "Current period result", "EUR": "-1,000.00"} in bs and bs[-1] == {"Line": "Total equity", "EUR": "4,000.00"}
     tb = app.tb_rows(result.trial_balance)
     assert {"Account": "1000 Bank", "Debit": "4,000.00", "Credit": ""} in tb
@@ -128,7 +128,21 @@ def test_recon_rows_show_unknown_ledger_balance_as_dash_not_zero():
 def test_statement_row_builders_with_revenue():
     pnl = SimpleNamespace(revenue=[SimpleNamespace(code="4000", name="Rev", amount=Decimal("5"))], expenses=[],
                           total_revenue=Decimal("5"), total_expenses=Decimal("0"), net_income=Decimal("5"))
-    assert app.pnl_rows(pnl)[0] == {"Line": "4000 Rev", "EUR": "5.00"}
+    assert app.pnl_rows(pnl, "EUR")[0] == {"Line": "4000 Rev", "EUR": "5.00"}
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD", "GBP"])
+def test_statement_tables_use_the_scenario_reporting_currency(result, currency):
+    """Audit A1: USD and GBP scenarios were labelled EUR. Every amount column carries the scenario currency."""
+    for rows in (app.pnl_rows(result.profit_and_loss, currency), app.bs_rows(result.balance_sheet, currency)):
+        assert rows and all(set(r) == {"Line", currency} for r in rows)
+
+
+def test_rendered_statement_tables_carry_a_non_eur_currency(st, result):
+    app.render_statements(result, "GBP")
+    tables = [c.args[0] for c in st.dataframe.call_args_list]
+    statement_tables = [rows for rows in tables if rows and "Line" in rows[0]]
+    assert len(statement_tables) == 2 and all(set(r) == {"Line", "GBP"} for rows in statement_tables for r in rows)
 
 
 def test_ledger_rows():
@@ -308,21 +322,21 @@ def test_render_entries_without_issues(st, books, result):
     ("complete", "success"), ("partial", "warning"), ("incomplete", "error"), ("unavailable", "error")])
 def test_render_statements_banner_matches_ledger_status(st, result, status, element):
     result.ledger_status = status
-    app.render_statements(result)
+    app.render_statements(result, "EUR")
     assert f"**PROVISIONAL** ledger status: {status.upper()}" in texts(getattr(st, element))
 
 
 def test_render_statements_stops_without_statements(st):
     r = SimpleNamespace(ledger_status="unavailable", notes=["no proposal"], balance_sheet=None,
                         unreferenced_documents=["D002"])
-    app.render_statements(r)
+    app.render_statements(r, "EUR")
     assert "- no proposal" in texts(st.markdown)
     assert "informational" in texts(st.info) and "D002" in texts(st.info)
     st.dataframe.assert_not_called()
 
 
 def test_render_statements_full(st, result):
-    app.render_statements(result)
+    app.render_statements(result, "EUR")
     assert "Balanced ✅" in texts(st.caption) and "Assets = Liabilities + Equity ✅" in texts(st.caption)
     assert "Excluded" not in texts(st.markdown)
     assert "(informational" in texts(st.info) and texts(st.info).endswith("D002")  # payment confirmation uncited
@@ -339,7 +353,7 @@ def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
                                         total_debit=Decimal("1"), total_credit=Decimal("0"))
     result.balance_sheet.total_assets += 1
     result.general_ledger = [LedgerAccount(code="3000", name="Cap", opening=Decimal("-5"), rows=[], closing=Decimal("-5"))]
-    app.render_statements(result)
+    app.render_statements(result, "EUR")
     assert "E2 (:orange[**needs_review**])" in texts(st.markdown)
     captions = texts(st.caption)
     assert "Not available: no bank statement" in captions and "NOT balanced ❌" in captions and "Does NOT balance ❌" in captions

@@ -107,7 +107,7 @@ def test_parallel_multi_search_run_matches_the_native_loop(index):
     index.results = {"NW-118": [INV], "Northwind payment": [STMT]}
     r, model = both(message(search("NW-118", id_="1"), search("Northwind payment", "bank_statement", id_="2")),
                     message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00"),
-                                          (STMT.hit.chunk_id, "-800.00")])))
+                                          (STMT.hit.chunk_id, "NW-118 -800.00")])))
     assert (r.outcome, r.termination, r.verified, r.llm_calls, r.tool_calls) == ("answered", "submitted", True, 2, 3)
     assert model.requests[0]["tools"] == TOOLS and model.requests[0]["system"] == AGENT_SYSTEM_PROMPT
     assert model.requests[0]["messages"] == [{"role": "user", "content": task_message(QUESTION, DOC_TYPES)}]
@@ -146,6 +146,23 @@ def test_api_and_retrieval_failures(index):
     r, _ = both(message(search("a", id_="1"), search("b", id_="2"), search("c", id_="3")))
     assert (r.outcome, r.tool_calls, [s.label for s in r.undelivered]) == ("retrieval_failed", 2, ["S1"])
     assert r.context.sources == [] and nodes(r)[-2:] == ["run_searches", "finalize"]
+
+
+def test_a_refusal_ends_the_graph_like_the_native_loop(index):
+    """Audit C2: terminal, no nudge node, one model call in both pipelines."""
+    r, model = both(message({"type": "text", "text": "I can't help with that."}, stop="refusal"), message(answer()))
+    assert (r.outcome, r.termination, r.llm_calls, len(model.requests)) == ("generation_failed", "refusal", 1, 1)
+    assert "nudge" not in nodes(r) and nodes(r)[-1] == "finalize"
+
+
+@pytest.mark.parametrize("mode", ["adaptive", "between_tools"])
+def test_the_graph_refuses_thinking_modes_before_any_call(index, mode):
+    """Audit B4, as in the native loop: checked in ``make_deps``, so the stateless, conversation and multi-agent
+    paths all refuse before a model is called."""
+    model = Model(message(answer()))
+    with pytest.raises(ValueError, match="not supported by the agentic pipelines"):
+        ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model)
+    assert model.requests == []
 
 
 def test_an_api_error_after_a_search_leaves_its_results_undelivered(index):

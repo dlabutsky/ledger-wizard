@@ -4,7 +4,10 @@ A citation is *verified* when:
 * its chunk_id is one of the sources actually given to the model;
 * its quote occurs in that source's text. Matching normalizes only whitespace (any run of spaces,
   tabs or newlines matches any other run) and letter case; punctuation must match exactly, so a quote
-  with an added trailing full stop fails. There is no minimum quote length;
+  with an added trailing full stop fails;
+* the quote has at least ``MIN_QUOTE_CHARS`` (8) non-whitespace characters. This is a structural heuristic
+  against quotes so short that they match almost anywhere (a single "E" or "0"); it is not semantic validation of
+  the evidence. Every citation recorded in the live and mock runs has at least 8;
 * the quote's offsets in the original document are valid and the document text there equals the source
   text. This is a defensive consistency check, not a freshness mechanism: index freshness is enforced
   during retrieval (``require_current_index``).
@@ -27,6 +30,9 @@ from dataclasses import dataclass
 from ledger_wizard.ingestion import Scenario
 from ledger_wizard.rag.context import ContextPack
 from ledger_wizard.rag.generation import RagAnswer
+
+
+MIN_QUOTE_CHARS = 8  # non-whitespace characters a quote needs (structural heuristic, not semantic validation)
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,11 @@ def check_citations(answer: RagAnswer, pack: ContextPack, scenario: Scenario) ->
         source = pack.source(c.chunk_id)
         if source is None:
             checks.append(CitationCheck(c.chunk_id, c.quote, False, "chunk was not among the provided sources"))
+            continue
+        if len("".join(c.quote.split())) < MIN_QUOTE_CHARS:
+            checks.append(CitationCheck(c.chunk_id, c.quote, False,
+                                        f"quote too short: fewer than {MIN_QUOTE_CHARS} non-whitespace characters",
+                                        source.doc_id))
             continue
         span = find_quote(c.quote, source.text)
         if span is None:

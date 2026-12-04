@@ -1,4 +1,4 @@
-"""One small, optional LLM-as-a-judge for recorded answers (Checkpoint 13; exercised offline only).
+"""One small, optional LLM-as-a-judge for recorded answers (run by ``judge_runner``; mock by default).
 
 The judge receives the question, the candidate answer (status and text), every evidence excerpt that was delivered
 to the answering model (not only the cited ones) and, when available, the verified reference answer, all as JSON data
@@ -13,7 +13,8 @@ appropriateness of an abstention, and a short explanation).
   both are excluded from agreement statistics. Provider usage is kept whenever a response arrived.
 * A judge verdict is not ground truth. Verdicts become an ``AnnotationSet`` of evaluator type ``llm_judge`` and are
   compared with human (or other) annotations through ``annotations.agreement``.
-* It uses the project ``ModelClient`` abstraction; tests use scripted clients. No live judge call has been made.
+* It uses the project ``ModelClient`` abstraction; tests use scripted clients. One authorized live run exists
+  (60 verdicts over the four recorded configurations; see docs/EVALS_OBSERVABILITY.md).
 """
 
 from __future__ import annotations

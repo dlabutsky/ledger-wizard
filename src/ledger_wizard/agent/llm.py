@@ -27,7 +27,8 @@ def thinking_param(mode: str) -> dict[str, str] | None:
       ``disabled`` with a 400 (effort ``high`` or below; other models reject ``between_tools``);
     * ``adaptive`` -> omitted, so the model uses its adaptive default.
 
-    Any other value is refused before a request is built."""
+    Any other value is refused before a request is built. The agentic RAG pipelines (native, LangGraph, conversation
+    and multi-agent) resend assistant turns and accept only ``disabled`` (``rag.agentic.thinking_error``)."""
     if mode not in THINKING_MODES:
         raise ValueError(f"unknown THINKING setting {mode!r}; expected one of {', '.join(THINKING_MODES)}")
     return None if mode == "adaptive" else {"type": mode}

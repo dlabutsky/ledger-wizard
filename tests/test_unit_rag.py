@@ -280,6 +280,19 @@ def test_changed_or_missing_document_fails_the_offset_check():
         assert not c.verified and c.problem == "document or offsets no longer match the source" and problems
 
 
+@pytest.mark.parametrize("quote, verified", [("E", False), ("0", False), (".", False), ("800.00", False),
+                                             ("EUR 80", False), ("EUR 800.0", True), ("Total due: EUR 800.00", True)])
+def test_quotes_need_at_least_eight_non_whitespace_characters(quote, verified):
+    """Audit B10: a one-character quote matched almost anywhere and counted as verified. A structural heuristic, not
+    semantic validation; every recorded live and mock citation has at least 8."""
+    pack = pack_of(("D001", 0, len(INVOICE), 1))
+    (c,), problems = check({"status": "answered", "answer": "x", "citations": [
+        {"chunk_id": pack.sources[0].chunk_id, "quote": quote}]}, pack)
+    assert c.verified is verified and bool(problems) is not verified
+    if not verified:
+        assert c.problem == "quote too short: fewer than 8 non-whitespace characters" and c.doc_id == "D001"
+
+
 @pytest.mark.parametrize("status, problems", [
     ("answered", ["a answered response must cite at least one source"]),
     ("conflicting_evidence", ["a conflicting evidence response must cite at least one source"]),

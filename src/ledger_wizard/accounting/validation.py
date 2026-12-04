@@ -31,6 +31,9 @@ from ledger_wizard.domain import (
 )
 
 CENT = Decimal("0.01")
+# Largest amount accepted on an entry line (exclusive). Far beyond any amount in this MVP; it keeps every amount
+# within the decimal context, so an absurd value becomes a finding instead of a ``decimal.InvalidOperation``.
+MAX_AMOUNT = Decimal("1E15")
 MIN_QUOTE_CHARS = 12
 
 E, R, W = Severity.ERROR, Severity.REVIEW, Severity.WARNING
@@ -114,6 +117,8 @@ def _check_entry(entry: JournalEntry, context: AccountingContext) -> list[Findin
     for n, line in enumerate(entry.lines, 1):
         if line.amount <= 0:
             add(E, "arithmetic", f"line {n}: amount must be positive")
+        elif line.amount >= MAX_AMOUNT:
+            add(E, "arithmetic", f"line {n}: amount {line.amount} is not below the supported maximum {MAX_AMOUNT:,.0f}")
         elif line.amount != line.amount.quantize(CENT):
             add(E, "arithmetic", f"line {n}: amount has more than 2 decimals")
         acc = context.account(line.account)

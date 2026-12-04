@@ -1,4 +1,5 @@
-"""LedgerWizard Streamlit demo. Presentation only: all logic lives in ledger_wizard.workflow.
+"""LedgerWizard Streamlit demo. Presentation only: accounting runs through ``ledger_wizard.workflow``, question
+answering through the ``ledger_wizard.rag`` pipelines; this module renders their results and decides nothing.
 
 Structure: pure row builders (tables as lists of dicts) + small render functions + main().
 """
@@ -129,12 +130,13 @@ def recon_rows(recs: list[BankReconciliation]) -> list[dict]:
     } for r in recs]
 
 
-def pnl_rows(pnl: ProfitAndLoss) -> list[dict]:
-    rows = [{"Line": f"{x.code} {x.name}", "EUR": fmt(x.amount)} for x in pnl.revenue]
-    rows.append({"Line": "Total revenue", "EUR": fmt(pnl.total_revenue)})
-    rows += [{"Line": f"{x.code} {x.name}", "EUR": fmt(-x.amount)} for x in pnl.expenses]
-    rows.append({"Line": "Total expenses", "EUR": fmt(-pnl.total_expenses)})
-    rows.append({"Line": "Net income", "EUR": fmt(pnl.net_income)})
+def pnl_rows(pnl: ProfitAndLoss, currency: str) -> list[dict]:
+    """Profit and loss rows; the amount column is headed with the scenario's reporting currency."""
+    rows = [{"Line": f"{x.code} {x.name}", currency: fmt(x.amount)} for x in pnl.revenue]
+    rows.append({"Line": "Total revenue", currency: fmt(pnl.total_revenue)})
+    rows += [{"Line": f"{x.code} {x.name}", currency: fmt(-x.amount)} for x in pnl.expenses]
+    rows.append({"Line": "Total expenses", currency: fmt(-pnl.total_expenses)})
+    rows.append({"Line": "Net income", currency: fmt(pnl.net_income)})
     return rows
 
 
@@ -145,13 +147,14 @@ def tb_rows(tb: TrialBalance) -> list[dict]:
     return rows
 
 
-def bs_rows(bs: BalanceSheet) -> list[dict]:
-    rows = [{"Line": f"{x.code} {x.name}", "EUR": fmt(x.amount)} for x in bs.assets]
-    rows.append({"Line": "Total assets", "EUR": fmt(bs.total_assets)})
-    rows += [{"Line": f"{x.code} {x.name}", "EUR": fmt(x.amount)} for x in bs.liabilities]
-    rows.append({"Line": "Total liabilities", "EUR": fmt(bs.total_liabilities)})
-    rows += [{"Line": f"{x.code} {x.name}".strip(), "EUR": fmt(x.amount)} for x in bs.equity]
-    rows.append({"Line": "Total equity", "EUR": fmt(bs.total_equity)})
+def bs_rows(bs: BalanceSheet, currency: str) -> list[dict]:
+    """Balance sheet rows; the amount column is headed with the scenario's reporting currency."""
+    rows = [{"Line": f"{x.code} {x.name}", currency: fmt(x.amount)} for x in bs.assets]
+    rows.append({"Line": "Total assets", currency: fmt(bs.total_assets)})
+    rows += [{"Line": f"{x.code} {x.name}", currency: fmt(x.amount)} for x in bs.liabilities]
+    rows.append({"Line": "Total liabilities", currency: fmt(bs.total_liabilities)})
+    rows += [{"Line": f"{x.code} {x.name}".strip(), currency: fmt(x.amount)} for x in bs.equity]
+    rows.append({"Line": "Total equity", currency: fmt(bs.total_equity)})
     return rows
 
 
@@ -413,7 +416,7 @@ def render_entries(result: RunResult, ctx: AccountingContext) -> None:
         st.caption(f"{f.severity.value}: {f.message}")
 
 
-def render_statements(result: RunResult) -> None:
+def render_statements(result: RunResult, currency: str) -> None:
     kind, text = LEDGER_BANNER[result.ledger_status]
     getattr(st, kind)(f"**PROVISIONAL** ledger status: {text}")
     for note in result.notes:
@@ -441,13 +444,13 @@ def render_statements(result: RunResult) -> None:
     left, right = st.columns(2)
     with left:
         st.subheader("Profit and loss (provisional)")
-        st.dataframe(pnl_rows(result.profit_and_loss), hide_index=True)
+        st.dataframe(pnl_rows(result.profit_and_loss, currency), hide_index=True)
         st.subheader("Trial balance (provisional)")
         st.dataframe(tb_rows(result.trial_balance), hide_index=True)
         st.caption("Balanced ✅" if result.trial_balance.balanced else "NOT balanced ❌")
     with right:
         st.subheader("Balance sheet (provisional)")
-        st.dataframe(bs_rows(result.balance_sheet), hide_index=True)
+        st.dataframe(bs_rows(result.balance_sheet, currency), hide_index=True)
         st.caption("Assets = Liabilities + Equity ✅" if result.balance_sheet.balanced else "Does NOT balance ❌")
 
     with st.expander("General ledger (provisional)"):
@@ -1483,7 +1486,7 @@ def render_evals() -> None:
             if judged:
                 st.dataframe(judged, hide_index=True)
             else:
-                st.caption("No judge verdicts for these runs (no live judge has been run).")
+                st.caption("No judge verdicts for these runs.")
             decision_problems: list[str] = []
             decisions = load_decision_dir(base / "decisions", decision_problems)
             for problem in decision_problems:
@@ -1578,7 +1581,7 @@ def main() -> None:
     with tab_entries:
         render_entries(result, scenario.context)
     with tab_fs:
-        render_statements(result)
+        render_statements(result, scenario.context.currency)
 
 
 if __name__ == "__main__":

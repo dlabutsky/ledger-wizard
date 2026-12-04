@@ -79,6 +79,10 @@ MIXED_TURN = ("not executed: search_documents and submit_answer cannot be combin
               "may cite only excerpts you have already received. Either search (several searches in one turn are "
               "fine), or call submit_answer alone.")
 ALREADY_ANSWERED = "not executed: an answer was already submitted"
+REFUSAL = "generation failed: the model refused to respond (stop_reason refusal)"
+# The agentic pipelines resend every assistant turn. They keep text and tool-use blocks only, so a thinking mode that
+# can return thinking blocks would corrupt the conversation: such modes are refused before any model call.
+AGENTIC_THINKING_MODES = ("disabled",)
 LAST_TURN = ("Limit notice: this is your last turn. Searches will no longer run; call submit_answer now with the "
              "evidence you have, or abstain.")
 
@@ -145,7 +149,7 @@ class AgenticResult(RagResult):
     """
 
     pipeline: str = "agentic"
-    # submitted | max_llm_calls | token_budget | max_tokens | no_tool_call | api_error | retrieval_failed
+    # submitted | max_llm_calls | token_budget | max_tokens | refusal | no_tool_call | api_error | retrieval_failed
     termination: str = ""
     searches: list[SearchRecord] = field(default_factory=list)
     llm_calls: int = 0
@@ -158,11 +162,23 @@ def _ms(start: float) -> float:
     return round(1000 * (time.perf_counter() - start), 2)
 
 
+def thinking_error(settings: Settings) -> str:
+    """'' if the agentic pipelines support ``settings.thinking``; otherwise why not (checked before any model call)."""
+    if settings.thinking in AGENTIC_THINKING_MODES:
+        return ""
+    return (f"THINKING={settings.thinking!r} is not supported by the agentic pipelines: they resend assistant turns "
+            f"with text and tool-use blocks only, so thinking blocks would be lost; use THINKING=disabled")
+
+
 def _block(b: Any) -> dict[str, Any]:
-    """An assistant content block as plain request data (thinking is disabled, so text and tool use only)."""
+    """An assistant content block as plain request data: text and tool use only. Any other block (e.g. thinking) is
+    refused rather than silently rewritten, because resending it changed would corrupt the conversation."""
     if b.type == "tool_use":
         return {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
-    return {"type": "text", "text": getattr(b, "text", "")}
+    if b.type == "text":
+        return {"type": "text", "text": b.text}
+    raise ValueError(f"unsupported assistant content block {b.type!r}: the agentic pipelines resend text and tool-use "
+                     "blocks only")
 
 
 def _deliver(pack: ContextPack, pending: list[ContextSource], hits: list[RankedHit], scenario: Scenario,
@@ -224,6 +240,8 @@ def ask_agentic(
     (offline); ``"live"`` uses ``LiveClient`` with the RAG timeout and retry settings."""
     started = time.perf_counter()
     settings = settings or Settings.from_env()
+    if error := thinking_error(settings):  # before any client is built or model call is made
+        raise ValueError(error)
     pack = ContextPack(budget=agent.context_budget)
     result = AgenticResult(question=question, scenario=scenario.name, mode=mode, reranked=reranker is not None,
                            outcome="generation_failed", decided_by="error", context=pack,
@@ -269,6 +287,9 @@ def ask_agentic(
         messages.append({"role": "assistant", "content": [_block(b) for b in response.content]})
         if response.stop_reason == "max_tokens":
             result.termination, result.error = "max_tokens", "generation failed: a response was cut off at max_tokens"
+            break
+        if response.stop_reason == "refusal":  # terminal: no nudge, no further paid call
+            result.termination, result.error = "refusal", REFUSAL
             break
         calls = [b for b in response.content if b.type == "tool_use"]
         if not calls:

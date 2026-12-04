@@ -62,6 +62,7 @@ from ledger_wizard.rag.agentic import (
     LAST_TURN,
     MIXED_TURN,
     NUDGE,
+    REFUSAL,
     SEARCH_TOOL_NAME,
     AgentConfig,
     AgenticMockClient,
@@ -73,6 +74,7 @@ from ledger_wizard.rag.agentic import (
     preflight_error,
     record_search,
     task_message,
+    thinking_error,
     unknown_tool,
     validate_answer,
 )
@@ -217,6 +219,8 @@ def call_model(state: AgentState, runtime: Runtime[GraphDeps]) -> dict[str, Any]
     }
     if stop == "max_tokens":
         update |= {"termination": "max_tokens", "error": "generation failed: a response was cut off at max_tokens"}
+    elif stop == "refusal":  # terminal, as in the native loop: no nudge, no further paid call
+        update |= {"termination": "refusal", "error": REFUSAL}
     elif ai.invalid_tool_calls:  # LangChain could not parse a tool call: run none of the turn's calls
         bad = "; ".join(f"{c.get('name')!r}: {c.get('error') or 'unparsable arguments'}" for c in ai.invalid_tool_calls)
         update |= {"termination": "invalid_tool_call", "error": f"generation failed: malformed tool call(s): {bad}"}
@@ -406,7 +410,10 @@ def make_deps(
     settings: Settings, model_client: ModelClient | None, chunking: ChunkingConfig, collection: str,
     retrieval_backend: RetrievalBackend | None, started: float,
 ) -> GraphDeps:
-    """The runtime context of one invocation: services are built here and never enter the (checkpointed) state."""
+    """The runtime context of one invocation: services are built here and never enter the (checkpointed) state. A
+    thinking mode the agentic pipelines cannot resend is refused here, before any model call (``thinking_error``)."""
+    if error := thinking_error(settings):
+        raise ValueError(error)
     if model_client is None and generation == "mock":
         model_client = AgenticMockClient()
     model = chat_model(settings, transport=model_client)

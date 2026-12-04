@@ -78,7 +78,7 @@ def test_missing_human_and_judge_grades_are_stated_not_hidden(view):
     app.render_evals()
     captions = texts(view.st.caption)
     assert "No human annotations exist for these runs; human grading is still needed." in captions
-    assert "No other reviews for these runs." in captions and "no live judge has been run" in captions
+    assert "No other reviews for these runs." in captions and "No judge verdicts for these runs." in captions
     assert "No deterministic failure signals in this run" in captions
 
 

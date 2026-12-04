@@ -67,6 +67,25 @@ def test_invalid_amounts_rejected(books, amount):
     assert a["E1"].status == "rejected" and "arithmetic" in categories(a["E1"])
 
 
+@pytest.mark.parametrize("amount", ["1E+15", "1E+27", "1E+40", "999999999999999999999999999999.99"])
+def test_excessive_amounts_are_findings_not_decimal_exceptions(books, amount):
+    """Audit C1: amounts beyond the decimal context raised InvalidOperation inside validate()."""
+    e = invoice()
+    for ln in e["lines"]:
+        ln["amount"] = amount
+    _, a = check(books, e)
+    assert a["E1"].status == "rejected"
+    assert any("supported maximum" in f.message for f in a["E1"].findings)
+
+
+def test_the_largest_supported_amount_still_validates(books):
+    e = invoice()
+    for ln in e["lines"]:
+        ln["amount"] = "999999999999999.99"
+    _, a = check(books, e)
+    assert not any("supported maximum" in f.message for f in a["E1"].findings)
+
+
 def test_non_numeric_amount_fails_parsing():
     e = invoice()
     e["lines"][0]["amount"] = "one thousand"

@@ -138,7 +138,7 @@ def test_reformulated_multi_search_answer_cites_evidence_from_both_searches(inde
 def test_conflicting_evidence_is_reported_as_such(index):
     index.results = {"NW-118": [INV, STMT]}
     model = Model(message(search("NW-118")), message(answer("conflicting_evidence", "The sources disagree.", [
-        (INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "-800.00")])))
+        (INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "NW-118 -800.00")])))
     r = run(model)
     assert (r.outcome, r.citation_state) == ("conflicting_evidence", "verified")
 
@@ -220,6 +220,29 @@ def test_one_nudge_then_no_tool_call_fails(index):
     assert nudged.outcome == "insufficient_evidence"
 
 
+def test_a_refusal_ends_the_run_without_a_nudge(index):
+    """Audit C2: a refusal used to be nudged, costing a second paid call."""
+    model = Model(message({"type": "text", "text": "I can't help with that."}, stop="refusal"), message(answer()))
+    r = run(model)
+    assert (r.outcome, r.termination, r.llm_calls, len(model.requests)) == ("generation_failed", "refusal", 1, 1)
+    assert r.error == agentic.REFUSAL
+
+
+@pytest.mark.parametrize("mode", ["adaptive", "between_tools"])
+def test_thinking_modes_that_return_thinking_blocks_are_refused_before_any_call(index, mode):
+    """Audit B4: resending assistant turns keeps text and tool use only; thinking blocks would be lost."""
+    model = Model(message(answer()))
+    with pytest.raises(ValueError, match=f"THINKING='{mode}' is not supported by the agentic pipelines"):
+        ask_agentic("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings(thinking=mode), model_client=model)
+    assert model.requests == [] and index.preflight == []
+
+
+def test_an_unexpected_content_block_is_refused_not_rewritten(index):
+    thinking = {"type": "thinking", "thinking": "Let me check.", "signature": "sig"}
+    with pytest.raises(ValueError, match="unsupported assistant content block 'thinking'"):
+        run(Model(message(thinking, search("NW-118"))))
+
+
 def test_api_failure_is_a_generation_failure(index):
     r = run(Model(TimeoutError("slow")))
     assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 0)
@@ -292,7 +315,7 @@ def test_a_mixed_search_and_submit_turn_is_rejected_and_delivers_nothing(index, 
 def test_after_a_rejected_mixed_turn_an_answer_can_cite_evidence_delivered_earlier(index):
     index.results = {"NW-118": [INV], "Northwind payment": [STMT]}
     model = Model(message(search("NW-118")),
-                  message(search("Northwind payment", id_="s2"), answer(cites=[(STMT.hit.chunk_id, "-800.00")])),
+                  message(search("Northwind payment", id_="s2"), answer(cites=[(STMT.hit.chunk_id, "NW-118 -800.00")])),
                   message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
     r = run(model)
     assert [c.query for c in index.calls] == ["NW-118"] and [s.label for s in r.context.sources] == ["S1"]
@@ -302,7 +325,7 @@ def test_after_a_rejected_mixed_turn_an_answer_can_cite_evidence_delivered_earli
 def test_parallel_searches_without_an_answer_still_run(index):
     index.results = {"a": [INV], "b": [STMT]}
     model = Model(message(search("a", id_="1"), search("b", id_="2")), message(answer(cites=[
-        (INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "-800.00")])))
+        (INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "NW-118 -800.00")])))
     r = run(model)
     assert [s.status for s in r.searches] == ["retrieved", "retrieved"] and r.verified
 

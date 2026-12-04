@@ -70,7 +70,7 @@ feature branches. Costs are estimates from the configured prices. Live runs used
 ## v0.6.0 — 2026-12-01: Standard RAG
 - **Pipeline:** one retrieval and one strict, cited generation call, with structural citation checks.
 - **Evaluation:** an evaluation runner with recording, replay and revalidation.
-- **Live:** 15 questions, $0.006162; 15/15 correct on review, 29/30 citations valid.
+- **Live:** 15 questions, $0.006162; 15/15 correct on AI assistant review, 29/30 citations valid.
 
 ## v0.5.0 — 2026-12-01: advanced retrieval
 - **Search:** BM25 with an accounting tokenizer, hybrid reciprocal-rank fusion, ONNX cross-encoder reranking.

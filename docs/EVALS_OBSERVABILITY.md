@@ -299,7 +299,7 @@ It never sees other evaluators' grades, and the answering pipelines never see re
 
 | Evaluator | Correct / partial / incorrect |
 |---|---|
-| Developer review (Claude Code, transcribed; partially verifiable) | 55 / 2 / 3 |
+| Developer-side review by an AI assistant (Claude Code; transcribed, partially verifiable) | 55 / 2 / 3 |
 | LLM judge | 55 / 2 / 3 |
 | Blind Claude Code review | 56 / 1 / 3 |
 | Blind ChatGPT review | 55 / 3 / 2 |
@@ -307,7 +307,7 @@ It never sees other evaluators' grades, and the answering pipelines never see re
 - **Unanimous:** all four agree on 57 of 60, and 54 of those are "correct". So agreement statistics rest on about
   five informative cases.
 - **Pairwise correctness kappa:**
-  - judge vs developer review 0.786 (58/60);
+  - judge vs the developer-side AI assistant review 0.786 (58/60);
   - judge vs the blind reviews 0.882 and 0.893;
   - blind vs blind 0.765 (58/60).
 - **Where they disagree:** all three disagreements are in Standard top-1, in the rubric's grey zones:

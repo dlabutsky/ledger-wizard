@@ -1,6 +1,6 @@
 # Agentic RAG and the Standard vs Agentic comparison
 
-The native model-directed retrieval loop (`rag/agentic.py`), the comparison runner and the live comparison with its manual review.
+The native model-directed retrieval loop (`rag/agentic.py`), the comparison runner and the live comparison with its review (by an AI assistant, not a human).
 
 
 Standard RAG is a fixed pipeline: it retrieves once with the question and then makes one call. In Agentic RAG,
@@ -78,7 +78,8 @@ estimate from the configured prices, not a provider billing limit. Live evaluati
 retries 0, 60 s timeout), failed questions are not re-asked, and an API, authentication or billing error stops
 the whole comparison; partial reports are kept. Per question and in total, the grading records status acceptability, citation state,
 required evidence retrieved and shown, unique documents and chunks shown, estimated context size, retrieval and
-model calls, tokens, latency and cost. Answer correctness and citation relevance remain manual review.
+model calls, tokens, latency and cost. Answer correctness and citation relevance are graded separately, by annotations
+(AI assistant reviews or an LLM judge; no human grades).
 
 Why compare at top-k 1: one retrieval then shows the model a single chunk, while an agent that searches several
 times can accumulate more evidence at the same top-k, at the cost of more calls and tokens. Whether that improves
@@ -86,7 +87,7 @@ answers depends on the question and the model; a 15-question synthetic set shows
 superiority. The offline comparison only exercises the mechanics (the stand-in's second query mostly finds the
 same chunks).
 
-**Live comparison (2026-12-01; reports, replays and the manual review kept outside Git).** The Standard top-5
+**Live comparison (2026-12-01; reports, replays and the assistant review kept outside Git).** The Standard top-5
 column is the *previously recorded* Standard RAG baseline: it was not run again. It passed the compatibility check (same
 questions, model settings, retrieval configuration, prompt and answer tool) and still replays 15/15 exact. The
 other three configurations were run once each: 89 API calls, about $0.028. All 45 new questions replay exactly
@@ -99,7 +100,7 @@ retries; none of its 15 calls failed. Costs are estimates from the configured pr
 
 | Measure | Standard top-5 (recorded baseline) | Agentic top-5 | Standard top-1 | Agentic top-1 |
 |---|---|---|---|---|
-| Correct answers (manual review, strict) | 15/15 | 15/15 | 11/15 (+2 partial, 2 unsuccessful) | 14/15 |
+| Correct answers (AI assistant review, strict) | 15/15 | 15/15 | 11/15 (+2 partial, 2 unsuccessful) | 14/15 |
 | Correct answers (review, as asked) | 15/15 | 15/15 | 12/15 | 14/15 |
 | Status acceptable | 15/15 | 15/15 | 14/15 | 14/15 |
 | Correct abstentions (no-answer questions) | 3/3 | 3/3 | 3/3 | 3/3 |
@@ -121,8 +122,8 @@ calls in `api_calls` and in the graded `llm_calls`; an agentic result's own `llm
 responses.)
 
 There are two answer gradings:
-- **Strict:** the original manual review, checked against every detail of the reference answer.
-- **As asked:** the independent review's reading, which grades against the question itself.
+- **Strict:** the original developer-side review, performed by an AI assistant (Claude Code), not a human, checked against every detail of the reference answer.
+- **As asked:** the independent review's reading (also an AI assistant), which grades against the question itself.
 
 They differ on one question. For SI-0042, Standard top-1 states the requested amounts correctly (EUR 1,200 paid,
 EUR 1,800 outstanding). The strict grade called it partial because it lacks the payment date and bank

@@ -25,10 +25,10 @@
 <text x="56" y="244" font-size="11.5" font-weight="700" fill="#57606a" text-anchor="start">ACCOUNTING AGENT</text>
 <rect x="70" y="262" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="210.0" y="289.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Bounded agent loop</text>
-<text x="210.0" y="307.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">3 strict tools, hard limits</text>
+<text x="210.0" y="307.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">3 strict tools, configurable limits</text>
 <rect x="70" y="362" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="210.0" y="389.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Deterministic validation</text>
-<text x="210.0" y="407.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">sets every status</text>
+<text x="210.0" y="407.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">sets every entry status</text>
 <rect x="70" y="462" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="210.0" y="489.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Provisional ledger</text>
 <text x="210.0" y="507.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">statements, bank reconciliation</text>
@@ -70,8 +70,8 @@
 <text x="660.0" y="813.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">LangGraph, multi-agent review</text>
 <rect x="815" y="744" width="160" height="92" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="895.0" y="777.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Citation checks</text>
-<text x="895.0" y="795.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">against delivered</text>
-<text x="895.0" y="813.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">evidence</text>
+<text x="895.0" y="795.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">structural, against</text>
+<text x="895.0" y="813.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">delivered evidence</text>
 <path d="M995,752 A72.5,8 0 0 1 1140,752 V828 A72.5,8 0 0 1 995,828 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
 <path d="M995,752 A72.5,8 0 0 0 1140,752" fill="none" stroke="#16a34a" stroke-width="1.5"/>
 <text x="1067.5" y="780.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Threads</text>
@@ -81,19 +81,20 @@
 <path d="M795,820 C860,880 980,880 1040,840" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
 <path d="M600,404 V740" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
 <path d="M900,524 C880,600 760,650 730,740" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
-<text x="745" y="650" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">ranked evidence</text>
+<text x="745" y="650" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">ranked chunks</text>
 <path d="M900,662 C880,700 820,710 790,740" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
 <text x="880" y="690" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">validated results</text>
 <rect x="70" y="600" width="280" height="62" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
 <text x="210.0" y="627.0" font-size="14.5" font-weight="600" fill="#0b1f4d" text-anchor="middle">Recording, replay, parity</text>
-<text x="210.0" y="645.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">usage, tracing</text>
+<text x="210.0" y="645.0" font-size="12.5" font-weight="normal" fill="#0b1f4d" text-anchor="middle">usage, optional tracing</text>
 <path d="M70,708 A140.0,8 0 0 1 350,708 V758 A140.0,8 0 0 1 70,758 Z" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
 <path d="M70,708 A140.0,8 0 0 0 350,708" fill="none" stroke="#16a34a" stroke-width="1.5"/>
 <text x="210.0" y="732.0" font-size="14.5" font-weight="600" fill="#052e16" text-anchor="middle">Reports, traces, spans</text>
 <text x="210.0" y="750.0" font-size="12.5" font-weight="normal" fill="#052e16" text-anchor="middle">~/.ledgerwizard (outside Git)</text>
 <path d="M210,662 V696" fill="none" stroke="#6e7781" stroke-width="1.6" marker-end="url(#arrow)"/>
 <path d="M70,293 C30,300 30,620 66,628" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
-<text x="28" y="460" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">every model call</text>
+<text x="28" y="452" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">live traces;</text>
+<text x="28" y="467" font-size="11.5" font-weight="normal" fill="#57606a" text-anchor="start" font-style="italic">evaluation recorder</text>
 <path d="M525,800 C440,800 420,640 354,632" fill="none" stroke="#6e7781" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
 <rect x="70" y="830" width="410" height="56" rx="8" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.5"/>
 <text x="275.0" y="854.0" font-size="14.5" font-weight="600" fill="#111827" text-anchor="middle">Streamlit app: app.py + ui/</text>

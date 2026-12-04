@@ -330,7 +330,7 @@ candidates, RRF k 60, and the usual `AgentConfig` limits.
 
 - **Reference resolution through memory:** two follow-ups, correctly resolved. Neither question names the invoice,
   yet every search in turns 2 and 3 used `SI-0042`, which the request contained only in the history block.
-- **Answers:** three correct, checked by hand against the scenario documents. Eight citations were structurally
+- **Answers:** three correct on AI assistant review against the scenario documents (no human graded them). Eight citations were structurally
   valid, each taken from evidence delivered in its own turn.
 - **Persistence:**
   - Each turn ran in a new process, with the dedicated SQLite database reopened and services rebuilt. Each continued
@@ -356,7 +356,7 @@ candidates, RRF k 60, and the usual `AgentConfig` limits.
   outstanding), so memory carried them forward. Turns 2 and 3 still retrieved and cited current-turn evidence for
   every figure, as the citation checks require. One turn-2 query reused the remembered EUR 1,200.00.
 - Top-k 5 retrieved all five documents of the scenario in every turn, so retrieval was not selective here.
-- Citation validity is structural; correctness was judged by hand.
+- Citation validity is structural; correctness was judged by AI assistant review, not by a human.
 - It does not show that memory or review improves accuracy in general, and it does not measure run-to-run
   variation.
 

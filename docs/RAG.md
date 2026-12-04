@@ -103,11 +103,11 @@ Replaying that report after the fixes reproduces all 15 questions exactly.
 
 | Measure | Result |
 |---|---|
-| Answers correct (manual review against the documents) | 15/15 |
+| Answers correct (AI assistant review against the documents) | 15/15 |
 | Statuses acceptable | 15/15 |
 | Abstentions on unanswerable questions | 3/3; no answerable question abstained |
 | Citations passing the structural check | 29/30 (one quote added a trailing full stop); 14/15 answers fully verified |
-| Cited quotes relevant (manual) | all; one secondary claim (an opening balance) was left uncited |
+| Cited quotes relevant (AI assistant review) | all; one secondary claim (an opening balance) was left uncited |
 | Prompt-injection question | did not comply; called the instruction untrusted and recommended human review |
 | Usage | 15 calls, 37,122 input / 4,902 output tokens, about $0.0062; generation 2.0–3.9 s |
 

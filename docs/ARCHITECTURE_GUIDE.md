@@ -38,8 +38,9 @@ flowchart LR
   classDef ui fill:#f3f4f6,stroke:#6b7280,color:#111827
 ```
 
-Purple boxes are the only places where a model chooses anything. Everything that sets a status, posts an entry,
-publishes an answer or stops a run is blue: deterministic code. Dotted arrows carry context or records, not control.
+Purple boxes are the only places where a model chooses anything: tool calls, proposed entries, search queries, and
+the status and citations of an answer. Blue is deterministic code: accounting entry statuses, posting, citation
+verification, limits and publication gates. Dotted arrows carry context or records, not control.
 
 ## 1. Accounting agent workflow
 
@@ -52,9 +53,10 @@ flowchart TB
     TB -- "read_documents,<br/>get_accounting_context" --> L
     TB -- submit_proposal --> V1{"validate():<br/>errors?"}:::det
     V1 -- "REJECTED,<br/>with findings" --> L
+    V1 -- "rejected more than<br/>MAX_SUBMIT_RETRIES" --> STOP
     V1 -- ACCEPTED --> OK["completed"]:::det
-    L -- no --> STOP["stopped: max_iterations, budget_exhausted,<br/>api_error, no_submission, unresolved"]:::fail
-    M -- "API error or<br/>no submission" --> STOP
+    L -- "no: iterations or<br/>token budget used" --> STOP["stopped: max_iterations, budget_exhausted,<br/>api_error, refusal, max_tokens,<br/>no_submission or unresolved"]:::fail
+    M -- "API error, refusal, cut off,<br/>or no submission after a nudge" --> STOP
   end
   subgraph AFTER["After the run: build_result"]
     RV["validate() again, from scratch:<br/>validated, needs_review or rejected"]:::det --> EL["post validated entries only"]:::det
@@ -65,7 +67,7 @@ flowchart TB
   end
   OK --> RV
   STOP -- "last proposal, if any" --> RV
-  AFTER -. "live runs" .-> TR[("trace JSON<br/>~/.ledgerwizard/traces")]:::store
+  AFTER -. "live runs, if trace<br/>recording is on" .-> TR[("trace JSON<br/>~/.ledgerwizard/traces")]:::store
   classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
   classDef det fill:#dbeafe,stroke:#2563eb,color:#0b1f4d
   classDef store fill:#dcfce7,stroke:#16a34a,color:#052e16
@@ -80,8 +82,10 @@ findings do not block acceptance. An accepted proposal ends the run without a fu
 covers structure, arithmetic, accounts, period, currency, posting rules, evidence quotes (located in the cited
 document and containing the amount), duplicates at transaction level and open items. The model's own flags can only
 downgrade a status. Only validated entries are posted; rejected entries never are. (`eligible_entries` would also
-accept entries a human explicitly approved, but the app offers no such action.) Every limit is checked before a
-call, and every stop has a named termination.
+accept entries a human explicitly approved, but the app offers no such action.) The limits are configurable
+(`MAX_ITERATIONS`, `TOKEN_BUDGET`, `MAX_SUBMIT_RETRIES`). The iteration limit is hard. The token budget is checked
+before each call against the usage so far, so the call that crosses it still completes. Every stop has a named
+termination.
 
 Code:
 - [`agent/loop.py`](../src/ledger_wizard/agent/loop.py): `run_agent`
@@ -110,11 +114,11 @@ flowchart TB
   PF -- yes --> DN["dense: embed the query,<br/>filter by scenario (and doc type)"]:::det
   PF -- yes --> BM["BM25 over the scenario's<br/>chunks, accounting tokenizer"]:::det
   BM -- "no searchable terms" --> E2["BM25 mode: error<br/>hybrid: dense only"]:::fail
-  DN -- "ranked list" --> F["hybrid: reciprocal rank fusion<br/>sum of 1 / (60 + rank)"]:::det
+  DN -- "ranked list" --> F["hybrid: reciprocal rank fusion<br/>sum of 1 / (k + rank), k = 60"]:::det
   BM -- "ranked list" --> F
-  F --> C["candidate set (20)"]:::det
+  F --> C["candidate set<br/>(default 20)"]:::det
   C --> RR["optional rerank: cross-encoder<br/>ms-marco-MiniLM-L-6-v2"]:::det
-  RR --> K["final top-k (5): RankedHit<br/>with every component rank"]:::det
+  RR --> K["final top-k (default 5):<br/>RankedHit with component ranks"]:::det
   classDef det fill:#dbeafe,stroke:#2563eb,color:#0b1f4d
   classDef store fill:#dcfce7,stroke:#16a34a,color:#052e16
   classDef fail fill:#fee2e2,stroke:#dc2626,color:#450a0a
@@ -122,7 +126,8 @@ flowchart TB
 
 Chunks keep their exact character offsets, so every citation can be checked against the original document. Hybrid
 search fuses ranks, never raw scores: cosine similarity and BM25 scores are on incomparable scales. Candidate depth
-(20) and the final top-k (5) are separate settings, and the cross-encoder reads only the candidate set. Every search
+(default 20), the final top-k (default 5) and the RRF constant (default 60) are separate settings in
+`RetrievalSettings`, and the cross-encoder reads only the candidate set. Every search
 re-checks the index, and every hit must come from the queried scenario and from the current version of its document;
 anything else raises instead of returning mixed data. Dense-only and BM25-only modes skip the fusion step.
 
@@ -171,17 +176,17 @@ flowchart TB
     s1["retrieve(question)"]:::det --> s2["build_context"]:::det
     s2 --> s3{"source<br/>fits?"}:::det
     s3 -- no --> s4["insufficient_evidence<br/>no model call"]:::fail
-    s3 -- yes --> s5(["one call:<br/>submit_answer"]):::llm
+    s3 -- yes --> s5(["one call: status,<br/>answer, citations"]):::llm
   end
   DISP --> m1
   DISP --> g1
   DISP --> n1
   DISP --> s1
-  m4 -- "accept or hold" --> FIN
+  m4 -- "accepted: published<br/>held: no answer" --> FIN
   g5 --> FIN
   n4 --> FIN
   s5 --> FIN
-  FIN["RagResult: status and citations checked<br/>against the evidence the model received"]:::det
+  FIN["RagResult: the model's status and answer,<br/>with a structural citation verdict"]:::det
   classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
   classDef det fill:#dbeafe,stroke:#2563eb,color:#0b1f4d
   classDef fail fill:#fee2e2,stroke:#dc2626,color:#450a0a
@@ -190,19 +195,23 @@ flowchart TB
 
 Standalone SVG version: [diagrams/rag-pipelines.svg](diagrams/rag-pipelines.svg).
 
-All four pipelines share retrieval, the `submit_answer` schema and the deterministic citation checks. They differ in
-who writes the search query and who controls the loop:
+All four pipelines share retrieval, the `submit_answer` schema and the deterministic citation checks. In each, the
+model proposes the answer status (`answered`, `insufficient_evidence`, `conflicting_evidence`) and the citations; code
+only verifies the citations structurally against the evidence the model received. They differ in who writes the
+search query, who controls the loop and whether anything gates publication:
 
 | | Standard RAG | Native agentic | LangGraph | Multi-agent review |
 |---|---|---|---|---|
 | Search query written by | code (the question) | the model | the model | the researcher model |
-| Model calls | 1 (0 if nothing fits) | at most 6 | at most 6 | at most 10, shared by both roles |
+| Model calls (configurable) | 1 (0 if nothing fits) | default 6 | default 6 | shared by both roles: 6 through `dispatch.answer`; `MultiAgentLimits` defaults to 10 when called directly |
 | Control flow | straight line | Python `while` loop | `StateGraph` nodes and conditional edges | `StateGraph`: research, review, supervise |
 | Shared code | `retrieve`, citation checks | reference implementation | reuses `execute_search`, `validate_answer`, `finalize` | reuses the LangGraph graph unchanged |
-| Who can stop publication | citation checks | citation checks | citation checks (and a human in threads) | supervisor: needs a reviewer `accept` and passing citations |
+| Publication gate | none: the answer is returned with its citation verdict, even if citations failed | none (as Standard) | none when stateless; conversation threads publish only a passing verdict, optionally after human review | supervisor: a reviewer `accept` and citations that did not fail |
 
-Evidence in the agentic pipelines is cumulative and budgeted, and it counts as delivered only once a request carrying
-it has succeeded. A turn that both searches and answers is rejected as a whole. In the multi-agent workflow, the
+The agentic limits come from `AgentConfig` and are configurable defaults: 6 model calls and 5 executed searches
+(hard), 30,000 API tokens (soft: checked before each call, so the call that crosses it completes) and 3,000 estimated
+evidence tokens (hard on the estimate). Evidence in the agentic pipelines is cumulative, and it counts as delivered
+only once a request carrying it has succeeded. A turn that both searches and answers is rejected as a whole. In the multi-agent workflow, the
 reviewer's decision is advisory: `decide()` is a pure function that accepts only a reviewer `accept` of a candidate
 whose citation check did not fail. Every other result is held and not published.
 
@@ -231,7 +240,7 @@ flowchart TB
   PF -- no --> E2["failed: nothing recorded,<br/>no model call"]:::fail
   PF -- yes --> AG
   subgraph TURN["One turn: the conversation graph"]
-    AG(["agent nodes of the LangGraph graph:<br/>the model searches and answers"]):::llm --> FZ["finalize: deterministic verdict"]:::det
+    AG(["agent nodes of the LangGraph graph:<br/>the model searches and answers"]):::llm --> FZ["finalize: citation verdict"]:::det
     FZ --> RR["record_run: store the complete candidate"]:::det
     RR --> RQ{"review<br/>needed?"}:::det
     RQ -- "review mode and<br/>publishable" --> HR["human_review:<br/>interrupt(payload), turn pauses"]:::det
@@ -239,10 +248,10 @@ flowchart TB
     HR --> PB
   end
   HD{{"Reviewer approves or rejects:<br/>decide_review, Command(resume)"}}:::human --> HR
-  PB -- "completed or approved" --> OK["published and remembered"]:::det
-  PB -- "rejected or failed" --> NO["withheld, not remembered"]:::fail
+  PB -- "completed or approved" --> OK["published"]:::det
+  PB -- "rejected or failed" --> NO["withheld, never remembered"]:::fail
   TURN -. "checkpoint after every node" .-> CK[("SQLite checkpoints<br/>restricted serializer, no pickle")]:::store
-  OK -. remember .-> H[("history: last 4 published answered<br/>pairs, at most 3,000 characters")]:::store
+  OK -. "only if the outcome<br/>is answered" .-> H[("history: last 4 published answered<br/>pairs, at most 3,000 characters")]:::store
   H -. "next turn: context only, never evidence" .-> AG
   classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
   classDef det fill:#dbeafe,stroke:#2563eb,color:#0b1f4d
@@ -254,8 +263,11 @@ flowchart TB
 The conversation graph is the stateless LangGraph agent plus three nodes: `record_run`, `human_review` and
 `publish`. A thread is bound to one scenario and one configuration; a follow-up recomputes that binding and is
 refused if anything changed. `record_run` stores the complete candidate, so a paused or restarted turn is restored
-from the checkpoint, never recomputed. Resuming a review makes no model call and no search. Approval cannot make an
-unpublishable candidate publishable: `publish` re-checks the deterministic verdict. Memory is bounded and
+from the checkpoint, never recomputed. Resuming a review makes no model call and no search. A candidate is
+publishable only if the model submitted an answer whose citations passed the structural check (or that cites nothing);
+approval cannot make an unpublishable candidate publishable, because `publish` re-checks it. Only published answers
+with the outcome `answered` enter memory; a published `insufficient_evidence` or `conflicting_evidence` answer does
+not. Memory is bounded and
 deterministic (no summarisation, no vectors), and it is given to the model as context only, never as citable
 evidence.
 
@@ -287,21 +299,24 @@ sequenceDiagram
   C->>S: read scenario and readiness, list tools
   C->>C: preflight: schemas, config = expected, ready
   alt preflight fails
-    C-->>H: retrieval_failed, no model call
-  end
-  H->>M: question and tools
-  M-->>H: search_documents(query, doc_type)
-  H->>C: search(query, doc_type)
-  C->>S: call tool search_documents
-  S->>R: retrieve with the startup settings
-  R-->>S: ranked chunks
-  S-->>C: SearchResult (structured)
-  C->>C: validate every field and each chunk's text
-  alt invalid result, timeout or transport error
-    C-->>H: retrieval_failed (no local fallback)
-  else valid
-    C-->>H: RetrievalResult, becomes evidence
-    H->>M: excerpts as a tool result
+    C-->>H: retrieval_failed
+    Note over H: run ends, no model call
+  else preflight passes
+    H->>M: question and tools
+    M-->>H: search_documents(query, doc_type)
+    H->>C: search(query, doc_type)
+    C->>S: call tool search_documents
+    S->>R: retrieve with the startup settings
+    R-->>S: ranked chunks
+    S-->>C: SearchResult (structured)
+    C->>C: validate every field and each chunk's text
+    alt invalid result, timeout or transport error
+      C-->>H: retrieval_failed, run ends
+    else valid
+      C-->>H: retrieved excerpts (pending)
+      H->>M: next request carries the excerpts
+      Note over H,M: delivered evidence only once this request succeeds
+    end
   end
   H->>C: question finished
   C->>S: close, subprocess ends
@@ -310,7 +325,8 @@ sequenceDiagram
 The host decides everything infrastructural: the scenario, retrieval mode, top-k, candidates, reranking and index
 are fixed when the server is launched. A tool call can only choose a query and an optional document type. The
 client checks the server against the host's own expectation, never against the server's self-description, and
-validates every result before it can become evidence. The server is read-only, stdio only and logs to stderr. One
+validates every result before its excerpts are sent to the model; they count as delivered evidence only once that
+request succeeds. The server is read-only, stdio only and logs to stderr. One
 connection serves one question; a paused conversation turn holds no server. The host still trusts the launched server
 to search correctly: the checks catch malformed, inconsistent or out-of-scope results, not wrong but genuine chunks.
 
@@ -353,9 +369,11 @@ flowchart LR
   classDef ext fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-dasharray:5 3
 ```
 
-Generation never sees reference answers: they are loaded only after every question has run. The recorder keeps the
-exact request and the raw response for every model call, including failed ones, so usage comes from recorded
-exchanges and is never invented. Replay feeds those responses back with no API call. It is **exact** only if the
+Generation never sees reference answers: they are loaded only after every question has run. During an evaluation run,
+the recorder keeps the exact request and the raw response of every model call of that run, including failed ones, so
+usage comes from recorded exchanges and is never invented. Outside the evaluation runner, recording depends on the
+mode: live accounting runs save a trace when trace recording is on (the default), conversation turns store their
+candidate, and ordinary app or CLI questions are not recorded. Replay feeds those responses back with no API call. It is **exact** only if the
 rebuilt request and the result are both unchanged, and **diagnostic** if the request differs. The provenance verdict
 is reported next to it, not inside it. Parity runs a native agentic report's responses through the LangGraph graph and
 compares behaviour separately from request serialisation. Accounting traces replay the same way through the current
@@ -366,8 +384,8 @@ tools and validation.
 ```mermaid
 flowchart LR
   REP[("recorded reports")]:::store --> CAND["candidates and fingerprints:<br/>report_candidates"]:::det
-  HUM{{"human grades"}}:::human --> AS
-  AST(["AI assistant reviews,<br/>one set per assistant"]):::llm --> AS
+  HUM{{"human grades<br/>(supported; none recorded)"}}:::human --> AS
+  AST(["AI assistant reviews, incl. the<br/>developer-side review"]):::llm --> AS
   JD(["LLM judge: judge_answer,<br/>explicit authorisation only"]):::llm --> AS
   CAND --> AS{"annotation sets:<br/>check_identity"}:::det
   AS --> AG["agreement, analyze_report:<br/>evaluators never merged"]:::det
@@ -383,10 +401,11 @@ flowchart LR
 ```
 
 Answer correctness is graded by annotation sets, never by the runner itself. Human grades, AI assistant reviews and
-judge verdicts are separate evaluators and are compared, never merged. A set is tied to the exact report and
+judge verdicts are separate evaluators and are compared, never merged. No human graded any recorded answer: the
+original developer-side review was performed by an AI assistant (Claude Code), not a human evaluator. A set is tied to the exact report and
 candidate it grades through SHA-256 fingerprints. A judge failure (`invalid_response`, `provider_failure`) is never
 counted as a negative verdict. A human approval in the review workflow is a workflow decision, not a grade. Tracing is
-off unless configured. Spans carry identifiers, counts, statuses, durations and usage only, and replays are labelled
+off unless a local exporter is configured (`telemetry.configure`); without one, no span is recorded. Spans carry identifiers, counts, statuses, durations and usage only, and replays are labelled
 as replays with recorded (not incurred) usage. Exporters are local only, and an exporter failure never changes a
 result.
 

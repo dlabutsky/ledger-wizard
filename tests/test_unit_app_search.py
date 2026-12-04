@@ -5,13 +5,15 @@ from unittest.mock import MagicMock
 
 import pytest
 from conftest import make_context, make_documents
-from test_unit_app import fake_streamlit, texts
+from ui_support import fake_streamlit, patch_ui, texts
 
 import app
 from ledger_wizard.domain import SourceDocument
 from ledger_wizard.retrieval.examples import ExampleQuery
 from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
 from ledger_wizard.retrieval.store import IndexReport, IndexStatus, SearchHit
+from ledger_wizard.ui import common as common_ui
+from ledger_wizard.ui import search as search_ui
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +47,7 @@ def ui(monkeypatch):
     st.selectbox.return_value = "(custom query)"
     st.text_input.return_value = "bank payment"
     st.radio.return_value = "Dense"
-    monkeypatch.setattr(app, "st", st)
+    patch_ui(monkeypatch, st=st)
     client = MagicMock(name="qdrant")
     env = SimpleNamespace(
         st=st,
@@ -97,14 +99,14 @@ def ui(monkeypatch):
         return "EMBEDDER"
 
     env.index_result = IndexReport("a_normal", 5, 5, [], 0, 5, 0.42)
-    monkeypatch.setattr(app, "get_qdrant", lambda: client)
-    monkeypatch.setattr(app, "get_embedder", load_embedder)
-    monkeypatch.setattr(app, "get_reranker", lambda: "RERANKER")
-    monkeypatch.setattr(app, "is_model_cached", lambda: True)
-    monkeypatch.setattr(app, "is_reranker_cached", lambda: True)
-    monkeypatch.setattr(app, "index_status", status)
-    monkeypatch.setattr(app, "retrieve", fake_retrieve)
-    monkeypatch.setattr(app, "index_scenario", fake_index)
+    patch_ui(monkeypatch, get_qdrant=lambda: client)
+    patch_ui(monkeypatch, get_embedder=load_embedder)
+    patch_ui(monkeypatch, get_reranker=lambda: "RERANKER")
+    patch_ui(monkeypatch, is_model_cached=lambda: True)
+    patch_ui(monkeypatch, is_reranker_cached=lambda: True)
+    patch_ui(monkeypatch, index_status=status)
+    patch_ui(monkeypatch, retrieve=fake_retrieve)
+    patch_ui(monkeypatch, index_scenario=fake_index)
     return env
 
 
@@ -161,7 +163,7 @@ def test_shows_models_collection_retrieval_kind_and_dashboard_link(ui, scenario,
 @pytest.mark.parametrize("failure", ["connect", "ping"])
 def test_unreachable_qdrant(ui, scenario, monkeypatch, failure):
     if failure == "connect":
-        monkeypatch.setattr(app, "get_qdrant", MagicMock(side_effect=ConnectionError("refused")))
+        patch_ui(monkeypatch, get_qdrant=MagicMock(side_effect=ConnectionError("refused")))
     else:
         ui.client.get_collections.side_effect = OSError("refused")
     app.render_semantic_search(scenario)
@@ -216,7 +218,7 @@ def test_cached_models_need_no_permission(ui, scenario):
 
 @pytest.mark.parametrize("method, search_disabled", [("Dense", True), ("Hybrid", True), ("BM25", False)])
 def test_missing_embedding_model_blocks_only_what_needs_it(ui, scenario, monkeypatch, method, search_disabled):
-    monkeypatch.setattr(app, "is_model_cached", lambda: False)
+    patch_ui(monkeypatch, is_model_cached=lambda: False)
     ui.st.radio.return_value = method
     app.render_semantic_search(scenario)
     assert "not in the local cache" in texts(ui.st.info)
@@ -231,7 +233,7 @@ def test_missing_embedding_model_blocks_only_what_needs_it(ui, scenario, monkeyp
 def test_missing_reranker_requires_explicit_download_permission(
     ui, scenario, monkeypatch, rerank, allowed, search_disabled, compare_disabled
 ):
-    monkeypatch.setattr(app, "is_reranker_cached", lambda: False)
+    patch_ui(monkeypatch, is_reranker_cached=lambda: False)
     ui.boxes = {"Rerank": rerank, "reranker": allowed}
     app.render_semantic_search(scenario)
     assert "Allow one-time reranker download (~91 MB)" in texts(ui.st.checkbox)
@@ -244,12 +246,12 @@ def test_missing_reranker_requires_explicit_download_permission(
 def test_index_button_indexes_and_invalidates_previous_results(ui, scenario):
     press(ui, scenario)
     press(ui, scenario, "compare")
-    assert {app.RESULTS_KEY, app.COMPARE_KEY} <= set(ui.st.session_state)
+    assert {search_ui.RESULTS_KEY, search_ui.COMPARE_KEY} <= set(ui.st.session_state)
     ui.statuses = [IndexStatus("stale", 5, "changed: D001"), IndexStatus("indexed", 5)]
     press(ui, scenario, "index")
     assert ui.indexed == [("EMBEDDER", "a_normal", 256)]
     assert "Indexed 5 documents → 5 chunks in 0.42 s (points 0 → 5)" in texts(ui.st.success)
-    assert app.RESULTS_KEY not in ui.st.session_state and app.COMPARE_KEY not in ui.st.session_state
+    assert search_ui.RESULTS_KEY not in ui.st.session_state and search_ui.COMPARE_KEY not in ui.st.session_state
 
 
 def test_index_failure_is_reported(ui, scenario):
@@ -297,7 +299,7 @@ def test_bm25_search_loads_no_embedding_model(ui, scenario):
         {"bm25": 1.5, "retrieval": 1.6, "total": 1.6},
     )
     press(ui, scenario)
-    assert ui.retrieved[0][0] is app.BgeEmbedder and ui.retrieved[0][3] == "bm25" and ui.embedder_loads == 0
+    assert ui.retrieved[0][0] is common_ui.BgeEmbedder and ui.retrieved[0][3] == "bm25" and ui.embedder_loads == 0
     (rows,), _ = ui.st.dataframe.call_args
     assert rows[0]["BM25 rank"] == 1 and rows[0]["BM25"] == 2.5 and "Cosine" not in rows[0]
     assert "retrieval 2 ms (BM25 2 ms)" in texts(ui.st.caption) and "Score = BM25 score" in texts(ui.st.caption)
@@ -496,7 +498,7 @@ def test_search_failure_is_reported_and_clears_old_results(ui, scenario):
     ui.result = ValueError("query of 600 tokens exceeds the 512-token limit")
     press(ui, scenario)
     assert "Search failed: ValueError: query of 600 tokens" in texts(ui.st.error)
-    assert app.RESULTS_KEY not in ui.st.session_state
+    assert search_ui.RESULTS_KEY not in ui.st.session_state
     ui.st.dataframe.assert_not_called()
 
 
@@ -543,7 +545,7 @@ def test_comparison_failure_is_reported_and_clears_old_comparison(ui, scenario):
     ui.result = RuntimeError("model crashed")
     press(ui, scenario, "compare")
     assert "Comparison failed: RuntimeError: model crashed" in texts(ui.st.error)
-    assert app.COMPARE_KEY not in ui.st.session_state
+    assert search_ui.COMPARE_KEY not in ui.st.session_state
 
 
 # ---------------------------------------------------------------------- pure helpers
@@ -553,12 +555,12 @@ def test_rank_check():
     sc = make_scenario()
     ex = ExampleQuery("a_normal", "q", "D004")
     docs = ["D001", "D004"]
-    assert app.rank_check(None, sc, "q", None, docs) == (False, None)
-    assert app.rank_check(ex, sc, " q ", None, docs) == (True, 2)
-    assert app.rank_check(ex, sc, "q", "remittance_advice", docs[1:]) == (True, 1)
-    assert app.rank_check(ex, sc, "q", "memo", docs) == (False, None)
-    assert app.rank_check(ex, sc, "q2", None, docs) == (False, None)
-    assert app.rank_check(ex, sc, "q", None, []) == (True, None)
+    assert search_ui.rank_check(None, sc, "q", None, docs) == (False, None)
+    assert search_ui.rank_check(ex, sc, " q ", None, docs) == (True, 2)
+    assert search_ui.rank_check(ex, sc, "q", "remittance_advice", docs[1:]) == (True, 1)
+    assert search_ui.rank_check(ex, sc, "q", "memo", docs) == (False, None)
+    assert search_ui.rank_check(ex, sc, "q2", None, docs) == (False, None)
+    assert search_ui.rank_check(ex, sc, "q", None, []) == (True, None)
 
 
 @pytest.mark.parametrize(
@@ -571,13 +573,13 @@ def test_rank_check():
     ],
 )
 def test_score_label(mode, reranked, expected):
-    assert app.score_label(mode, reranked).startswith(expected)
+    assert search_ui.score_label(mode, reranked).startswith(expected)
 
 
 def test_ranked_rows_show_only_applicable_columns():
-    dense = app.ranked_rows(dense_result("D1"))[0]
+    dense = search_ui.ranked_rows(dense_result("D1"))[0]
     assert "BM25" not in dense and "RRF" not in dense and "Rerank logit" not in dense
-    hybrid = app.ranked_rows(
+    hybrid = search_ui.ranked_rows(
         RetrievalResult(
             "hybrid", False, [RankedHit(hit("D1"), 1, 0.03, bm25_rank=1, bm25_score=1.23456, rrf_score=0.0164)], 1
         )
@@ -600,8 +602,8 @@ def test_table_columns_keep_one_type_for_streamlit_arrow():
         2,
         {"retrieval": 1.0, "rerank": 1.0, "total": 2.0},
     )
-    pa.Table.from_pandas(pd.DataFrame(app.ranked_rows(hybrid)))
-    pa.Table.from_pandas(pd.DataFrame(app.comparison_rows([dense_result("D1"), dense_result("D2")], "D2")))
+    pa.Table.from_pandas(pd.DataFrame(search_ui.ranked_rows(hybrid)))
+    pa.Table.from_pandas(pd.DataFrame(search_ui.comparison_rows([dense_result("D1"), dense_result("D2")], "D2")))
 
 
 def test_comparison_rows_with_and_without_expected_document():
@@ -609,7 +611,7 @@ def test_comparison_rows_with_and_without_expected_document():
         dense_result("D1", "D2"),
         RetrievalResult("bm25", True, [], 0, {"retrieval": 1.0, "rerank": 0.0, "total": 1.0}),
     ]
-    rows = app.comparison_rows(results, "D2")
+    rows = search_ui.comparison_rows(results, "D2")
     assert rows[0] == {
         "Method": "Dense",
         "Rerank": "no",
@@ -621,20 +623,24 @@ def test_comparison_rows_with_and_without_expected_document():
     }
     assert rows[1]["Method"] == "BM25" and rows[1]["Rerank"] == "yes" and rows[1]["Results (best first)"] == "(none)"
     assert rows[1]["Rank of D2"] is None
-    assert "Rank of D2" not in app.comparison_rows(results, None)[0]
+    assert "Rank of D2" not in search_ui.comparison_rows(results, None)[0]
 
 
 def test_cached_resources_wrap_models_and_client(monkeypatch):
-    monkeypatch.setattr(app, "BgeEmbedder", lambda: "bge")
-    monkeypatch.setattr(app, "CrossEncoderReranker", lambda: "cross-encoder")
-    monkeypatch.setattr(app, "connect", lambda: "client")
-    for f in (app.get_embedder, app.get_reranker, app.get_qdrant):
+    patch_ui(monkeypatch, BgeEmbedder=lambda: "bge")
+    patch_ui(monkeypatch, CrossEncoderReranker=lambda: "cross-encoder")
+    patch_ui(monkeypatch, connect=lambda: "client")
+    for f in (common_ui.get_embedder, common_ui.get_reranker, common_ui.get_qdrant):
         f.clear()
-    assert (app.get_embedder(), app.get_reranker(), app.get_qdrant()) == ("bge", "cross-encoder", "client")
-    for f in (app.get_embedder, app.get_reranker, app.get_qdrant):
+    assert (common_ui.get_embedder(), common_ui.get_reranker(), common_ui.get_qdrant()) == (
+        "bge",
+        "cross-encoder",
+        "client",
+    )
+    for f in (common_ui.get_embedder, common_ui.get_reranker, common_ui.get_qdrant):
         f.clear()
 
 
 def test_qdrant_url_default(monkeypatch):
     monkeypatch.delenv("QDRANT_URL", raising=False)
-    assert app.qdrant_url() == "http://127.0.0.1:6333"
+    assert common_ui.qdrant_url() == "http://127.0.0.1:6333"

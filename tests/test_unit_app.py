@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from conftest import good_proposal_dict, invoice_entry
+from ui_support import fake_streamlit, patch_ui, texts
 
 import app
 from ledger_wizard import ingestion, workflow
@@ -32,28 +33,18 @@ from ledger_wizard.domain import (
     Severity,
 )
 from ledger_wizard.traces import ReplayReport
+from ledger_wizard.ui import accounting as accounting_ui
+from ledger_wizard.ui import common as common_ui
 
 pytestmark = pytest.mark.unit
 APP_PATH = Path(__file__).parents[1] / "app.py"
 
 
-def fake_streamlit() -> MagicMock:
-    fake = MagicMock(name="st")
-    fake.columns.side_effect = lambda spec: [MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))]
-    fake.tabs.side_effect = lambda labels: [MagicMock(name=f"tab{i}") for i, _ in enumerate(labels)]
-    fake.session_state = {}
-    return fake
-
-
 @pytest.fixture
 def st(monkeypatch):
     fake = fake_streamlit()
-    monkeypatch.setattr(app, "st", fake)
+    patch_ui(monkeypatch, st=fake)
     return fake
-
-
-def texts(mock_method) -> str:
-    return " ".join(str(c.args[0]) for c in mock_method.call_args_list if c.args)
 
 
 @pytest.fixture
@@ -86,7 +77,7 @@ def scenario_unit(books):
 
 @pytest.mark.parametrize("value, expected", [(None, "—"), (Decimal("1234.5"), "1,234.50"), (Decimal("-3"), "-3.00")])
 def test_fmt(value, expected):
-    assert app.fmt(value) == expected
+    assert common_ui.fmt(value) == expected
 
 
 @pytest.mark.parametrize(
@@ -94,15 +85,15 @@ def test_fmt(value, expected):
     [("validated", ":green[**validated**]"), ("rejected", ":red[**rejected**]"), ("odd", ":gray[**odd**]")],
 )
 def test_badge(status, expected):
-    assert app.badge(status) == expected
+    assert accounting_ui.badge(status) == expected
 
 
 def test_amount_or_blank():
-    assert app.amount_or_blank(Decimal("0")) == "" and app.amount_or_blank(Decimal("2")) == "2.00"
+    assert accounting_ui.amount_or_blank(Decimal("0")) == "" and accounting_ui.amount_or_blank(Decimal("2")) == "2.00"
 
 
 def test_opening_rows(books):
-    assert app.opening_rows(books.context) == [
+    assert accounting_ui.opening_rows(books.context) == [
         {"Account": "1000 Bank", "Balance": "5,000.00"},
         {"Account": "3000 Share Capital", "Balance": "-5,000.00"},
     ]
@@ -117,7 +108,7 @@ def test_entry_line_rows_marks_unknown_accounts(books):
             ]
         )
     )
-    assert app.entry_line_rows(e, books.context) == [
+    assert accounting_ui.entry_line_rows(e, books.context) == [
         {"Account": "6100 Consulting Expense", "Debit": "10.00", "Credit": "", "Counterparty": ""},
         {"Account": "9999 (unknown)", "Debit": "", "Credit": "10.00", "Counterparty": "K"},
     ]
@@ -132,11 +123,11 @@ def test_evidence_lines_mark_verified_quotes():
         status=EntryStatus.REJECTED,
         evidence=[ResolvedEvidence(doc_id="D001", quote="found", start=0, end=5, contains_amount=False)],
     )
-    assert app.evidence_lines(e, a) == ["✅ **D001**: “found”", "❌ **D002**: “missing”"]
+    assert accounting_ui.evidence_lines(e, a) == ["✅ **D001**: “found”", "❌ **D002**: “missing”"]
 
 
 def test_statement_row_builders(result):
-    assert app.recon_rows(result.bank_reconciliation)[0] == {
+    assert accounting_ui.recon_rows(result.bank_reconciliation)[0] == {
         "Account": "1000",
         "Date": "2026-02-28",
         "Bank statement (source document)": "4,000.00",
@@ -145,15 +136,15 @@ def test_statement_row_builders(result):
         "Status": "reconciled",
         "Note": "",
     }
-    pnl = app.pnl_rows(result.profit_and_loss, "EUR")
+    pnl = accounting_ui.pnl_rows(result.profit_and_loss, "EUR")
     assert pnl[0] == {"Line": "Total revenue", "EUR": "0.00"}
     assert {"Line": "6100 Consulting Expense", "EUR": "-1,000.00"} in pnl and pnl[-1]["EUR"] == "-1,000.00"
-    bs = app.bs_rows(result.balance_sheet, "EUR")
+    bs = accounting_ui.bs_rows(result.balance_sheet, "EUR")
     assert {"Line": "Current period result", "EUR": "-1,000.00"} in bs and bs[-1] == {
         "Line": "Total equity",
         "EUR": "4,000.00",
     }
-    tb = app.tb_rows(result.trial_balance)
+    tb = accounting_ui.tb_rows(result.trial_balance)
     assert {"Account": "1000 Bank", "Debit": "4,000.00", "Credit": ""} in tb
     assert tb[-1] == {"Account": "Total", "Debit": "5,000.00", "Credit": "5,000.00"}
 
@@ -170,7 +161,7 @@ def test_recon_rows_show_unknown_ledger_balance_as_dash_not_zero():
         doc_id="D003",
         note="not a bank account code",
     )
-    (row,) = app.recon_rows([rec])
+    (row,) = accounting_ui.recon_rows([rec])
     assert row["Provisional ledger"] == "—" and row["Unreconciled difference"] == "—"
     assert row["Bank statement (source document)"] == "10,400.00"
 
@@ -183,13 +174,16 @@ def test_statement_row_builders_with_revenue():
         total_expenses=Decimal("0"),
         net_income=Decimal("5"),
     )
-    assert app.pnl_rows(pnl, "EUR")[0] == {"Line": "4000 Rev", "EUR": "5.00"}
+    assert accounting_ui.pnl_rows(pnl, "EUR")[0] == {"Line": "4000 Rev", "EUR": "5.00"}
 
 
 @pytest.mark.parametrize("currency", ["EUR", "USD", "GBP"])
 def test_statement_tables_use_the_scenario_reporting_currency(result, currency):
     """Audit A1: USD and GBP scenarios were labelled EUR. Every amount column carries the scenario currency."""
-    for rows in (app.pnl_rows(result.profit_and_loss, currency), app.bs_rows(result.balance_sheet, currency)):
+    for rows in (
+        accounting_ui.pnl_rows(result.profit_and_loss, currency),
+        accounting_ui.bs_rows(result.balance_sheet, currency),
+    ):
         assert rows and all(set(r) == {"Line", currency} for r in rows)
 
 
@@ -217,7 +211,7 @@ def test_ledger_rows():
             )
         ],
     )
-    assert app.ledger_rows(acc) == [
+    assert accounting_ui.ledger_rows(acc) == [
         {"Date": "2026-02-01", "Entry": "E2", "Description": "pay", "Debit": "", "Credit": "1.00", "Balance": "4.00"}
     ]
 
@@ -228,7 +222,7 @@ def test_ledger_rows():
 @pytest.fixture
 def no_traces(monkeypatch):
     seen = []
-    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: seen.append((directory, scenario)) or [])
+    patch_ui(monkeypatch, list_traces=lambda directory, scenario: seen.append((directory, scenario)) or [])
     return seen
 
 
@@ -245,7 +239,7 @@ def test_render_sidebar_returns_choice_and_formats_titles(st, scenario_unit, no_
 @pytest.mark.parametrize("replay_clicked", [True, False])
 def test_render_sidebar_offers_recorded_traces(st, scenario_unit, monkeypatch, replay_clicked):
     traces = [Path("2026-11-30T10-00-00_unit_live.json"), Path("2026-11-29T09-00-00_unit_live.json")]
-    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: traces)
+    patch_ui(monkeypatch, list_traces=lambda directory, scenario: traces)
     st.radio.return_value, st.selectbox.return_value = "unit", traces[1]
     st.button.side_effect = [False, replay_clicked]  # run, replay
     name, run_clicked, replay_path = app.render_sidebar(Settings(), ["unit"], {"unit": scenario_unit})
@@ -472,17 +466,17 @@ def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
 @pytest.fixture
 def main_env(monkeypatch, st, scenario_unit, result):
     monkeypatch.setattr(app.Settings, "from_env", classmethod(lambda cls: Settings(mode="mock")))
-    monkeypatch.setattr(app, "list_scenarios", lambda: ["unit"])
-    monkeypatch.setattr(app, "load_scenario", lambda name: scenario_unit)
+    patch_ui(monkeypatch, list_scenarios=lambda: ["unit"])
+    patch_ui(monkeypatch, load_scenario=lambda name: scenario_unit)
     calls = []
-    monkeypatch.setattr(app, "run_scenario", lambda name, settings: calls.append(name) or result)
+    patch_ui(monkeypatch, run_scenario=lambda name, settings: calls.append(name) or result)
     replays = []
-    monkeypatch.setattr(app, "replay_trace", lambda path: replays.append(path) or result)
-    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: [])
+    patch_ui(monkeypatch, replay_trace=lambda path: replays.append(path) or result)
+    patch_ui(monkeypatch, list_traces=lambda directory, scenario: [])
     searched, asked = [], []
-    monkeypatch.setattr(app, "render_semantic_search", lambda sc: searched.append(sc.name))  # tested separately
-    monkeypatch.setattr(app, "render_rag", lambda sc, settings: asked.append(sc.name))  # tested separately
-    monkeypatch.setattr(app, "render_evals", lambda: None)  # tested separately
+    patch_ui(monkeypatch, render_semantic_search=lambda sc: searched.append(sc.name))  # tested separately
+    patch_ui(monkeypatch, render_rag=lambda sc, settings: asked.append(sc.name))  # tested separately
+    patch_ui(monkeypatch, render_evals=lambda: None)  # tested separately
     st.radio.return_value = "unit"
     return SimpleNamespace(st=st, calls=calls, replays=replays, searched=searched, asked=asked)
 
@@ -521,7 +515,7 @@ def test_main_runs_and_caches_result(main_env, result):
 
 def test_main_replays_selected_trace_without_running_agent(monkeypatch, main_env, result):
     trace = Path("t_unit_live.json")
-    monkeypatch.setattr(app, "list_traces", lambda directory, scenario: [trace])
+    patch_ui(monkeypatch, list_traces=lambda directory, scenario: [trace])
     main_env.st.selectbox.return_value = trace
     main_env.st.button.side_effect = [False, True]  # run not clicked, replay clicked
     result.replay = replay_report()
@@ -536,7 +530,10 @@ def test_script_entry_point_calls_main(monkeypatch, scenario_unit, tmp_path):
     fake = fake_streamlit()
     fake.radio.side_effect = lambda label, options, **kw: "unit" if label == "Scenario" else options[0]
     fake.button.return_value = False
-    monkeypatch.setitem(sys.modules, "streamlit", fake)
+    monkeypatch.setitem(sys.modules, "streamlit", fake)  # for the script itself
+    # the view modules are already imported: their Streamlit and their cached services are replaced, as the fake
+    # ``st.cache_resource`` would have done
+    patch_ui(monkeypatch, st=fake, get_qdrant=MagicMock(), get_embedder=MagicMock(), get_reranker=MagicMock())
     monkeypatch.setattr(ingestion, "list_scenarios", lambda: ["unit"])
     monkeypatch.setattr(ingestion, "load_scenario", lambda name: scenario_unit)
     runpy.run_path(str(APP_PATH), run_name="__main__")
@@ -556,7 +553,7 @@ def test_mock_runs_need_no_consent(st, scenario_unit, no_traces):
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_a_live_run_needs_its_own_confirmation(st, scenario_unit, no_traces, confirmed):
     st.radio.return_value, st.button.return_value, st.checkbox.return_value = "unit", True, confirmed
-    st.session_state[app.CONSENT_NONCE] = 3
+    st.session_state[common_ui.CONSENT_NONCE] = 3
     assert app.render_sidebar(Settings(mode="live"), ["unit"], {"unit": scenario_unit})[1] is confirmed
     label, kwargs = st.checkbox.call_args.args[0], st.checkbox.call_args.kwargs
     assert label.startswith("I authorize one live run") and kwargs == {"value": False, "key": "accounting_live_unit_3"}
@@ -567,7 +564,7 @@ def test_a_live_run_uses_up_the_confirmation(monkeypatch, main_env, result):
     monkeypatch.setattr(app.Settings, "from_env", classmethod(lambda cls: Settings(mode="live")))
     main_env.st.button.return_value = main_env.st.checkbox.return_value = True
     app.main()
-    assert main_env.calls == ["unit"] and main_env.st.session_state[app.CONSENT_NONCE] == 1
+    assert main_env.calls == ["unit"] and main_env.st.session_state[common_ui.CONSENT_NONCE] == 1
     main_env.st.checkbox.return_value = False  # the next render shows a fresh, unchecked confirmation
     app.main()
     assert main_env.calls == ["unit"] and main_env.st.checkbox.call_args.kwargs["key"] == "accounting_live_unit_1"

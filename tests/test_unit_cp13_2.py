@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import good_proposal_dict
-from test_unit_app import fake_streamlit, texts
 from test_unit_evals import CASES, ann, aset, dataset_file, entry, saved_report, verdict
 from test_unit_rag import message, tool
 from test_unit_rag_eval import (  # noqa: F401
@@ -29,6 +28,7 @@ from test_unit_rag_eval import (  # noqa: F401
     stubbed,
 )
 from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
+from ui_support import fake_streamlit, patch_ui, texts
 
 import app
 from ledger_wizard import replay as replay_cli
@@ -402,7 +402,7 @@ def test_a_format_2_trace_without_its_snapshot_is_a_difference(trace_dir, capsys
         and trace["manifest"]["recorded"]["model"]["inference"]["configured_sdk_max_retries"] == "sdk_default"
     )
     st = fake_streamlit()
-    monkeypatch.setattr(app, "st", st)
+    patch_ui(monkeypatch, st=st)
     app.render_trace_info(result)
     assert "snapshot this trace format requires is missing" in texts(st.caption)
     assert replay_cli.FINAL_RESULT["missing"].startswith("MISSING")
@@ -459,11 +459,11 @@ def view(monkeypatch, tmp_path):
     st.multiselect.side_effect = lambda label, options, default, **kw: list(options)
     st.selectbox.side_effect = lambda label, options, **kw: options[0]
     st.checkbox.return_value = False
-    monkeypatch.setattr(app, "st", st)
+    patch_ui(monkeypatch, st=st)
     monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
-    monkeypatch.setattr(app, "DATASET", dataset_file(tmp_path))
-    monkeypatch.setattr(app, "GitHistory", lambda: None)
+    patch_ui(monkeypatch, DATASET=dataset_file(tmp_path))
+    patch_ui(monkeypatch, GitHistory=lambda: None)
     return SimpleNamespace(st=st, root=tmp_path)
 
 

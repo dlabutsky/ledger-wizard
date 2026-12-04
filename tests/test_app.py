@@ -1,6 +1,7 @@
 """Headless smoke test of the Streamlit UI in mock mode (no browser, no API, no Qdrant server).
 
-The Semantic Search tab gets a Qdrant local-mode client instead of a server connection.
+The Semantic Search tab gets a Qdrant local-mode client instead of a server connection. AppTest re-runs only the
+script; the view modules stay imported (as in a Streamlit server process), so services are replaced in them.
 """
 
 from pathlib import Path
@@ -10,8 +11,8 @@ import pytest
 import streamlit as st
 from qdrant_client import QdrantClient
 from streamlit.testing.v1 import AppTest
+from ui_support import patch_ui
 
-from ledger_wizard.retrieval import cli
 from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
 APP = str(Path(__file__).parents[1] / "app.py")
@@ -23,7 +24,7 @@ def offline_qdrant(monkeypatch, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))  # never the user's real traces
     monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))  # nor reports or spans
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
-    monkeypatch.setattr(cli, "connect", lambda: QdrantClient(":memory:"))
+    patch_ui(monkeypatch, connect=lambda: QdrantClient(":memory:"))
     st.cache_resource.clear()
     yield
     st.cache_resource.clear()
@@ -230,7 +231,7 @@ def test_a_review_can_be_approved_while_qdrant_is_unreachable(saved, monkeypatch
     def refused():
         raise ConnectionError("connection refused")
 
-    monkeypatch.setattr(cli, "connect", refused)
+    patch_ui(monkeypatch, connect=refused)
     st.cache_resource.clear()
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
     assert "New questions need retrieval: Qdrant is not reachable" in all_text(at)
@@ -243,10 +244,7 @@ def test_a_review_can_be_approved_while_qdrant_is_unreachable(saved, monkeypatch
 
 
 def test_reject_and_delete_work_with_a_stale_index_and_missing_models(saved, monkeypatch):
-    from ledger_wizard.retrieval import embedding, rerank
-
-    monkeypatch.setattr(embedding, "is_model_cached", lambda *a: False)
-    monkeypatch.setattr(rerank, "is_reranker_cached", lambda *a: False)
+    patch_ui(monkeypatch, is_model_cached=lambda *a: False, is_reranker_cached=lambda *a: False)
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
     text = all_text(at)
     assert "is not indexed or the index is out of date" in text and "required model is not in the local cache" in text

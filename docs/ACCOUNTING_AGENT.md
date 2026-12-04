@@ -36,7 +36,7 @@ documents + context.toml ─► ingestion ─► Toolbox (3 tools) ◄──► 
 | `finbalance.py` | Minimal adapter from FinBalance benchmark records to scenarios. Keeps runtime inputs and gold answers apart. |
 | `retrieval/` | Retrieval, independent of accounting and the agent: token-aware chunking, BGE-small embeddings (FastEmbed, CPU), a Qdrant collection with idempotent per-scenario indexing (`store.py`), BM25 over the same chunks (`lexical.py`), RRF hybrid search and optional cross-encoder reranking (`search.py`, `rerank.py`), and an evaluation runner (`evaluation.py`). Every mode is scoped to one scenario and refuses stale or incompatible indexes. See [`VECTOR_SEARCH_SETUP.md`](VECTOR_SEARCH_SETUP.md). |
 | `rag/` | Standalone question answering over one scenario's documents: retrieval through `search.retrieve`, a deduplicated and budgeted context (`context.py`), one structured generation call (`generation.py`), deterministic citation checks (`citations.py`), and the pipeline (`pipeline.py`). Independent of the accounting agent; it never touches the ledger. |
-| `app.py` | Streamlit presentation layer only. |
+| `app.py`, `ui/` | Streamlit presentation layer only: the entry point and its views (accounting, search, RAG, answers, conversation, multi-agent, evaluation, shared helpers). |
 
 **Validation**:
 - **Checks:** structure, arithmetic, accounts, period, currency, posting rules from `context.toml`, evidence, duplicates at transaction level, and AP/AR open items.

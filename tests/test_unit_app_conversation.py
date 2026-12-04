@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from test_unit_app import texts
 from test_unit_app_rag import AGENTIC_LIVE, AGENTIC_MOCK, LANGGRAPH, MCP_BACKEND, SCENARIO, STATEFUL, ui  # noqa: F401
+from ui_support import patch_ui, texts
 
 import app
 from ledger_wizard.rag.agentic import AgentConfig
@@ -19,6 +19,8 @@ from ledger_wizard.rag.conversation import ConversationError, ThreadConfig, Thre
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
 from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 from ledger_wizard.retrieval.store import IndexStatus
+from ledger_wizard.ui import common as common_ui
+from ledger_wizard.ui import conversation as conversation_ui
 
 pytestmark = pytest.mark.unit
 TID, NEW_ID = "a" * 32, "n" * 32
@@ -93,7 +95,7 @@ def conv(ui, monkeypatch):  # noqa: F811
     env = SimpleNamespace(
         threads=[],
         pressed=set(),
-        choice=app.NEW_THREAD,
+        choice=conversation_ui.NEW_THREAD,
         asked=[],
         decided=[],
         deleted=[],
@@ -124,17 +126,16 @@ def conv(ui, monkeypatch):  # noqa: F811
 
         return fn
 
-    monkeypatch.setattr(app, "open_store", fake_store)
-    monkeypatch.setattr(app, "list_threads", lambda saver, scenario: env.threads)
-    monkeypatch.setattr(app, "ask_in_thread", act(env.asked))
-    monkeypatch.setattr(app, "decide_review", act(env.decided))
-    monkeypatch.setattr(app, "delete_thread", act(env.deleted, "deleted"))
-    monkeypatch.setattr(app, "new_thread_id", lambda: NEW_ID)
-    monkeypatch.setattr(app, "_render_agentic_result", lambda r: env.shown.append(("result", r)))
-    monkeypatch.setattr(
-        app,
-        "_render_graph",
-        lambda r, graph=None, executed=frozenset(): env.shown.append(("graph", r, graph, set(executed))),
+    patch_ui(monkeypatch, open_store=fake_store)
+    patch_ui(monkeypatch, list_threads=lambda saver, scenario: env.threads)
+    patch_ui(monkeypatch, ask_in_thread=act(env.asked))
+    patch_ui(monkeypatch, decide_review=act(env.decided))
+    patch_ui(monkeypatch, delete_thread=act(env.deleted, "deleted"))
+    patch_ui(monkeypatch, new_thread_id=lambda: NEW_ID)
+    patch_ui(monkeypatch, render_agentic_result=lambda r: env.shown.append(("result", r)))
+    patch_ui(
+        monkeypatch,
+        render_graph=lambda r, graph=None, executed=frozenset(): env.shown.append(("graph", r, graph, set(executed))),
     )
     env.ui = ui
     return env
@@ -162,26 +163,29 @@ def test_a_new_conversation_starts_a_thread_only_on_click(conv):
         ThreadConfig(AgentConfig(context_budget=3000)),
     )
     assert (kw["new"], kw["checkpoint_id"], kw["review"]) == (True, None, True)
-    assert conv.ui.st.session_state[app.THREAD_KEY] == {"unit": TID}
+    assert conv.ui.st.session_state[conversation_ui.THREAD_KEY] == {"unit": TID}
     conv.ui.st.rerun.assert_called_once()
 
 
 def test_a_published_turn_is_shown_from_the_persisted_state(conv):
     conv.threads, conv.choice = [info(turns=1)], TID
-    conv.ui.st.session_state[app.THREAD_KEY] = {"unit": TID}
+    conv.ui.st.session_state[conversation_ui.THREAD_KEY] = {"unit": TID}
     press(conv)
     captions = texts(conv.ui.st.caption)
     assert f"Thread `{TID}` · status **completed** · 1 turn(s) · checkpoint `cp-1` (12 stored)" in captions
     assert "hybrid + rerank, top-k 5 of 20 candidates, context budget 3000, generation mock" in captions
     assert "Turn 1: completed." in texts(conv.ui.st.success)
     (_, result), (_, shown, graph, executed) = conv.shown
-    assert result is shown is RESULT and graph is app.DRAWING and executed == {"record_run", "publish"}
+    assert result is shown is RESULT and graph is conversation_ui.DRAWING and executed == {"record_run", "publish"}
     _, options = conv.ui.st.selectbox.call_args.args
     fmt = conv.ui.st.selectbox.call_args.kwargs["format_func"]
-    assert options == [app.NEW_THREAD, TID] and conv.ui.st.selectbox.call_args.kwargs["index"] == 1
-    assert fmt(app.NEW_THREAD) == app.NEW_THREAD and fmt(TID) == "aaaaaaaa · completed · 1 turn(s) · “What is due?”"
-    assert app.memory_rows(info())[0]["Published answer (context only, not evidence)"] == "EUR 1,000.00"
-    assert app.turn_log_rows(info())[0] | {"Question": ""} == {
+    assert options == [conversation_ui.NEW_THREAD, TID] and conv.ui.st.selectbox.call_args.kwargs["index"] == 1
+    assert (
+        fmt(conversation_ui.NEW_THREAD) == conversation_ui.NEW_THREAD
+        and fmt(TID) == "aaaaaaaa · completed · 1 turn(s) · “What is due?”"
+    )
+    assert conversation_ui.memory_rows(info())[0]["Published answer (context only, not evidence)"] == "EUR 1,000.00"
+    assert conversation_ui.turn_log_rows(info())[0] | {"Question": ""} == {
         "Turn": 1,
         "Question": "",
         "Status": "completed",
@@ -243,7 +247,7 @@ def test_a_decision_refers_to_the_checkpoint_the_reviewer_saw(conv, button, verd
 
 
 def test_review_rows_show_each_citation_check_and_its_excerpt():
-    assert app.review_rows(REVIEW) == [
+    assert conversation_ui.review_rows(REVIEW) == [
         {"Chunk": "c1", "Source": "S1 · D001", "Quote": "q", "Verified": "✅", "Problem": ""},
         {"Chunk": "c9", "Source": "not delivered", "Quote": "z", "Verified": "❌", "Problem": "not delivered"},
     ]
@@ -261,7 +265,7 @@ def test_delete_refers_to_the_checkpoint_shown_and_clears_the_selection(conv):
     conv.threads, conv.choice = [info()], TID
     press(conv, "🗑 Delete this conversation and its checkpoints")
     assert conv.deleted == [(("SAVER", TID), {"checkpoint_id": "cp-1"})]
-    assert conv.ui.st.session_state[app.THREAD_KEY] == {"unit": None}
+    assert conv.ui.st.session_state[conversation_ui.THREAD_KEY] == {"unit": None}
 
 
 def test_a_follow_up_refers_to_the_checkpoint_shown(conv):
@@ -274,8 +278,8 @@ def test_a_follow_up_refers_to_the_checkpoint_shown(conv):
 def test_a_question_refused_before_it_ran_stays_visible(conv):
     conv.turn = turn("failed", thread_id=NEW_ID, recorded=False, checkpoint="")
     press(conv, "Start conversation")
-    assert conv.ui.st.session_state[app.ATTEMPT_KEY]["thread_id"] is None
-    assert conv.ui.st.session_state[app.THREAD_KEY] == {"unit": None}  # no thread was created
+    assert conv.ui.st.session_state[conversation_ui.ATTEMPT_KEY]["thread_id"] is None
+    assert conv.ui.st.session_state[conversation_ui.THREAD_KEY] == {"unit": None}  # no thread was created
     press(conv)  # the rerun shows what happened
     assert "Not run: “What is due?” — retrieval preflight failed: index out of date. Nothing was recorded" in texts(
         conv.ui.st.error
@@ -287,7 +291,7 @@ def test_a_question_refused_before_it_ran_stays_visible(conv):
     assert texts(conv.ui.st.error).count("Not run:") == 2  # once per render, for the conversation it belongs to
     conv.turn = turn("completed")
     press(conv, "Ask in this conversation")
-    assert app.ATTEMPT_KEY not in conv.ui.st.session_state
+    assert conversation_ui.ATTEMPT_KEY not in conv.ui.st.session_state
 
 
 @pytest.mark.parametrize(
@@ -323,7 +327,7 @@ def test_invalid_questions_and_settings_are_not_sent(conv, question, numbers, wa
     "setup, problem",
     [
         (
-            lambda c, mp: mp.setattr(app, "get_qdrant", MagicMock(side_effect=ConnectionError("refused"))),
+            lambda c, mp: patch_ui(mp, get_qdrant=MagicMock(side_effect=ConnectionError("refused"))),
             "Qdrant is not reachable",
         ),
         (lambda c, mp: setattr(c.ui, "status", IndexStatus("stale", 3)), "is not indexed or the index is out of date"),
@@ -352,7 +356,7 @@ def test_a_live_turn_needs_its_own_confirmation(conv):
     press(conv, "Start conversation")
     keys = [c.kwargs.get("key") for c in conv.ui.st.checkbox.call_args_list if c.args[0].startswith("I allow")]
     assert keys[-1].startswith("rag_live_langgraph_unit_thread_") and keys[-1].endswith("_0") and len(conv.asked) == 1
-    assert conv.ui.st.session_state[app.CONSENT_NONCE] == 1  # used up by this turn
+    assert conv.ui.st.session_state[common_ui.CONSENT_NONCE] == 1  # used up by this turn
     conv.ui.st.checkbox.reset_mock()
     press(conv)
     assert [c.kwargs["key"] for c in conv.ui.st.checkbox.call_args_list if c.args[0].startswith("I allow")][
@@ -373,9 +377,9 @@ def test_mcp_turns_open_one_server_per_question(conv, monkeypatch):
         def __exit__(self, *exc):
             launched.append("closed")
 
-    monkeypatch.setattr(app, "McpRetrieval", FakeMcp)
-    monkeypatch.setattr(app, "server_parameters", lambda name, config, url: ("params", name))
-    monkeypatch.setattr(app, "missing_models", lambda mode, rerank, index: [])
+    patch_ui(monkeypatch, McpRetrieval=FakeMcp)
+    patch_ui(monkeypatch, server_parameters=lambda name, config, url: ("params", name))
+    patch_ui(monkeypatch, missing_models=lambda mode, rerank, index: [])
     conv.ui.backend = MCP_BACKEND
     press(conv, "Start conversation")
     ((args, kw),) = conv.asked
@@ -400,6 +404,6 @@ def test_a_click_on_a_review_that_is_gone_is_still_answered_and_refused_by_the_l
 
 
 def test_a_selection_that_was_deleted_elsewhere_is_explained(conv):
-    conv.ui.st.session_state[app.THREAD_KEY] = {"unit": TID}
+    conv.ui.st.session_state[conversation_ui.THREAD_KEY] = {"unit": TID}
     press(conv)
     assert "no longer exists (it was deleted)" in texts(conv.ui.st.info)

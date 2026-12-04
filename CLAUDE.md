@@ -19,12 +19,14 @@ brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `
 - Ordinary tests never download models, start servers or use the network (Qdrant `:memory:`, `FakeEmbedder`).
 - New production code ships with unit tests keeping 100% line and branch coverage. No `pragma: no cover` or
   exclusions without explicit approval; meaningful assertions only.
-- `app.py` = pure row builders + render functions + `main()` (testable with a mocked `st`).
+- UI = `app.py` (entry point: `main()`) + `ledger_wizard/ui/` (accounting, search, rag, answers, conversation,
+  multi_agent, evaluation, common): pure row builders + render functions, testable with a mocked `st`
+  (`tests/ui_support.patch_ui`).
 
 ## Architecture rules
-- Layers: `domain` ← `accounting` ← `agent` ← `workflow` ← `app.py`. No upward imports. `accounting/` never imports
+- Layers: `domain` ← `accounting` ← `agent` ← `workflow` ← `ui` ← `app.py`. No upward imports; nothing imports `ui`. `accounting/` never imports
   anthropic, streamlit or agent code. Only `agent/llm.py` imports `anthropic`.
-- `app.py` is presentation only: no accounting math, no orchestration decisions.
+- `app.py` and `ui/` are presentation only: no accounting math, no orchestration decisions.
 - Agent tools are pure functions over (context, documents, input), framework-free.
 - Retrieval defaults live only in `retrieval.search.RetrievalSettings` (pure configuration); a run's services plus
   settings are one `Retrieval`. `rag/dispatch.answer` is the single dispatch over the four pipelines; conversation

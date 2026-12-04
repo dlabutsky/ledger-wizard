@@ -33,7 +33,7 @@ graph LR
 ```
 
 Layering rules (they held in an import scan by the independent audit): `domain` ← `accounting` ← `agent` ←
-`workflow` ← `app.py`; `retrieval` never imports accounting or the agent; `rag` never imports the accounting engine;
+`workflow` ← `ui` ← `app.py`; `retrieval` never imports accounting or the agent; `rag` never imports the accounting engine;
 only `agent/llm.py` imports the Anthropic SDK.
 
 ## What it demonstrates

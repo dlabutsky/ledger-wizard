@@ -5,10 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from test_unit_app import fake_streamlit, texts
 from test_unit_evals import ann, aset, entry, saved_report
+from ui_support import fake_streamlit, patch_ui, texts
 
 import app
+from ledger_wizard.ui import evaluation as evaluation_ui
 
 pytestmark = pytest.mark.unit
 REFS = {"q1": {"acceptable_statuses": ["answered"], "expected_answer": "x", "expected_sources": ["D1"]}}
@@ -36,7 +37,7 @@ def view(monkeypatch, tmp_path):
     st = fake_streamlit()
     st.multiselect.side_effect = lambda label, options, default, **kw: list(default)
     st.selectbox.side_effect = lambda label, options, **kw: options[0]
-    monkeypatch.setattr(app, "st", st)
+    patch_ui(monkeypatch, st=st)
     monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
     data = tmp_path / "questions.json"
@@ -46,8 +47,8 @@ def view(monkeypatch, tmp_path):
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(app, "DATASET", data)
-    monkeypatch.setattr(app, "GitHistory", lambda: None)
+    patch_ui(monkeypatch, DATASET=data)
+    patch_ui(monkeypatch, GitHistory=lambda: None)
     return SimpleNamespace(st=st, root=tmp_path)
 
 
@@ -156,10 +157,10 @@ def test_an_empty_spans_file_holds_no_trace(view):
 
 
 def test_fraction_never_shows_a_bare_percentage():
-    assert app.fraction(None) == "–" and app.fraction({"n": 0, "of": 0, "rate": None}) == "–"
-    assert app.fraction({"n": 3, "of": 4, "rate": 0.75}) == "3/4 (75%)"
+    assert evaluation_ui.fraction(None) == "–" and evaluation_ui.fraction({"n": 0, "of": 0, "rate": None}) == "–"
+    assert evaluation_ui.fraction({"n": 3, "of": 4, "rate": 0.75}) == "3/4 (75%)"
     assert (
-        app.category_rows(
+        evaluation_ui.category_rows(
             {
                 "by_category": {
                     "c": {
@@ -177,7 +178,7 @@ def test_fraction_never_shows_a_bare_percentage():
 
 def test_replay_banner_reports_final_result_and_provenance(monkeypatch):
     st = fake_streamlit()
-    monkeypatch.setattr(app, "st", st)
+    patch_ui(monkeypatch, st=st)
     rep = SimpleNamespace(
         trace="t.json",
         recorded_at="x",
@@ -194,7 +195,7 @@ def test_replay_banner_reports_final_result_and_provenance(monkeypatch):
         st.caption
     )
     st2 = fake_streamlit()
-    monkeypatch.setattr(app, "st", st2)
+    patch_ui(monkeypatch, st=st2)
     app.render_trace_info(
         SimpleNamespace(
             trace_path="", replay=SimpleNamespace(**(vars(rep) | {"final_result": "unavailable", "provenance": None}))

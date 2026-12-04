@@ -5,18 +5,16 @@ index (no model download). The real model-backed server is covered by the opt-in
 """
 
 import json
-import os
 import sys
-from pathlib import Path
 
 import anthropic
 import anyio
 import pytest
 from conftest import FakeEmbedder
 from mcp import Client, StdioServerParameters
+from mcp_support import alive, expected, params
 from qdrant_client import QdrantClient
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import message
+from rag_support import Model, answer, message, search
 
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
@@ -28,15 +26,6 @@ from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings, retriev
 from ledger_wizard.retrieval.store import index_scenario
 
 pytestmark = pytest.mark.integration
-HELPER = Path(__file__).parent / "mcp_stdio_server.py"
-
-
-def params(scenario="a_normal", *flags, top_k=5):
-    return StdioServerParameters(
-        command=sys.executable,
-        args=[str(HELPER), "--scenario", scenario, "--top-k", str(top_k), *flags],
-        env={"PYTHONIOENCODING": "utf-8"},
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -47,42 +36,11 @@ def no_api(monkeypatch):
     monkeypatch.setattr(anthropic, "Anthropic", refuse)
 
 
-def expected(top_k=5):
-    """What the host expects from the test launcher (fake embeddings, no reranker, in-memory index)."""
-    return RetrievalConfig(
-        mode="hybrid",
-        top_k=top_k,
-        candidates=10,
-        rrf_k=60,
-        reranker=None,
-        embedding=FakeEmbedder(dim=1024).model_name,
-        index="memory",
-    )
-
-
 def local(scenario_name, top_k=5):
     client, embedder = QdrantClient(":memory:"), FakeEmbedder(dim=1024)
     s = load_scenario(scenario_name)
     index_scenario(client, embedder, s, payload_index=False)
     return client, embedder, s
-
-
-def alive(pid: int) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def test_discovery_resources_structured_search_and_cleanup_over_stdio(monkeypatch):

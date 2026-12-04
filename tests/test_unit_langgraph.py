@@ -8,13 +8,24 @@ model is a scripted transport behind ChatAnthropic. No API, no Qdrant, no LangSm
 from contextlib import contextmanager
 
 import pytest
-from conftest import retrieval_from
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableLambda
-from test_unit_agentic import INV, QUESTION, STMT, Model, answer, index, search, tool_results, use  # noqa: F401
-from test_unit_agentic import run as native_run
-from test_unit_rag import INVOICE, SCENARIO, message
+from rag_support import (
+    INV,
+    INVOICE,
+    QUESTION,
+    SCENARIO,
+    STMT,
+    Model,
+    answer,
+    message,
+    run_agentic,
+    run_langgraph,
+    search,
+    tool_results,
+    use,
+)
 
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import langgraph_agentic
@@ -37,24 +48,11 @@ pytestmark = pytest.mark.unit
 DOC_TYPES = ["bank_statement", "memo", "supplier_invoice"]
 
 
-def graph(model, agent=AgentConfig(), **kw):
-    return ask_langgraph(
-        retrieval_from(kw, reranker="RERANKER"),
-        SCENARIO,
-        QUESTION,
-        agent=agent,
-        generation=kw.pop("generation", "live"),
-        settings=Settings(),
-        model_client=model,
-        **kw,
-    )
-
-
 def both(*responses, agent=AgentConfig()):
     """Run the native loop and the graph on the same script; their behaviour must be identical."""
-    native = native_run(Model(*responses), agent)
+    native = run_agentic(Model(*responses), agent)
     model = Model(*responses)
-    lg = graph(model, agent)
+    lg = run_langgraph(model, agent)
     assert _behaviour(result_json(lg)) == _behaviour(result_json(native))
     assert isinstance(lg, LangGraphResult) and lg.pipeline == "langgraph"
     return lg, model
@@ -260,7 +258,7 @@ def test_repeated_searches_and_foreign_citations(index):
 
 
 def test_the_recursion_limit_is_only_a_backstop(index):
-    r = graph(Model(message(search("a")), message(search("b"))), recursion_limit=3)
+    r = run_langgraph(Model(message(search("a")), message(search("b"))), recursion_limit=3)
     assert (r.termination, r.outcome, nodes(r)[-1]) == ("recursion_limit", "generation_failed", "recursion_limit")
     assert r.error == "generation failed: graph recursion limit 3 reached"
 
@@ -286,7 +284,7 @@ def test_langsmith_tracing_is_switched_off(index, monkeypatch):
 
     monkeypatch.setattr(langgraph_agentic, "tracing_context", spy)
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
-    graph(Model(message(answer("insufficient_evidence", "Not stated."))))
+    run_langgraph(Model(message(answer("insufficient_evidence", "Not stated."))))
     assert seen == [{"enabled": False}]
 
 
@@ -330,7 +328,7 @@ BROKEN = {
 
 def test_malformed_tool_calls_end_the_run_as_a_generation_failure(index, monkeypatch):
     scripted_chain(monkeypatch, ai(invalid=[BROKEN]))
-    r = graph(Model())
+    r = run_langgraph(Model())
     assert (r.outcome, r.termination, r.answer) == ("generation_failed", "invalid_tool_call", None)
     assert r.error == "generation failed: malformed tool call(s): 'search_documents': Unterminated string"
     assert (r.llm_calls, r.generation.input_tokens, r.generation.output_tokens) == (1, 10, 5)  # usage still counted
@@ -347,7 +345,7 @@ def test_the_valid_part_of_a_malformed_turn_is_not_executed(index, monkeypatch):
             invalid=[BROKEN | {"name": None, "error": None}],
         ),
     )
-    r = graph(Model())
+    r = run_langgraph(Model())
     assert [c.query for c in index.calls] == ["a"] and [s.query for s in r.searches] == ["a"]
     assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == []  # call 2 carried S1: delivered
     assert (r.termination, r.llm_calls, r.generation.input_tokens) == ("invalid_tool_call", 2, 20)
@@ -401,7 +399,7 @@ def test_a_failed_preflight_makes_no_model_call_on_either_pipeline(index, monkey
         raise error
 
     monkeypatch.setattr(agentic, "preflight", fail)
-    for pipeline in (native_run, graph):
+    for pipeline in (run_agentic, run_langgraph):
         model = Model(message(answer()))
         r = pipeline(model, AgentConfig())
         assert (r.outcome, r.termination, r.llm_calls, model.requests, r.searches) == (
@@ -412,10 +410,10 @@ def test_a_failed_preflight_makes_no_model_call_on_either_pipeline(index, monkey
             [],
         )
         assert r.error == f"retrieval preflight failed: {type(error).__name__}: {error}" and r.retrieval is None
-    assert graph(Model()).events == []  # the graph was not started
+    assert run_langgraph(Model()).events == []  # the graph was not started
 
 
 def test_the_preflight_checks_the_configured_retrieval(index):
-    graph(Model(message(answer("insufficient_evidence", "Not stated."))), top_k=3, candidates=7)
+    run_langgraph(Model(message(answer("insufficient_evidence", "Not stated."))), top_k=3, candidates=7)
     ((client, embedder, scenario, mode, top_k, candidates, rrf_k, chunking, collection),) = index.preflight
     assert (client, scenario.name, mode, top_k, candidates, rrf_k) == ("qdrant", "s1", "hybrid", 3, 7, 60)

@@ -17,9 +17,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
-from test_unit_agentic import INV, QUESTION, STMT, Model, answer, index, search  # noqa: F401
-from test_unit_mcp import CONFIG, DOCS, env  # noqa: F401
-from test_unit_rag import SCENARIO, message
+from mcp_support import CONFIG, DOCS
+from rag_support import INV, QUESTION, SCENARIO, STMT, Model, answer, message, search
 
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval.client import McpRetrieval
@@ -735,7 +734,7 @@ def test_the_stateful_graph_can_be_drawn():
 # ------------------------------------------------------------------------------------- MCP lifecycle
 
 
-def test_an_mcp_connection_ends_when_a_turn_pauses_and_the_decision_restores_its_record(env, saver, tid):  # noqa: F811
+def test_an_mcp_connection_ends_when_a_turn_pauses_and_the_decision_restores_its_record(env, saver, tid):
     scenario = SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS, context=make_context())
     served = Retrieval(None, None, None, RetrievalSettings(top_k=3, candidates=10))  # what the backend serves (CONFIG)
     model = Model(message(search("total due")), message(answer(cites=[(env.hits[0].hit.chunk_id, DOCS[0].text[:20])])))
@@ -765,7 +764,7 @@ def test_an_mcp_connection_ends_when_a_turn_pauses_and_the_decision_restores_its
     assert approved.result.retrieval_backend == "mcp (stdio)" and approved.result == turn.result
 
 
-def test_a_backend_serving_another_configuration_is_refused_before_any_model_call(env, saver, tid):  # noqa: F811
+def test_a_backend_serving_another_configuration_is_refused_before_any_model_call(env, saver, tid):
     scenario = SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS, context=make_context())
     model = Model(message(answer()))
     with McpRetrieval(env.server, scenario, CONFIG) as backend:  # serves top-k 3 of 10 candidates

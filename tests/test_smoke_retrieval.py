@@ -110,7 +110,7 @@ def test_index_search_isolation_idempotency_and_reindex(env):
     assert client.count(col, exact=True).count == total
 
 
-# ------------------------------------------------- Checkpoint 7: BM25, hybrid and reranking
+# ------------------------------------------------- BM25, hybrid and reranking
 
 
 @pytest.fixture(scope="module")
@@ -153,7 +153,7 @@ def test_all_six_configurations_on_the_server(env, reranker):
     assert "D004" in [h.hit.doc_id for h in hybrid.hits]  # the known dense miss stays within the top 3
 
 
-# ------------------------------------------------- Checkpoint 8: RAG (real retrieval, mock generation)
+# ------------------------------------------------- RAG (real retrieval, mock generation)
 
 
 def test_rag_with_real_retrieval_and_mock_generation(env, reranker, monkeypatch):
@@ -265,7 +265,7 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
 
 
 def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranker, monkeypatch, tmp_path):
-    """Checkpoint 12: two turns and a review pause over the real Qdrant server, real BGE vectors and the real
+    """Conversation threads: two turns and a review pause over the real Qdrant server, real BGE vectors and the real
     cross-encoder, checkpointed in a temporary SQLite file that is closed and reopened between steps."""
     import anthropic
 
@@ -321,7 +321,7 @@ def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranke
 
 
 def test_observability_demo_with_real_models_and_mcp(monkeypatch, tmp_path, reranker):
-    """Checkpoint 13: the local OpenTelemetry demo over the real cached models, including the question whose
+    """Observability: the local OpenTelemetry demo over the real cached models, including the question whose
     retrieval runs behind the stdio MCP server (host-side retrieval spans; reranking happens in the server)."""
     import anthropic
     from qdrant_client import QdrantClient

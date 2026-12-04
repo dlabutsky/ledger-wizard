@@ -11,7 +11,7 @@ import json
 import anthropic
 import httpx2
 import pytest
-from test_unit_evals import REFS, dataset_file, entry, saved_report
+from eval_support import REFS, dataset_file, entry, saved_report
 
 from ledger_wizard.agent.llm import LiveClient
 from ledger_wizard.config import Settings

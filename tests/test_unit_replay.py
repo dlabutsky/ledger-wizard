@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from ledger_wizard import replay
+from ledger_wizard import replay as replay_cli
 from ledger_wizard.agent.loop import AgentRun
 from ledger_wizard.traces import ReplayReport
 
@@ -86,3 +87,28 @@ def test_incompatible_inputs_exit_one_even_with_identical_results(monkeypatch, c
     assert "input compatibility: INCOMPATIBLE\n    - documents changed, added or removed since recording: D001" in out
     assert "execution results: identical" in out and "verdict: DIAGNOSTIC REPLAY ONLY" in out
     assert "EXACT" not in out and out.isascii()
+
+
+def test_the_replay_cli_reports_final_result_and_provenance(monkeypatch, capsys):
+    rep = ReplayReport(
+        trace="t.json",
+        recorded_at="2026-12-01",
+        recorded_mode="live",
+        recorded_model="m",
+        compatibility=[],
+        differences=[],
+        final_result="different",
+        final_result_differences=["balances.1000: '1.00' != '2.00'"],
+        provenance={"status": "partially_verifiable", "unverifiable": ["scenarios"], "differences": []},
+    )
+    result = SimpleNamespace(
+        replay=rep,
+        scenario="unit",
+        ledger_status="partial",
+        run=SimpleNamespace(termination="completed", model_calls=[1], api_calls=1, input_tokens=1, output_tokens=1),
+    )
+    monkeypatch.setattr(replay_cli, "replay_trace", lambda path: result)
+    assert replay_cli.main(["t.json"]) == 1
+    out = capsys.readouterr().out
+    assert "final result: DIFFERS from the recorded snapshot\n    - balances.1000: '1.00' != '2.00'" in out
+    assert "provenance: partially verifiable (not recorded: scenarios)" in out and "NOT REPRODUCED" in out

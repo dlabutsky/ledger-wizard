@@ -10,8 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from test_unit_app_rag import AGENTIC_LIVE, AGENTIC_MOCK, LANGGRAPH, MCP_BACKEND, SCENARIO, STATEFUL, ui  # noqa: F401
-from ui_support import patch_ui, texts
+from ui_support import AGENTIC_LIVE, AGENTIC_MOCK, APP_SCENARIO, LANGGRAPH, MCP_BACKEND, STATEFUL, patch_ui, texts
 
 import app
 from ledger_wizard.rag.agentic import AgentConfig
@@ -91,7 +90,7 @@ def turn(status="completed", thread_id=TID, recorded=True, checkpoint="cp-2"):
 
 
 @pytest.fixture
-def conv(ui, monkeypatch):  # noqa: F811
+def conv(ui, monkeypatch):
     env = SimpleNamespace(
         threads=[],
         pressed=set(),
@@ -144,7 +143,7 @@ def conv(ui, monkeypatch):  # noqa: F811
 def press(conv, *labels):
     conv.pressed = set(labels)
     conv.ui.st.rerun.reset_mock()
-    app.render_rag(SCENARIO, app.Settings(model="claude-haiku-5-5"))
+    app.render_rag(APP_SCENARIO, app.Settings(model="claude-haiku-5-5"))
     conv.pressed = set()
 
 
@@ -158,7 +157,7 @@ def test_a_new_conversation_starts_a_thread_only_on_click(conv):
         "SAVER",
         NEW_ID,
         Retrieval(conv.ui.client, "EMBEDDER", "RERANKER", RetrievalSettings(top_k=5, candidates=20)),
-        SCENARIO,
+        APP_SCENARIO,
         "What is due?",
         ThreadConfig(AgentConfig(context_budget=3000)),
     )
@@ -235,7 +234,7 @@ def test_a_decision_refers_to_the_checkpoint_the_reviewer_saw(conv, button, verd
     conv.threads = [info("paused", REVIEW, turns=2, checkpoint="cp-9")]  # meanwhile the thread moved on elsewhere
     press(conv, button)
     ((args, kw),) = conv.decided
-    assert args[:3] == ("SAVER", TID, SCENARIO) and kw["checkpoint_id"] == "cp-1"  # never silently the latest
+    assert args[:3] == ("SAVER", TID, APP_SCENARIO) and kw["checkpoint_id"] == "cp-1"  # never silently the latest
     assert args[3] == {
         "thread_id": TID,
         "turn": 2,

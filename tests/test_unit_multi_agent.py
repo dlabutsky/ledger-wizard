@@ -7,10 +7,21 @@ call order, exactly as the evaluation recorder sees them. No API, no Qdrant, no 
 import json
 
 import pytest
-from conftest import retrieval_from
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_unit_agentic import INV, QUESTION, STMT, Model, answer, index, search, tool_results  # noqa: F401
-from test_unit_rag import SCENARIO, message
+from rag_support import (
+    CITE_INV,
+    INV,
+    QUESTION,
+    SCENARIO,
+    STMT,
+    Model,
+    answer,
+    message,
+    run_multi_agent,
+    rv,
+    search,
+    tool_results,
+)
 
 from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ScriptedClient
@@ -37,25 +48,7 @@ from ledger_wizard.rag.multi_agent_demos import DEMOS, CorruptingResearcher
 from ledger_wizard.retrieval.search import Retrieval
 
 pytestmark = pytest.mark.unit
-CITE_INV = [(INV.hit.chunk_id, "Total due: EUR 800.00")]
 CITE_STMT = [(STMT.hit.chunk_id, "Transfer to Northwind NW-118 -800.00")]
-
-
-def rv(decision="accept", **kw):
-    return message(*review_response(decision, kw.pop("explanation", "ok"), **kw)["content"])
-
-
-def run(model, limits=MultiAgentLimits(), **kw):
-    return ask_multi_agent(
-        retrieval_from(kw, reranker="RERANKER"),
-        SCENARIO,
-        QUESTION,
-        limits=limits,
-        generation=kw.pop("generation", "live"),
-        settings=Settings(),
-        model_client=model,
-        **kw,
-    )
 
 
 def roles(model):
@@ -72,7 +65,7 @@ def case(request):
 def test_an_accepted_first_candidate_is_published_with_per_role_usage(index):
     index.results = {"NW-118": [INV]}
     model = Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept"))
-    r = run(model)
+    r = run_multi_agent(model)
     assert isinstance(r, MultiAgentResult) and r.pipeline == "multi_agent"
     assert (r.termination, r.published, r.outcome, r.citation_state) == ("accepted", True, "answered", "verified")
     assert r.route == ["research", "check_citations", "review", "supervise", "finalize"]
@@ -113,7 +106,7 @@ def test_an_accepted_first_candidate_is_published_with_per_role_usage(index):
 def test_the_reviewer_is_a_separate_role_that_sees_only_untrusted_case_data(index):
     index.results = {"NW-118": [INV]}
     model = Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept"))
-    run(model)
+    run_multi_agent(model)
     researcher, reviewer = model.requests[0], model.requests[2]
     assert (researcher["system"], researcher["tools"]) == (AGENT_SYSTEM_PROMPT, TOOLS)  # the researcher is unchanged
     assert (reviewer["system"], reviewer["tools"]) == (REVIEWER_SYSTEM_PROMPT, [REVIEW_TOOL])
@@ -139,7 +132,7 @@ def test_a_revision_continues_the_researcher_with_feedback_as_untrusted_data(ind
         message(answer(cites=CITE_INV + CITE_STMT)),  # cites round-1 evidence too: still delivered
         rv("accept"),
     )
-    r = run(model)
+    r = run_multi_agent(model)
     assert (r.termination, r.published, r.citation_state) == ("accepted_after_revision", True, "verified")
     assert r.route == [
         "research",
@@ -184,7 +177,7 @@ def test_at_most_one_revision_then_the_candidate_is_held_not_published(index, se
         message(answer(cites=CITE_INV)),
         rv(second, feedback="More." if second == "revise" else ""),
     )
-    r = run(model)
+    r = run_multi_agent(model)
     assert (r.termination, r.published, r.outcome, r.decided_by) == (termination, False, "held", "pipeline")
     assert (r.answer, r.citations, r.citation_state) == (None, [], "not_applicable")  # nothing published
     assert r.error == f"not published: {termination.replace('_', ' ')}"
@@ -195,7 +188,9 @@ def test_at_most_one_revision_then_the_candidate_is_held_not_published(index, se
 
 def test_a_first_round_hold_ends_without_revision(index):
     index.results = {"NW-118": [INV]}
-    r = run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("hold", explanation="Unsafe.")))
+    r = run_multi_agent(
+        Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("hold", explanation="Unsafe."))
+    )
     assert (r.termination, r.published, len(r.candidates)) == ("held_by_reviewer", False, 1)
 
 
@@ -205,7 +200,7 @@ def test_the_reviewer_cannot_override_a_failed_citation_check(index):
     model = Model(
         message(search("NW-118")), message(answer(cites=bad)), rv("accept"), message(answer(cites=bad)), rv("accept")
     )
-    r = run(model)
+    r = run_multi_agent(model)
     assert (r.termination, r.published, [c["citation_state"] for c in r.candidates]) == (
         "citation_check_failed",
         False,
@@ -227,7 +222,7 @@ def test_fixed_citations_after_a_citation_driven_revision_can_be_accepted(index)
         message(answer(cites=CITE_INV)),
         rv("accept"),
     )
-    assert run(model).termination == "accepted_after_revision"
+    assert run_multi_agent(model).termination == "accepted_after_revision"
 
 
 def test_every_tool_call_of_the_reviewed_turn_gets_a_result(index):
@@ -236,7 +231,7 @@ def test_every_tool_call_of_the_reviewed_turn_gets_a_result(index):
     model = Model(
         message(search("NW-118")), turn, rv("revise", feedback="Again."), message(answer(cites=CITE_INV)), rv("accept")
     )
-    r = run(model)
+    r = run_multi_agent(model)
     results = tool_results(model.requests[3])
     assert [(b["tool_use_id"], b["is_error"]) for b in results] == [("a", False), ("x", True)]
     assert results[1]["content"] == ma.NOT_RUN and r.published
@@ -276,7 +271,7 @@ def test_the_supervisor_is_a_pure_deterministic_rule(review, failed, round_, bud
 )
 def test_a_malformed_review_stops_the_workflow_unpublished(index, response, problem):
     index.results = {"NW-118": [INV]}
-    r = run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), response))
+    r = run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), response))
     assert (r.termination, r.published, r.outcome, r.decided_by) == (
         "reviewer_invalid",
         False,
@@ -288,7 +283,7 @@ def test_a_malformed_review_stops_the_workflow_unpublished(index, response, prob
 
 def test_a_reviewer_provider_failure_stops_the_workflow(index):
     index.results = {"NW-118": [INV]}
-    r = run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("overloaded")))
+    r = run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("overloaded")))
     assert (r.termination, r.published, r.outcome) == ("api_error", False, "generation_failed")
     assert (
         "reviewer call failed: RuntimeError: overloaded" in r.error and r.usage_by_role["reviewer"]["model_calls"] == 1
@@ -304,7 +299,7 @@ def test_a_reviewer_provider_failure_stops_the_workflow(index):
 )
 def test_a_researcher_failure_stops_before_any_review(index, responses, termination):
     model = Model(*responses)
-    r = run(model)
+    r = run_multi_agent(model)
     assert (r.termination, r.published, r.reviews, r.route[-2:]) == (
         termination,
         False,
@@ -316,14 +311,14 @@ def test_a_researcher_failure_stops_before_any_review(index, responses, terminat
 
 def test_a_retrieval_failure_stops_the_workflow(index):
     index.results = {"NW-118": RuntimeError("qdrant down")}
-    r = run(Model(message(search("NW-118"))))
+    r = run_multi_agent(Model(message(search("NW-118"))))
     assert (r.termination, r.outcome, r.published) == ("retrieval_failed", "retrieval_failed", False)
 
 
 def test_a_failed_preflight_makes_no_model_call(index, monkeypatch):
     monkeypatch.setattr(ma, "preflight_error", lambda *a: "retrieval preflight failed: stale index")
     model = Model()
-    r = run(model)
+    r = run_multi_agent(model)
     assert (r.termination, r.outcome, r.route, model.requests) == ("retrieval_failed", "retrieval_failed", [], [])
     assert r.error == "retrieval preflight failed: stale index"
 
@@ -332,11 +327,14 @@ def test_graph_recursion_backstops_end_the_workflow_unpublished(index, monkeypat
     index.results = {"NW-118": [INV]}
     backstop = ma.recursion_backstop
     monkeypatch.setattr(ma, "recursion_backstop", lambda agent: 1)  # the researcher's own graph
-    assert run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)))).termination == "researcher_failed"
+    assert (
+        run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)))).termination
+        == "researcher_failed"
+    )
     monkeypatch.setattr(ma, "recursion_backstop", backstop)
     real = ma.stream_graph
     monkeypatch.setattr(ma, "stream_graph", lambda g, *a: (a[0], "recursion") if g is ma.WORKFLOW else real(g, *a))
-    r = run(Model())
+    r = run_multi_agent(Model())
     assert (r.termination, r.error, r.published) == ("recursion_limit", "recursion", False)
 
 
@@ -346,7 +344,7 @@ def test_graph_recursion_backstops_end_the_workflow_unpublished(index, monkeypat
 def test_research_rounds_reserve_a_call_for_the_review_and_stop_at_the_shared_limit(index):
     index.results = {"NW-118": [INV]}
     model = Model(message(search("NW-118")))
-    r = run(model, MultiAgentLimits(max_model_calls=2))  # one research call + one reserved review call
+    r = run_multi_agent(model, MultiAgentLimits(max_model_calls=2))  # one research call + one reserved review call
     assert (r.termination, r.outcome, r.published, len(model.requests)) == (
         "budget_exhausted",
         "limit_reached",
@@ -359,13 +357,13 @@ def test_research_rounds_reserve_a_call_for_the_review_and_stop_at_the_shared_li
 def test_no_revision_without_budget_for_one_research_and_one_review_call(index):
     index.results = {"NW-118": [INV]}
     model = Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("revise", feedback="More."))
-    r = run(model, MultiAgentLimits(max_model_calls=3))
+    r = run_multi_agent(model, MultiAgentLimits(max_model_calls=3))
     assert (r.termination, r.published, len(model.requests)) == ("budget_exhausted", False, 3)
 
 
 def test_the_token_budget_is_shared_and_can_skip_the_review(index):
     model = Model(message(answer("insufficient_evidence", "Not found.")))
-    r = run(model, MultiAgentLimits(token_budget=1000))
+    r = run_multi_agent(model, MultiAgentLimits(token_budget=1000))
     assert (r.termination, r.reviews, r.route[-3:]) == ("budget_exhausted", [], ["review", "supervise", "finalize"])
     assert r.error == "no budget left to review the candidate"
 
@@ -380,7 +378,7 @@ def test_calls_searches_and_evidence_are_shared_across_rounds(index):
         message(answer(cites=CITE_INV)),
         rv("accept"),
     )
-    r = run(model, MultiAgentLimits(max_model_calls=6, max_searches=1, evidence_budget=4000))
+    r = run_multi_agent(model, MultiAgentLimits(max_model_calls=6, max_searches=1, evidence_budget=4000))
     assert r.candidates[1]["limits"] == {
         "max_llm_calls": 4,
         "max_searches": 1,
@@ -517,8 +515,8 @@ def test_spans_distinguish_the_two_agents_and_the_supervisor_without_content(ind
     exporter = InMemorySpanExporter()
     telemetry.configure(exporter)
     try:
-        run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept")))
-        run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("down")))
+        run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept")))
+        run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("down")))
     finally:
         telemetry.shutdown()
     spans = [telemetry.span_record(s) for s in exporter.get_finished_spans()]
@@ -550,7 +548,7 @@ def test_reviewer_rules_allow_transparent_arithmetic_and_judge_completeness_as_a
 
 def test_reviewer_latency_is_counted_also_when_the_call_fails(index):
     index.results = {"NW-118": [INV]}
-    r = run(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("down")))
+    r = run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), RuntimeError("down")))
     assert r.usage_by_role["reviewer"]["latency_ms"] >= 0 and r.termination == "api_error"
 
 

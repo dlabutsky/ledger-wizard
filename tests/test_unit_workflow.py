@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import bank_claim, good_proposal_dict
+from conftest import bank_claim, good_proposal_dict, submit_script
 
 from ledger_wizard import workflow
 from ledger_wizard.agent.llm import ScriptedClient
@@ -16,11 +16,6 @@ from ledger_wizard.config import Settings
 from ledger_wizard.domain import Proposal
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture
-def scenario(books):
-    return SimpleNamespace(name="unit", context=books.context, documents=books.documents)
 
 
 def agent_run(proposal=None, accepted=True, termination="completed"):
@@ -76,22 +71,6 @@ def test_run_scenario_defaults_to_env_settings_and_made_client(scenario, monkeyp
 
 
 # ------------------------------------------------------------------ trace recording / replay
-
-
-def submit_script(raw):
-    return [
-        {
-            "content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
-            "usage": {"input_tokens": 900, "output_tokens": 300},
-        }
-    ]
-
-
-@pytest.fixture
-def trace_dir(monkeypatch, tmp_path, scenario):
-    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
-    monkeypatch.setattr(workflow, "load_scenario", lambda name: scenario)
-    return tmp_path
 
 
 def test_live_run_is_recorded_outside_the_repo(trace_dir):

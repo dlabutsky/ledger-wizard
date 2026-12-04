@@ -8,12 +8,11 @@ from typing import Annotated
 
 import anyio
 import pytest
-from conftest import make_documents
 from mcp import Client, MCPError
 from mcp.server import MCPServer
+from mcp_support import CONFIG, DOCS, SC, hit
 from pydantic import BaseModel, Field
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import message
+from rag_support import Model, answer, message, search
 
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval import cli, server
@@ -39,50 +38,10 @@ from ledger_wizard.rag.langgraph_agentic import ask_langgraph
 from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
 from ledger_wizard.retrieval.rerank import RERANK_MODEL
-from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult, RetrievalSettings
-from ledger_wizard.retrieval.store import IncompatibleIndexError, SearchHit, StaleIndexError
+from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
+from ledger_wizard.retrieval.store import IncompatibleIndexError, StaleIndexError
 
 pytestmark = pytest.mark.unit
-DOCS = make_documents()
-SC = SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS)
-CONFIG = RetrievalConfig(
-    mode="hybrid", top_k=3, candidates=10, rrf_k=60, reranker=None, embedding="fake", index="memory"
-)
-
-
-def hit(i, rank, scenario="unit", text=None):
-    d = DOCS[i]
-    return RankedHit(
-        SearchHit(0.5, scenario, d.doc_id, d.doc_type, 0, 0, len(d.text), d.text if text is None else text, 9),
-        rank=rank,
-        score=1.0 / rank,
-        dense_rank=rank,
-        dense_score=0.5,
-        rrf_score=0.03,
-    )
-
-
-@pytest.fixture
-def env(monkeypatch):
-    env = SimpleNamespace(calls=[], hits=[hit(0, 1), hit(2, 2)], error=None, not_ready=None)
-
-    def fake_retrieve(
-        client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking, collection
-    ):
-        env.calls.append(SimpleNamespace(scenario=scenario.name, query=query, doc_type=doc_type, top_k=top_k))
-        if env.error:
-            raise env.error
-        hits = [h for h in env.hits if doc_type is None or h.hit.doc_type == doc_type]
-        return RetrievalResult(mode, False, hits, len(hits), {"retrieval": 1.0}, ["a note"])
-
-    def fake_preflight(*args):
-        if env.not_ready:
-            raise env.not_ready
-
-    monkeypatch.setattr(server, "retrieve", fake_retrieve)
-    monkeypatch.setattr(server, "preflight", fake_preflight)
-    env.server = server.build_server(server.Services(SC, CONFIG, "qdrant", SimpleNamespace(model_name="fake"), None))
-    return env
 
 
 def host_retrieval(config):

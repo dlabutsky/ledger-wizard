@@ -5,10 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from test_unit_evals import ann, aset, entry, saved_report
+from eval_support import ann, aset, dataset_file, entry, saved_report
 from ui_support import fake_streamlit, patch_ui, texts
 
 import app
+from ledger_wizard import telemetry
+from ledger_wizard.rag.evals import annotations
 from ledger_wizard.ui import evaluation as evaluation_ui
 
 pytestmark = pytest.mark.unit
@@ -261,3 +263,62 @@ def test_reference_mismatches_rejected_annotations_and_workflow_decisions_are_sh
     app.render_evals()
     rows = next(c.args[0] for c in view.st.dataframe.call_args_list if c.args[0] and "References" in c.args[0][0])
     assert [r["References"] for r in rows] == ["regraded", "unverifiable"]
+
+
+@pytest.fixture
+def all_files_view(monkeypatch, tmp_path):
+    st = fake_streamlit()
+    st.multiselect.side_effect = lambda label, options, default, **kw: list(options)
+    st.selectbox.side_effect = lambda label, options, **kw: options[0]
+    st.checkbox.return_value = False
+    patch_ui(monkeypatch, st=st)
+    monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))
+    monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
+    patch_ui(monkeypatch, DATASET=dataset_file(tmp_path))
+    patch_ui(monkeypatch, GitHistory=lambda: None)
+    return SimpleNamespace(st=st, root=tmp_path)
+
+
+def test_malformed_files_are_named_and_skipped(all_files_view):
+    base = all_files_view.root / "rag_eval"
+    (base / "annotations").mkdir(parents=True)
+    (base / "decisions").mkdir()
+    (base / "a_live_rag_eval.json").write_text(json.dumps(saved_report(entry())), encoding="utf-8")
+    (base / "b_live_rag_eval.json").write_text('{"questions": [', encoding="utf-8")  # truncated
+    (base / "c_live_rag_eval.json").write_text('{"questions": []}', encoding="utf-8")  # no config / settings
+    (base / "annotations" / "bad.json").write_text("{", encoding="utf-8")
+    (base / "annotations" / "ok.json").write_text(
+        aset("assistant_review", ann("q1"), report="a_live_rag_eval.json").model_dump_json(), encoding="utf-8"
+    )
+    (base / "decisions" / "bad.json").write_text('{"decision": "maybe"}', encoding="utf-8")
+    spans = all_files_view.root / "telemetry"
+    spans.mkdir()
+    good = {
+        "name": "invoke_workflow standard_rag",
+        "trace_id": "t" * 32,
+        "span_id": "a" * 16,
+        "parent_id": None,
+        "kind": "internal",
+        "start_ns": 0,
+        "end_ns": 1_000_000,
+        "duration_ms": 1.0,
+        "status": "unset",
+        "attributes": {"ledgerwizard.recorded_usage.input_tokens": 5},
+        "events": [],
+        "links": [],
+    }
+    (spans / "s.jsonl").write_text(json.dumps(good) + '\n{"name": "cut', encoding="utf-8")
+    app.render_evals()
+    warnings = texts(all_files_view.st.warning)
+    assert "Could not read b_live_rag_eval.json: JSONDecodeError" in warnings
+    assert "Could not read c_live_rag_eval.json: KeyError" in warnings and "Could not read bad.json" in warnings
+    assert "Could not read decision file bad.json: ValidationError" in warnings
+    assert "Skipped a malformed span record: s.jsonl line 2" in warnings
+    tables = [c.args[0] for c in all_files_view.st.dataframe.call_args_list]
+    assert any(t and t[0].get("Run") == "a_live" for t in tables)  # the valid report still renders
+    timeline = next(t for t in tables if t and "Span" in t[0])
+    assert timeline[0]["Details"] == "recorded_input_tokens=5"  # recorded usage is labelled apart
+    with pytest.raises(json.JSONDecodeError):
+        annotations.load_annotation_dir(base / "annotations")  # without an error list it still raises
+    with pytest.raises(json.JSONDecodeError):
+        telemetry.load_spans(spans / "s.jsonl")

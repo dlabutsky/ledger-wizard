@@ -155,7 +155,7 @@ def saved(monkeypatch, tmp_path):
     """A temporary conversation database with a paused review, a published answer, a published abstention and a
     failed turn, made by the real conversation layer (in-memory Qdrant, fake vectors, offline stand-in model)."""
     from conftest import FakeEmbedder
-    from test_unit_agentic import Model
+    from rag_support import Model
 
     from ledger_wizard.config import Settings
     from ledger_wizard.ingestion import load_scenario

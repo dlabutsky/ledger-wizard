@@ -7,8 +7,7 @@ import anthropic
 import pytest
 from conftest import FakeEmbedder
 from qdrant_client import QdrantClient
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import message
+from rag_support import Model, answer, message, search
 
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import list_scenarios, load_scenario

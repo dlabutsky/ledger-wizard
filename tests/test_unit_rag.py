@@ -8,8 +8,7 @@ from types import SimpleNamespace
 
 import anthropic
 import pytest
-from anthropic.types import Message
-from conftest import retrieval_from
+from rag_support import INVOICE, LONG, SCENARIO, STATEMENT, ask_standard, doc, message, ranked, tool
 
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
@@ -25,31 +24,12 @@ from ledger_wizard.rag.generation import (
     parse_answer,
     user_message,
 )
-from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
+from ledger_wizard.retrieval.search import RankedHit
 from ledger_wizard.retrieval.store import SearchHit
 
 pytestmark = pytest.mark.unit
 
-INVOICE = "NORTHWIND IT SERVICES\nInvoice No: NW-118\nTotal due: EUR 800.00\nPayment terms: 30 days net.\n"
-STATEMENT = "BANK STATEMENT\n2026-03-20 TRX-55012 Transfer to Northwind NW-118 -800.00\nClosing balance: 10,400.00\n"
 PROMPT_SHA256_PREFIX = "e6ad59f5eb0906ce"  # SYSTEM_PROMPT used in the Checkpoint 8.1 live evaluation
-LONG = "".join(f"row {i:02d}: EUR {i:02d},000.00 balance\n" for i in range(10))  # 10 x 30 = 300 chars
-
-
-def doc(doc_id, text, doc_type="memo"):
-    return SimpleNamespace(doc_id=doc_id, text=text, doc_type=doc_type)
-
-
-SCENARIO = SimpleNamespace(
-    name="s1",
-    documents=[doc("D001", INVOICE, "supplier_invoice"), doc("D003", STATEMENT, "bank_statement"), doc("D009", LONG)],
-)
-
-
-def ranked(doc_id, start, end, rank, chunk=0, score=1.0):
-    text = next(d.text for d in SCENARIO.documents if d.doc_id == doc_id)[start:end]
-    hit = SearchHit(score, "s1", doc_id, "memo" if doc_id == "D009" else "x", chunk, start, end, text, 9)
-    return RankedHit(hit, rank=rank, score=score)
 
 
 # --------------------------------------------------------------------------- context
@@ -212,25 +192,6 @@ def test_answer_tool_is_strict_and_closed():
     assert sorted(schema["required"]) == ["answer", "citations", "status"]
     assert schema["properties"]["status"]["enum"] == ["answered", "insufficient_evidence", "conflicting_evidence"]
     assert schema["properties"]["citations"]["items"]["additionalProperties"] is False
-
-
-def message(*content, stop="tool_use"):
-    return Message.model_validate(
-        {
-            "id": "m",
-            "type": "message",
-            "role": "assistant",
-            "model": "x",
-            "content": list(content),
-            "stop_reason": stop,
-            "stop_sequence": None,
-            "usage": {"input_tokens": 1200, "output_tokens": 80},
-        }
-    )
-
-
-def tool(input_, name="submit_answer"):
-    return {"type": "tool_use", "id": "t", "name": name, "input": input_}
 
 
 GOOD = {"status": "answered", "answer": "EUR 800.00", "citations": [{"chunk_id": "c", "quote": "EUR 800.00"}]}
@@ -416,34 +377,12 @@ class RecordingClient:
         return self.response
 
 
-@pytest.fixture
-def retrieval(monkeypatch):
-    env = SimpleNamespace(
-        hits=[ranked("D001", 0, len(INVOICE), 1), ranked("D003", 0, len(STATEMENT), 2)], error=None, calls=[]
-    )
-
-    def fake_retrieve(
-        client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking, collection
-    ):
-        env.calls.append((scenario.name, query, mode, top_k, candidates, doc_type, reranker, rrf_k))
-        if env.error:
-            raise env.error
-        return RetrievalResult(mode, reranker is not None, env.hits, len(env.hits), {"retrieval": 3.0, "total": 3.0})
-
-    monkeypatch.setattr(pipeline, "retrieve", fake_retrieve)
-    return env
-
-
-def ask(**kw):
-    return pipeline.ask(retrieval_from(kw), SCENARIO, kw.pop("question", "What is the total due on NW-118?"), **kw)
-
-
 def test_mock_generation_answers_with_verified_citations_and_makes_no_api_call(retrieval, monkeypatch):
     def no_api(*a, **k):
         raise AssertionError("mock mode must not create an API client")
 
     monkeypatch.setattr(anthropic, "Anthropic", no_api)
-    r = ask(reranker="RERANKER")
+    r = ask_standard(reranker="RERANKER")
     assert retrieval.calls == [("s1", "What is the total due on NW-118?", "hybrid", 5, 20, None, "RERANKER", 60)]
     assert (r.outcome, r.decided_by, r.verified, r.reranked) == ("answered", "model", True, True)
     assert r.generation.mode == "mock" and r.generation.model == "extractive-mock"
@@ -465,7 +404,9 @@ def test_live_generation_sends_only_the_question_and_selected_sources(retrieval)
             )
         )
     )
-    r = ask(generation="live", model_client=client, settings=Settings(price_in_per_mtok=1.0, price_out_per_mtok=5.0))
+    r = ask_standard(
+        generation="live", model_client=client, settings=Settings(price_in_per_mtok=1.0, price_out_per_mtok=5.0)
+    )
     (request,) = client.requests
     assert request["system"] == SYSTEM_PROMPT and request["tools"] == [ANSWER_TOOL]
     (msg,) = request["messages"]
@@ -497,7 +438,7 @@ def test_live_generation_uses_the_live_client_with_rag_timeout_and_no_retries(
             )
 
     monkeypatch.setattr(pipeline, "LiveClient", FakeLive)
-    r = ask(generation="live", settings=settings)
+    r = ask_standard(generation="live", settings=settings)
     assert built == [(settings, timeout, retries)] and r.outcome == "insufficient_evidence" and r.verified
     assert r.citation_state == "no_citations"
 
@@ -505,7 +446,7 @@ def test_live_generation_uses_the_live_client_with_rag_timeout_and_no_retries(
 def test_settings_are_loaded_from_the_environment_when_not_given(retrieval, monkeypatch):
     loaded = []
     monkeypatch.setattr(pipeline.Settings, "from_env", classmethod(lambda cls: loaded.append(1) or Settings()))
-    ask()
+    ask_standard()
     assert loaded == [1]
 
 
@@ -521,7 +462,7 @@ def test_answer_with_invalid_citation_is_not_verified(retrieval):
             )
         )
     )
-    r = ask(generation="live", model_client=client)
+    r = ask_standard(generation="live", model_client=client)
     assert (
         r.outcome == "answered" and not r.verified and r.citation_problems == ["1 of 1 citation(s) failed verification"]
     )
@@ -535,7 +476,7 @@ def test_answer_with_invalid_citation_is_not_verified(retrieval):
     ],
 )
 def test_generation_failures_are_separate_from_retrieval(retrieval, client, error):
-    r = ask(generation="live", model_client=client)
+    r = ask_standard(generation="live", model_client=client)
     assert (r.outcome, r.decided_by, r.answer, r.verified) == ("generation_failed", "error", None, False)
     assert r.error.startswith(error) and r.retrieval is not None and "generation" in r.timings_ms
 
@@ -545,14 +486,14 @@ def test_live_client_construction_failure_is_a_generation_failure(retrieval, mon
         raise RuntimeError("no API key")
 
     monkeypatch.setattr(pipeline, "LiveClient", broken)
-    r = ask(generation="live")
+    r = ask_standard(generation="live")
     assert r.outcome == "generation_failed" and r.generation is None and "no API key" in r.error
 
 
 def test_retrieval_failure_makes_no_model_call(retrieval):
     retrieval.error = LookupError("scenario 's1' is not indexed")
     client = RecordingClient()
-    r = ask(generation="live", model_client=client)
+    r = ask_standard(generation="live", model_client=client)
     assert (r.outcome, r.decided_by) == ("retrieval_failed", "error")
     assert r.error == "retrieval failed: LookupError: scenario 's1' is not indexed"
     assert client.requests == [] and r.context is None and set(r.timings_ms) == {"retrieval", "total"}
@@ -568,7 +509,7 @@ def test_retrieval_failure_makes_no_model_call(retrieval):
 def test_pipeline_abstains_without_a_model_call_when_there_is_no_context(retrieval, hits, budget, reason):
     retrieval.hits = hits
     client = RecordingClient()
-    r = ask(generation="live", model_client=client, context_budget=budget)
+    r = ask_standard(generation="live", model_client=client, context_budget=budget)
     assert (r.outcome, r.decided_by, r.verified) == ("insufficient_evidence", "pipeline", False)
     assert r.answer.answer.startswith(reason) and client.requests == [] and r.generation is None
 

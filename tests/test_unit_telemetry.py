@@ -10,17 +10,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import good_proposal_dict, make_context
+from conftest import good_proposal_dict, make_context, submit_script
 from langgraph.checkpoint.memory import InMemorySaver
+from mcp_support import CONFIG, DOCS
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from test_unit_agentic import INV, QUESTION, Model, answer, index, search  # noqa: F401
-from test_unit_agentic import run as agentic_run
-from test_unit_langgraph import graph
-from test_unit_mcp import CONFIG, DOCS, env  # noqa: F401
-from test_unit_rag import SCENARIO, message, retrieval  # noqa: F401
-from test_unit_rag import ask as rag_ask
-from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
+from rag_support import (
+    INV,
+    QUESTION,
+    SCENARIO,
+    Model,
+    answer,
+    ask_standard,
+    message,
+    run_agentic,
+    run_langgraph,
+    search,
+)
 
 from ledger_wizard import observability, telemetry, workflow
 from ledger_wizard.agent.llm import ScriptedClient
@@ -61,7 +67,7 @@ def test_tracing_is_a_no_op_until_configured():
     assert telemetry.link(None) == []
 
 
-def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
+def test_accounting_run_and_replay(spans, trace_dir):
     live = workflow.run_scenario(
         "unit",
         Settings(mode="live"),
@@ -100,15 +106,15 @@ def test_accounting_run_and_replay(spans, trace_dir):  # noqa: F811
     ]
 
 
-def test_a_failed_accounting_run_is_an_error_span(spans, trace_dir):  # noqa: F811
+def test_a_failed_accounting_run_is_an_error_span(spans, trace_dir):
     workflow.run_scenario("unit", Settings(mode="mock"), client=ScriptedClient([]))  # script exhausted: api_error
     (run,) = find(spans(), "invoke_agent accounting")
     assert (run["status"], run["attributes"]["error.type"]) == ("error", "api_error")
 
 
-def test_standard_rag_spans_and_no_content(spans, retrieval):  # noqa: F811
+def test_standard_rag_spans_and_no_content(spans, retrieval):
     retrieval.hits = [INV]
-    r = rag_ask(reranker="RERANKER")
+    r = ask_standard(reranker="RERANKER")
     records = spans()
     (root,) = find(records, "invoke_workflow standard_rag")
     assert names(records, root) == ["retrieval", "chat extractive-mock", "validate answer"]
@@ -121,17 +127,17 @@ def test_standard_rag_spans_and_no_content(spans, retrieval):  # noqa: F811
     assert "NW-118" not in flat and "Total due" not in flat  # no question or document text in telemetry
 
 
-def test_standard_rag_failure_is_marked(spans, retrieval):  # noqa: F811
+def test_standard_rag_failure_is_marked(spans, retrieval):
     retrieval.hits = [INV]
-    rag_ask(generation="live", model_client=ScriptedClient([]))
+    ask_standard(generation="live", model_client=ScriptedClient([]))
     (root,) = find(spans(), "invoke_workflow standard_rag")
     assert root["attributes"]["error.type"] == "generation_failed"
     assert find(spans(), "chat scripted-mock")[0]["attributes"]["error.type"] == "RuntimeError"
 
 
-def test_agentic_spans_follow_the_tool_path(spans, index):  # noqa: F811
+def test_agentic_spans_follow_the_tool_path(spans, index):
     index.results = {"NW-118 due": [INV]}
-    agentic_run(
+    run_agentic(
         Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
     )
     records = spans()
@@ -146,14 +152,16 @@ def test_agentic_spans_follow_the_tool_path(spans, index):  # noqa: F811
     (tool,) = find(records, "execute_tool search_documents")
     assert names(records, tool) == ["retrieval"] and tool["attributes"]["ledgerwizard.search.status"] == "retrieved"
     assert root["attributes"]["ledgerwizard.searches"] == 1 and "error.type" not in root["attributes"]
-    agentic_run(Model(RuntimeError("down")))
+    run_agentic(Model(RuntimeError("down")))
     failed = find(spans(), "invoke_agent agentic_rag")[-1]
     assert failed["attributes"]["error.type"] == "api_error"
 
 
-def test_langgraph_spans_include_graph_model_calls(spans, index):  # noqa: F811
+def test_langgraph_spans_include_graph_model_calls(spans, index):
     index.results = {"NW-118 due": [INV]}
-    graph(Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")]))))
+    run_langgraph(
+        Model(message(search("NW-118 due")), message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])))
+    )
     records = spans()
     (root,) = find(records, "invoke_agent langgraph_rag")
     children = names(records, root)
@@ -162,11 +170,11 @@ def test_langgraph_spans_include_graph_model_calls(spans, index):  # noqa: F811
     )
     chat = find(records, "chat fake-model")[0]["attributes"]
     assert (chat["gen_ai.provider.name"], chat["gen_ai.usage.input_tokens"]) == ("anthropic", 1200)
-    graph(Model(RuntimeError("down")))
+    run_langgraph(Model(RuntimeError("down")))
     assert find(spans(), "invoke_agent langgraph_rag")[-1]["attributes"]["error.type"] == "api_error"
 
 
-def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F811
+def test_conversation_turn_and_linked_review_decision(spans, index):
     index.results = {"NW-118 due": [INV]}
     sc = SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context())
     saver, tid = InMemorySaver(serde=cv.strict_serde()), cv.new_thread_id()
@@ -216,7 +224,7 @@ def test_conversation_turn_and_linked_review_decision(spans, index):  # noqa: F8
     assert find(spans(), "invoke_workflow conversation_turn")[-1]["attributes"]["error.type"] == "turn_failed"
 
 
-def test_mcp_retrieval_is_a_host_side_client_span(spans, env):  # noqa: F811
+def test_mcp_retrieval_is_a_host_side_client_span(spans, env):
     with McpRetrieval(env.server, SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS), CONFIG) as b:
         b.search("total due", None)
     (r,) = find(spans(), "retrieval")
@@ -245,11 +253,11 @@ class Broken(SpanExporter):
         pass
 
 
-def test_an_exporter_failure_never_changes_a_result(retrieval):  # noqa: F811
+def test_an_exporter_failure_never_changes_a_result(retrieval):
     retrieval.hits = [INV]
     telemetry.configure(Broken())
     try:
-        r = rag_ask()
+        r = ask_standard()
     finally:
         telemetry.shutdown()
     assert r.outcome == "answered"  # the business result is unaffected
@@ -281,7 +289,7 @@ def test_the_traced_client_keeps_its_wrapping_idempotent(spans):
 # ------------------------------------------------------------------------------------------ observability
 
 
-def sample_spans(index):  # noqa: F811
+def sample_spans(index):
     index.results = {"NW-118 due": [INV]}
     exporter = InMemorySpanExporter()
     telemetry.configure(exporter)
@@ -315,7 +323,7 @@ def sample_spans(index):  # noqa: F811
     return [telemetry.span_record(s) for s in exporter.get_finished_spans()]
 
 
-def test_span_rows_traces_and_review_phases(index):  # noqa: F811
+def test_span_rows_traces_and_review_phases(index):
     records = sample_spans(index)
     found = observability.traces(records)
     assert [t["name"] for t in found] == ["invoke_workflow conversation_turn", "human_review decision"]
@@ -381,7 +389,7 @@ def test_run_demo_wires_every_flow(monkeypatch, tmp_path):
     assert no_mcp["outcomes"]["langgraph_mcp"] is None
 
 
-def test_cli_demo_and_show(monkeypatch, tmp_path, capsys, index):  # noqa: F811
+def test_cli_demo_and_show(monkeypatch, tmp_path, capsys, index):
     import ledger_wizard.retrieval.cli as rcli
 
     closed = []

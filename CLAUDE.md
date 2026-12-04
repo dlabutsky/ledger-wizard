@@ -14,8 +14,9 @@ brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `
 ## Testing rules
 - Every test has exactly one marker: `unit`, `integration`, `ui` or `smoke` (enforced by `tests/marker_policy.py`;
   `--strict-markers`; `fail_under = 100`).
-- `unit`: one module, in-memory fixtures (`tests/conftest.py`), boundaries mocked (model client,
-  `anthropic.Anthropic`, `app.st`); no scenario files, no `tests/expected`. Only unit tests count for coverage.
+- `unit`: one module, in-memory fixtures (`tests/conftest.py` and the `tests/*_support.py` plugins; no test module
+  imports another), boundaries mocked (model client, `anthropic.Anthropic`, Streamlit via `ui_support.patch_ui`); no
+  scenario files, no `tests/expected`. Only unit tests count for coverage.
 - Ordinary tests never download models, start servers or use the network (Qdrant `:memory:`, `FakeEmbedder`).
 - New production code ships with unit tests keeping 100% line and branch coverage. No `pragma: no cover` or
   exclusions without explicit approval; meaningful assertions only.

@@ -4,13 +4,8 @@ and the workflow mocked; results come from real workflow runs over stubbed retri
 from types import SimpleNamespace
 
 import pytest
-from test_unit_agentic import INV, QUESTION, Model, answer, index, search  # noqa: F401
-from test_unit_app_rag import SCENARIO as APP_SCENARIO
-from test_unit_app_rag import ui  # noqa: F401
-from test_unit_multi_agent import CITE_INV, rv
-from test_unit_multi_agent import run as run_workflow
-from test_unit_rag import message
-from ui_support import patch_ui, texts
+from rag_support import CITE_INV, INV, QUESTION, Model, answer, message, run_multi_agent, rv, search
+from ui_support import APP_SCENARIO, patch_ui, texts
 
 import app
 from ledger_wizard.config import Settings
@@ -25,7 +20,7 @@ DEMO_SCENARIO = SimpleNamespace(name="a_normal", title="A", description="", docu
 
 
 @pytest.fixture
-def ma(ui, index, monkeypatch):  # noqa: F811
+def ma(ui, index, monkeypatch):
     index.results = {"NW-118": [INV]}
     env = SimpleNamespace(choice=multi_agent_ui.OWN_QUESTION, calls=[], result=None)
     ui.st.radio.side_effect = lambda label, options, **kw: (
@@ -48,12 +43,12 @@ def ma(ui, index, monkeypatch):  # noqa: F811
 
 
 def accepted():
-    return run_workflow(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept")))
+    return run_multi_agent(Model(message(search("NW-118")), message(answer(cites=CITE_INV)), rv("accept")))
 
 
 def held():
     bad = [(INV.hit.chunk_id, "EUR 900.00")]
-    return run_workflow(
+    return run_multi_agent(
         Model(
             message(search("NW-118")),
             message(answer(cites=bad)),
@@ -136,6 +131,6 @@ def test_a_result_without_reviews_shows_no_review_table(ma, monkeypatch):
         "Est. cost (USD)": Settings().estimate_cost(1200, 80),
     }
     monkeypatch.setattr(multi_agent, "preflight_error", lambda *a: "retrieval preflight failed: stale")
-    multi_agent_ui._render_multi_agent_result(run_workflow(Model()))
+    multi_agent_ui._render_multi_agent_result(run_multi_agent(Model()))
     assert "NOT PUBLISHED" in texts(ma.st.error) and "Reviewer decisions" not in texts(ma.st.markdown)
     assert QUESTION  # the stubbed retrieval answers the shared test question

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import make_context, make_documents
+from eval_support import EMBEDDER, EVAL_SCENARIOS, RERANKER, run_eval
 
 from ledger_wizard import provenance
 from ledger_wizard.config import Settings
@@ -17,6 +18,8 @@ from ledger_wizard.provenance import (
     scenario_fingerprints,
     sha256_json,
 )
+from ledger_wizard.rag.evaluation import RunConfig, rag_manifest, recorded_manifest, replay_report
+from ledger_wizard.rag.generation import ExtractiveMockClient
 
 pytestmark = pytest.mark.unit
 SC = SimpleNamespace(name="unit", documents=make_documents(), context=make_context())
@@ -182,3 +185,51 @@ def test_manifest_versions_are_checked():
         0,
         {"recorded": 99, "current": 3, "supported": False},
     )
+
+
+def test_reports_before_manifests_are_partially_verifiable_never_filled_in(tmp_path, dataset, stubbed):
+    report, _ = run_eval(tmp_path, dataset, RunConfig(pipeline="agentic"), ExtractiveMockClient)
+    legacy = {k: v for k, v in report.items() if k != "manifest"} | {"git_commit": "v0.6.0-dirty"}
+    legacy["settings"] = {k: v for k, v in legacy["settings"].items() if not k.startswith("rag_")}
+    m = recorded_manifest(legacy)
+    assert m["legacy"] and m["recorded"]["git"] == {"describe": "v0.6.0-dirty", "dirty": True}
+    assert "rag_timeout_s" not in m["recorded"]["model"]["inference"] and m["recorded"]["agent"]["max_searches"] == 5
+    out = replay_report(legacy, "qdrant", EMBEDDER, RERANKER, EVAL_SCENARIOS, Settings())
+    assert out["provenance"]["status"] == "partially_verifiable" and "scenarios" in out["provenance"]["unverifiable"]
+    no_git = recorded_manifest(legacy | {"git_commit": None, "config": legacy["config"] | {"rerank": False}})
+    assert no_git["recorded"]["git"]["dirty"] is None and no_git["recorded"]["reranker"] is None
+    v81 = recorded_manifest(
+        legacy
+        | {
+            "config": {k: v for k, v in legacy["config"].items() if k != "reranker"}
+            | {"rerank": "Xenova/ms-marco-MiniLM-L-6-v2"}
+        }
+    )  # how 8.1 recorded it
+    assert v81["recorded"]["retrieval"]["rerank"] is True
+    assert v81["recorded"]["reranker"] == {"name": "Xenova/ms-marco-MiniLM-L-6-v2"}
+
+
+def test_rag_manifests_record_verified_revisions_only_from_the_loaders_cache(tmp_path):
+    root = tmp_path / "models--Org--rr"
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "main").write_text("cc33", encoding="utf-8")
+    (root / "snapshots" / "cc33").mkdir(parents=True)
+    reranker = SimpleNamespace(model_name="Org/rr", cache_dir=tmp_path)
+    cfg = {"pipeline": "standard", "rerank": True, "generation": "live", "sdk_max_retries": 0, "mode": "hybrid"}
+    m = rag_manifest(cfg, Settings(), [], EMBEDDER, reranker)["recorded"]
+    assert m["reranker"]["revision"] == "cc33" and m["embedding"]["revision"] is None  # fake embedder: no cache
+    assert m["model"]["inference"]["configured_sdk_max_retries"] == 0
+    off = rag_manifest(cfg | {"rerank": False, "generation": "mock"}, Settings(), [], SimpleNamespace(), None)
+    assert off["recorded"]["reranker"] is None and off["recorded"]["embedding"]["name"] is None
+    assert off["recorded"]["model"]["inference"]["configured_sdk_max_retries"] == "not_applicable"
+
+
+def test_legacy_manifests_keep_unknown_facts_unknown(tmp_path, dataset, stubbed):
+    report, _ = run_eval(tmp_path, dataset, RunConfig(pipeline="agentic"), ExtractiveMockClient)
+    legacy = {k: v for k, v in report.items() if k != "manifest"}
+    legacy["config"] = {k: v for k, v in legacy["config"].items() if k not in ("embedding", "reranker")}
+    rec = recorded_manifest(legacy)["recorded"]
+    assert rec["embedding"] == {} and rec["reranker"] == {}  # used but not recorded: unknown, not "not applicable"
+    assert rec["model"]["inference"]["configured_sdk_max_retries"] == "not_applicable"  # a mock run: no SDK call
+    no_rerank = recorded_manifest(legacy | {"config": legacy["config"] | {"rerank": False}})["recorded"]
+    assert no_rerank["reranker"] is None

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ledger_wizard import workflow
 from ledger_wizard.domain import (
     Account,
     AccountingContext,
@@ -18,7 +19,7 @@ from ledger_wizard.domain import (
 from ledger_wizard.ingestion import load_scenario
 from ledger_wizard.retrieval.search import Retrieval, RetrievalSettings
 
-pytest_plugins = ["marker_policy", "pytester"]
+pytest_plugins = ["marker_policy", "pytester", "rag_support", "mcp_support", "eval_support", "ui_support"]
 
 EXPECTED_DIR = Path(__file__).parent / "expected"
 SCENARIOS = ["a_normal", "b_duplicate", "c_inconsistent"]
@@ -243,3 +244,24 @@ def retrieval_from(kw: dict, client="qdrant", embedder="embedder", reranker=None
     """Pop a test's retrieval options (``reranker`` and the ``RetrievalSettings`` fields) into a ``Retrieval``."""
     settings = RetrievalSettings(**{k: kw.pop(k) for k in RETRIEVAL_KEYS if k in kw})
     return Retrieval(client, embedder, kw.pop("reranker", reranker), settings)
+
+
+@pytest.fixture
+def scenario(books):
+    return SimpleNamespace(name="unit", context=books.context, documents=books.documents)
+
+
+def submit_script(raw):
+    return [
+        {
+            "content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
+            "usage": {"input_tokens": 900, "output_tokens": 300},
+        }
+    ]
+
+
+@pytest.fixture
+def trace_dir(monkeypatch, tmp_path, scenario):
+    monkeypatch.setenv("LEDGERWIZARD_TRACE_DIR", str(tmp_path))
+    monkeypatch.setattr(workflow, "load_scenario", lambda name: scenario)
+    return tmp_path

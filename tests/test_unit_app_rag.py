@@ -4,194 +4,40 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from conftest import make_context, make_documents
-from test_unit_agentic import Model, answer, search
-from test_unit_rag import LONG, message
-from test_unit_rag import SCENARIO as RAG_SCENARIO
-from test_unit_rag import ranked as rag_ranked
-from ui_support import fake_streamlit, patch_ui, texts
+from rag_support import LONG, SCENARIO, Model, answer, message, ranked, search
+from ui_support import (
+    AGENTIC,
+    AGENTIC_LIVE,
+    AGENTIC_MOCK,
+    APP_SCENARIO,
+    LANGGRAPH,
+    LIVE_LABEL,
+    MCP_BACKEND,
+    MOCK_LABEL,
+    STANDARD,
+    app_ranked,
+    make_result,
+    patch_ui,
+    texts,
+)
 
 import app
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, langgraph_agentic
 from ledger_wizard.rag.agentic import AgentConfig
 from ledger_wizard.rag.citations import CitationCheck
-from ledger_wizard.rag.context import build_context
-from ledger_wizard.rag.generation import Citation, RagAnswer
-from ledger_wizard.rag.pipeline import GenerationInfo, RagResult
-from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult
-from ledger_wizard.retrieval.store import IndexStatus, SearchHit
+from ledger_wizard.retrieval.search import Retrieval, RetrievalResult
+from ledger_wizard.retrieval.store import IndexStatus
 from ledger_wizard.ui import answers as answers_ui
 from ledger_wizard.ui import common as common_ui
-from ledger_wizard.ui import rag as rag_ui
 
 pytestmark = pytest.mark.unit
-MOCK_LABEL, LIVE_LABEL = list(rag_ui.GENERATION_LABELS)
-STANDARD, AGENTIC, LANGGRAPH, MULTI_AGENT = list(rag_ui.PIPELINE_LABELS)
-AGENTIC_MOCK, AGENTIC_LIVE = list(rag_ui.AGENTIC_GENERATION_LABELS)
-LOCAL_BACKEND, MCP_BACKEND = list(rag_ui.BACKEND_LABELS)
-STATELESS, STATEFUL = list(rag_ui.MEMORY_LABELS)
-SCENARIO = SimpleNamespace(name="unit", title="T", description="", context=make_context(), documents=make_documents())
-
-
-def ranked(doc_index, rank, start=0, end=None, **kw):
-    d = SCENARIO.documents[doc_index]
-    end = len(d.text) if end is None else end
-    return RankedHit(
-        SearchHit(0.5, "unit", d.doc_id, d.doc_type, kw.pop("chunk", 0), start, end, d.text[start:end], 9),
-        rank=rank,
-        score=kw.pop("score", 0.03),
-        **kw,
-    )
-
-
-def make_result(
-    outcome="answered",
-    decided_by="model",
-    gen="mock",
-    problems=(),
-    error="",
-    hits=None,
-    budget=3000,
-    checks=None,
-    answer_text="EUR 1,000.00",
-):
-    hits = (
-        hits
-        if hits is not None
-        else [
-            ranked(0, 1, dense_rank=1, bm25_rank=2, rerank_score=2.5),
-            ranked(2, 2, dense_rank=2, bm25_rank=None, rerank_score=-1.0),
-        ]
-    )
-    retrieval = RetrievalResult("hybrid", True, hits, len(hits), {"retrieval": 12.0, "total": 12.0})
-    pack = build_context(hits, SCENARIO, budget)
-    status = outcome if outcome in ("answered", "insufficient_evidence", "conflicting_evidence") else "answered"
-    cid = pack.sources[0].chunk_id if pack.sources else "x"
-    answer = (
-        None
-        if outcome.endswith("failed")
-        else RagAnswer(
-            status=status, answer=answer_text, citations=[Citation(chunk_id=cid, quote="Total due: EUR 1,000.00")]
-        )
-    )
-    if checks is None:
-        checks = (
-            [
-                CitationCheck(
-                    cid, "Total due: EUR 1,000.00", not problems, problems[0] if problems else "", "D001", 120, 143
-                )
-            ]
-            if answer
-            else []
-        )
-    info = (
-        None
-        if decided_by == "pipeline" or gen is None
-        else GenerationInfo(
-            gen,
-            "extractive-mock" if gen == "mock" else "claude-haiku-5-5",
-            *((0, 0, 0.0) if gen == "mock" else (1500, 90, 0.000195)),
-            210.0,
-            "tool_use",
-        )
-    )
-    return RagResult(
-        question="What is due?",
-        scenario="unit",
-        mode="hybrid",
-        reranked=True,
-        outcome=outcome,
-        decided_by=decided_by,
-        answer=answer,
-        citations=checks,
-        citation_problems=list(problems),
-        retrieval=None if outcome == "retrieval_failed" else retrieval,
-        context=None if outcome == "retrieval_failed" else pack,
-        generation=info,
-        prompt_estimated_tokens=1234,
-        error=error,
-        timings_ms={"retrieval": 12.0, "generation": 210.0, "total": 225.0},
-    )
-
-
-@pytest.fixture
-def ui(monkeypatch):
-    st = fake_streamlit()
-    col = MagicMock(name="column")
-    st.columns.side_effect = lambda spec: [col] * spec
-    env = SimpleNamespace(
-        st=st,
-        col=col,
-        client=MagicMock(name="qdrant"),
-        status=IndexStatus("indexed", 3),
-        asked=[],
-        result=make_result(),
-        clicks=False,
-        method="Hybrid",
-        generation=MOCK_LABEL,
-        pipeline=STANDARD,
-        asked_agentic=[],
-        answer_with={},
-        backend=LOCAL_BACKEND,
-        memory=STATELESS,
-        boxes={"Rerank": True, "I": False},
-        question="What is due?",
-        numbers={"Final top-k": 5, "Candidate depth": 20, "Context budget (estimated tokens)": 3000},
-        model_cached=True,
-        reranker_cached=True,
-        load_error=None,
-    )
-    st.text_input.side_effect = lambda label, **kw: env.question
-    st.radio.side_effect = lambda label, options, **kw: {
-        "Retrieval method": env.method,
-        "Pipeline": env.pipeline,
-        "Retrieval backend": env.backend,
-        "Memory": env.memory,
-    }.get(label, env.generation)
-    st.checkbox.side_effect = lambda label, **kw: env.boxes[label.split()[0]]
-    st.button.side_effect = lambda label, **kw: env.clicks
-    col.number_input.side_effect = lambda label, **kw: env.numbers[label]
-
-    def status(c, e, sc, ch):
-        if isinstance(env.status, Exception):
-            raise env.status
-        return env.status
-
-    def fake_answer(pipeline, retrieval, scenario, question, **kw):
-        """Records each run with its retrieval settings spelled out; standard runs in ``asked``, the others in
-        ``asked_agentic``, unless the test installed its own stand-in for that pipeline in ``answer_with``."""
-        s = retrieval.settings
-        kw |= {"mode": s.mode, "top_k": s.top_k, "candidates": s.candidates, "reranker": retrieval.reranker}
-        kw["context_budget"] = kw["agent"].context_budget
-        if pipeline in env.answer_with:
-            return env.answer_with[pipeline](kw)
-        (env.asked if pipeline == "standard" else env.asked_agentic).append(
-            (retrieval.embedder, scenario.name, question, kw)
-        )
-        return env.result
-
-    def load_embedder():
-        if env.load_error:
-            raise env.load_error
-        return "EMBEDDER"
-
-    patch_ui(monkeypatch, st=st)
-    patch_ui(monkeypatch, get_qdrant=lambda: env.client)
-    patch_ui(monkeypatch, get_embedder=load_embedder)
-    patch_ui(monkeypatch, get_reranker=lambda: "RERANKER")
-    patch_ui(monkeypatch, is_model_cached=lambda: env.model_cached)
-    patch_ui(monkeypatch, is_reranker_cached=lambda: env.reranker_cached)
-    patch_ui(monkeypatch, index_status=status)
-
-    patch_ui(monkeypatch, answer=fake_answer)
-    return env
 
 
 SETTINGS = Settings(model="claude-haiku-5-5")
 
 
-def render(ui, click=False, scenario=SCENARIO):
+def render(ui, click=False, scenario=APP_SCENARIO):
     ui.clicks = click
     app.render_rag(scenario, SETTINGS)
     ui.clicks = False
@@ -361,7 +207,7 @@ def test_verified_mock_answer_shows_answer_citations_context_and_costs(ui):
     assert "> EUR 1,000.00" in texts(ui.st.markdown) and "**Question:** What is due?" in texts(ui.st.markdown)
     assert "not a language model; token counts and cost are 0" in texts(ui.st.info)
     assert "✅ D001 · chars 120–143 · “Total due: EUR 1,000.00”" in texts(ui.st.expander)
-    assert ui.st.code.call_args_list[0].args[0] == SCENARIO.documents[0].text
+    assert ui.st.code.call_args_list[0].args[0] == APP_SCENARIO.documents[0].text
     captions = texts(ui.st.caption)
     assert "Retrieval: hybrid + rerank · generation: mock `extractive-mock` · decided by: model" in captions
     assert "does not prove that every claim in the answer follows" in captions
@@ -448,10 +294,10 @@ def test_citation_of_an_unprovided_chunk_has_no_offsets(ui):
 
 def test_context_rows_show_inclusion_overlaps_and_skips():
     hits = [
-        ranked(2, 1, 0, 120, dense_rank=1),
-        ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
-        ranked(2, 3, 0, 110, chunk=2),
-        ranked(0, 4, dense_rank=4, rerank_score=1.23456),
+        app_ranked(2, 1, 0, 120, dense_rank=1),
+        app_ranked(2, 2, 100, 200, chunk=1, bm25_rank=1),
+        app_ranked(2, 3, 0, 110, chunk=2),
+        app_ranked(0, 4, dense_rank=4, rerank_score=1.23456),
     ]
     result = make_result(hits=hits, budget=80)
     rows = answers_ui.rag_context_rows(result)
@@ -481,7 +327,7 @@ def agentic_result(monkeypatch, model, results, gen="mock", agent=AgentConfig(co
     monkeypatch.setattr(agentic, "preflight", lambda *a, **k: None)
     return agentic.ask_agentic(
         Retrieval("qdrant", "embedder", "R"),
-        RAG_SCENARIO,
+        SCENARIO,
         "What is due?",
         agent=agent,
         generation=gen,
@@ -515,8 +361,8 @@ def test_agentic_live_consent_covers_all_calls(ui):
 
 
 def test_agentic_result_shows_the_search_timeline_evidence_and_usage(ui, monkeypatch):
-    s1, s2 = rag_ranked("D009", 100, 200, 1, chunk=1), rag_ranked("D009", 0, 130, 2, chunk=0)
-    inside, late = rag_ranked("D009", 110, 190, 1, chunk=5), rag_ranked("D009", 180, 300, 2, chunk=2)
+    s1, s2 = ranked("D009", 100, 200, 1, chunk=1), ranked("D009", 0, 130, 2, chunk=0)
+    inside, late = ranked("D009", 110, 190, 1, chunk=5), ranked("D009", 180, 300, 2, chunk=2)
     model = Model(
         message(search("rows")),
         message(search("rows")),
@@ -576,7 +422,7 @@ def test_agentic_failures_and_limits_are_never_shown_as_answers(ui, monkeypatch)
 
 
 def test_undelivered_excerpts_are_shown_apart_and_never_as_evidence(ui, monkeypatch):
-    s1 = rag_ranked("D009", 100, 200, 1, chunk=1)
+    s1 = ranked("D009", 100, 200, 1, chunk=1)
     model = Model(message(search("rows")), TimeoutError("slow"))
     result = agentic_result(monkeypatch, model, {"rows": [s1]})
     ui.pipeline, ui.generation = AGENTIC, AGENTIC_MOCK
@@ -595,7 +441,7 @@ def test_langgraph_pipeline_runs_ask_langgraph_and_shows_graph_events(ui, monkey
     agentic_result(monkeypatch, Model(), {})  # installs the stubbed retrieval
     result = langgraph_agentic.ask_langgraph(
         Retrieval("qdrant", "embedder"),
-        RAG_SCENARIO,
+        SCENARIO,
         "What is due?",
         generation="mock",
         settings=Settings(),
@@ -638,7 +484,7 @@ def test_mcp_backend_runs_langgraph_through_the_stdio_server(ui, monkeypatch):
     agentic_result(monkeypatch, Model(), {})
     result = langgraph_agentic.ask_langgraph(
         Retrieval("qdrant", "embedder"),
-        RAG_SCENARIO,
+        SCENARIO,
         "What is due?",
         generation="mock",
         settings=Settings(),

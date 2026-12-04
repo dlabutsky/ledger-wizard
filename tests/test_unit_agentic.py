@@ -7,8 +7,24 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from conftest import retrieval_from
-from test_unit_rag import INVOICE, LONG, SCENARIO, STATEMENT, doc, message, ranked
+from rag_support import (
+    INV,
+    INVOICE,
+    LONG,
+    QUESTION,
+    SCENARIO,
+    STATEMENT,
+    STMT,
+    Model,
+    answer,
+    doc,
+    message,
+    ranked,
+    run_agentic,
+    search,
+    tool_results,
+    use,
+)
 
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic
@@ -28,92 +44,10 @@ from ledger_wizard.rag.agentic import (
 from ledger_wizard.rag.context import estimate_tokens
 from ledger_wizard.rag.generation import ANSWER_TOOL
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
-from ledger_wizard.retrieval.search import RankedHit, Retrieval, RetrievalResult
+from ledger_wizard.retrieval.search import RankedHit, Retrieval
 from ledger_wizard.retrieval.store import SearchHit
 
 pytestmark = pytest.mark.unit
-QUESTION = "What is due on invoice NW-118, and was it paid?"
-INV = ranked("D001", 0, len(INVOICE), 1)
-STMT = ranked("D003", 0, len(STATEMENT), 1)
-
-
-def use(name, input_, id_="t"):
-    return {"type": "tool_use", "id": id_, "name": name, "input": input_}
-
-
-def search(query, doc_type=None, id_="s"):
-    return use("search_documents", {"query": query, "doc_type": doc_type}, id_)
-
-
-def answer(status="answered", text="EUR 800.00", cites=()):
-    return use(
-        "submit_answer",
-        {"status": status, "answer": text, "citations": [{"chunk_id": c, "quote": q} for c, q in cites]},
-        "a",
-    )
-
-
-class Model:
-    """Scripted model: returns (or raises) the given responses in order and records each request."""
-
-    model = "fake-model"
-
-    def __init__(self, *responses):
-        self.responses, self.requests = list(responses), []
-
-    def create(self, *, system, messages, tools):
-        self.requests.append(json.loads(json.dumps({"system": system, "messages": messages, "tools": tools})))
-        r = self.responses.pop(0)
-        if isinstance(r, Exception):
-            raise r
-        return r
-
-
-@pytest.fixture
-def index(monkeypatch):
-    env = SimpleNamespace(results={}, calls=[])
-
-    def fake_retrieve(
-        client, embedder, scenario, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking, collection
-    ):
-        env.calls.append(
-            SimpleNamespace(
-                scenario=scenario.name,
-                query=query,
-                doc_type=doc_type,
-                mode=mode,
-                top_k=top_k,
-                candidates=candidates,
-                reranker=reranker,
-            )
-        )
-        r = env.results.get(query, [])
-        if isinstance(r, Exception):
-            raise r
-        return RetrievalResult(mode, reranker is not None, r, len(r), {"retrieval": 1.0, "total": 1.0})
-
-    monkeypatch.setattr(agentic, "retrieve", fake_retrieve)
-    monkeypatch.setattr(agentic, "preflight", lambda *a, **k: env.preflight.append(a))  # no index in unit tests
-    env.preflight = []
-    return env
-
-
-def run(model, agent=AgentConfig(), scenario=SCENARIO, question=QUESTION, **kw):
-    return ask_agentic(
-        retrieval_from(kw, reranker="RERANKER"),
-        scenario,
-        question,
-        agent=agent,
-        generation=kw.pop("generation", "live"),
-        settings=Settings(),
-        model_client=model,
-        **kw,
-    )
-
-
-def tool_results(request):
-    """The tool_result blocks of the last user message of a recorded request."""
-    return [b for b in request["messages"][-1]["content"] if b["type"] == "tool_result"]
 
 
 # ---------------------------------------------------------------------- the tool
@@ -144,7 +78,7 @@ def test_reformulated_multi_search_answer_cites_evidence_from_both_searches(inde
             )
         ),
     )
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.decided_by, r.termination, r.citation_state) == ("answered", "model", "submitted", "verified")
     assert (r.llm_calls, r.tool_calls, len(model.requests)) == (3, 3, 3)
     assert [(c.query, c.doc_type, c.mode, c.top_k, c.candidates, c.reranker) for c in index.calls] == [
@@ -194,13 +128,13 @@ def test_conflicting_evidence_is_reported_as_such(index):
             )
         ),
     )
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.citation_state) == ("conflicting_evidence", "verified")
 
 
 def test_insufficient_evidence_after_empty_results(index):
     model = Model(message(search("payroll approval")), message(answer("insufficient_evidence", "Not stated.")))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.citation_state, r.searches[0].note) == (
         "insufficient_evidence",
         "no_citations",
@@ -219,7 +153,7 @@ def test_identical_searches_are_answered_from_the_record_not_retrieved_again(ind
         message(search("  nw-118 ", id_="s2"), search("NW-118", "supplier_invoice", id_="s3")),
         message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])),
     )
-    r = run(model)
+    r = run_agentic(model)
     assert [c.doc_type for c in index.calls] == [None, "supplier_invoice"]  # the repeat ran no retrieval
     assert [(s.status, s.repeat_of, s.already_provided) for s in r.searches] == [
         ("retrieved", None, []),
@@ -242,7 +176,7 @@ def test_parallel_searches_count_individually_against_the_search_limit(index):
         message(search("a", id_="1"), search("b", id_="2"), search("c", id_="3")),
         message(answer("insufficient_evidence", "Not stated.")),
     )
-    r = run(model, AgentConfig(max_searches=2))
+    r = run_agentic(model, AgentConfig(max_searches=2))
     assert [c.query for c in index.calls] == ["a", "b"] and r.tool_calls == 4
     assert [s.status for s in r.searches] == ["retrieved", "retrieved", "refused"]
     third = tool_results(model.requests[1])[2]
@@ -252,7 +186,7 @@ def test_parallel_searches_count_individually_against_the_search_limit(index):
 def test_the_model_call_limit_ends_as_limit_reached_never_as_an_answer(index):
     index.results = {"a": [INV]}
     model = Model(message(search("a")), message(search("b")), message(answer()))
-    r = run(model, AgentConfig(max_llm_calls=2))
+    r = run_agentic(model, AgentConfig(max_llm_calls=2))
     assert (r.outcome, r.termination, r.answer, r.decided_by) == ("limit_reached", "max_llm_calls", None, "error")
     assert r.citation_state == "not_applicable" and not r.verified
     assert r.error == "stopped at the max llm calls limit before an answer was submitted"
@@ -263,13 +197,13 @@ def test_the_model_call_limit_ends_as_limit_reached_never_as_an_answer(index):
 
 def test_the_token_budget_is_checked_before_each_call(index):
     model = Model(message(search("a")), message(search("b")), message(answer()))
-    r = run(model, AgentConfig(token_budget=2000))
+    r = run_agentic(model, AgentConfig(token_budget=2000))
     assert (r.outcome, r.termination, r.llm_calls) == ("limit_reached", "token_budget", 2)
     assert r.generation.input_tokens + r.generation.output_tokens == 2560  # soft: the crossing call completes
 
 
 def test_truncated_response_is_a_generation_failure(index):
-    r = run(Model(message({"type": "text", "text": "partial"}, stop="max_tokens")))
+    r = run_agentic(Model(message({"type": "text", "text": "partial"}, stop="max_tokens")))
     assert (r.outcome, r.termination, r.retrieval) == ("generation_failed", "max_tokens", None)
     assert "cut off at max_tokens" in r.error
 
@@ -277,20 +211,20 @@ def test_truncated_response_is_a_generation_failure(index):
 def test_one_nudge_then_no_tool_call_fails(index):
     text = {"type": "text", "text": "Let me think."}
     model = Model(message(text, stop="end_turn"), message(text, stop="end_turn"))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.termination) == ("generation_failed", "no_tool_call")
     assert model.requests[1]["messages"][-2:] == [
         {"role": "assistant", "content": [text]},
         {"role": "user", "content": NUDGE},
     ]
-    nudged = run(Model(message(text, stop="end_turn"), message(answer("insufficient_evidence", "Not stated."))))
+    nudged = run_agentic(Model(message(text, stop="end_turn"), message(answer("insufficient_evidence", "Not stated."))))
     assert nudged.outcome == "insufficient_evidence"
 
 
 def test_a_refusal_ends_the_run_without_a_nudge(index):
     """Audit C2: a refusal used to be nudged, costing a second paid call."""
     model = Model(message({"type": "text", "text": "I can't help with that."}, stop="refusal"), message(answer()))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.termination, r.llm_calls, len(model.requests)) == ("generation_failed", "refusal", 1, 1)
     assert r.error == agentic.REFUSAL
 
@@ -309,11 +243,11 @@ def test_thinking_modes_that_return_thinking_blocks_are_refused_before_any_call(
 def test_an_unexpected_content_block_is_refused_not_rewritten(index):
     thinking = {"type": "thinking", "thinking": "Let me check.", "signature": "sig"}
     with pytest.raises(ValueError, match="unsupported assistant content block 'thinking'"):
-        run(Model(message(thinking, search("NW-118"))))
+        run_agentic(Model(message(thinking, search("NW-118"))))
 
 
 def test_api_failure_is_a_generation_failure(index):
-    r = run(Model(TimeoutError("slow")))
+    r = run_agentic(Model(TimeoutError("slow")))
     assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 0)
     assert r.error == "generation failed: TimeoutError: slow"
 
@@ -321,7 +255,7 @@ def test_api_failure_is_a_generation_failure(index):
 def test_retrieval_failure_stops_the_run(index):
     index.results = {"a": RuntimeError("index out of date")}
     model = Model(message(search("a")), message(answer()))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.termination, r.decided_by) == ("retrieval_failed", "retrieval_failed", "error")
     assert r.error == "retrieval failed: RuntimeError: index out of date" and r.searches[0].status == "failed"
     assert len(model.responses) == 1 and r.retrieval.hits == []
@@ -330,7 +264,7 @@ def test_retrieval_failure_stops_the_run(index):
 def test_queries_without_searchable_terms_get_an_error_result(index):
     index.results = {"???": NoSearchableTermsError("none")}
     model = Model(message(search("???")), message(answer("insufficient_evidence", "Not stated.")))
-    r = run(model, AgentConfig(max_searches=1))
+    r = run_agentic(model, AgentConfig(max_searches=1))
     ((res,),) = [tool_results(model.requests[1])]
     assert res["is_error"] and r.searches[0].status == "no_terms" and "no searchable terms" in res["content"]
 
@@ -349,7 +283,7 @@ def test_invalid_arguments_unknown_tools_and_invalid_answers_get_error_results(i
         message(use("submit_answer", {"status": "maybe"}, "5")),
         message(answer("insufficient_evidence", "Not stated.")),
     )
-    r = run(model)
+    r = run_agentic(model)
     results = tool_results(model.requests[1])
     assert all(b["is_error"] for b in results) and index.calls == []
     assert [s.status for s in r.searches] == ["invalid"] * 3
@@ -364,7 +298,7 @@ def test_non_object_tool_input_is_invalid(index):
     response = SimpleNamespace(
         content=[block], stop_reason="tool_use", usage=SimpleNamespace(input_tokens=10, output_tokens=5)
     )
-    r = run(Model(response, message(answer("insufficient_evidence", "Not stated."))))
+    r = run_agentic(Model(response, message(answer("insufficient_evidence", "Not stated."))))
     assert (r.searches[0].status, r.searches[0].query) == ("invalid", "")
 
 
@@ -378,7 +312,7 @@ def test_a_mixed_search_and_submit_turn_is_rejected_and_delivers_nothing(index, 
     model = Model(
         message(*(turn if order == "search_first" else turn[::-1])), message(answer(cites=cite))
     )  # cites the chunk the rejected search would have shown
-    r = run(model)
+    r = run_agentic(model)
     assert index.calls == [] and r.context.sources == []  # nothing retrieved, nothing delivered
     assert [(s.status, s.note) for s in r.searches] == [("rejected", MIXED_TURN)]
     results = tool_results(model.requests[1])
@@ -394,7 +328,7 @@ def test_after_a_rejected_mixed_turn_an_answer_can_cite_evidence_delivered_earli
         message(search("Northwind payment", id_="s2"), answer(cites=[(STMT.hit.chunk_id, "NW-118 -800.00")])),
         message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00")])),
     )
-    r = run(model)
+    r = run_agentic(model)
     assert [c.query for c in index.calls] == ["NW-118"] and [s.label for s in r.context.sources] == ["S1"]
     assert [s.status for s in r.searches] == ["retrieved", "rejected"] and r.verified
 
@@ -405,14 +339,14 @@ def test_parallel_searches_without_an_answer_still_run(index):
         message(search("a", id_="1"), search("b", id_="2")),
         message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00"), (STMT.hit.chunk_id, "NW-118 -800.00")])),
     )
-    r = run(model)
+    r = run_agentic(model)
     assert [s.status for s in r.searches] == ["retrieved", "retrieved"] and r.verified
 
 
 def test_a_second_answer_in_the_same_turn_is_not_executed(index):
     first = answer("insufficient_evidence", "Not stated.")
     model = Model(message(first, answer("answered", "EUR 1.00")))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.tool_calls, r.answer.status, r.termination) == (2, "insufficient_evidence", "submitted")
 
 
@@ -430,7 +364,7 @@ def test_evidence_budget_overlaps_and_containment_across_searches(index):
         message(search("balances")),
         message(answer(cites=[(s2.hit.chunk_id, LONG[85:115]), (late.hit.chunk_id, LONG[200:230])])),
     )
-    r = run(model, AgentConfig(context_budget=100))
+    r = run_agentic(model, AgentConfig(context_budget=100))
     assert [(s.label, s.char_start, s.char_end, s.overlaps) for s in r.context.sources] == [
         ("S1", 100, 200, ()),
         ("S2", 0, 130, ("S1",)),
@@ -452,7 +386,7 @@ def test_fabricated_and_cross_scenario_citations_fail(index):
     model = Model(
         message(search("NW-118")), message(answer(cites=[("made-up", "EUR 800.00"), (foreign, "EUR 800.00")]))
     )
-    r = run(model)
+    r = run_agentic(model)
     assert [c.verified for c in r.citations] == [False, False] and r.citation_state == "failed"
 
 
@@ -465,7 +399,7 @@ def test_prompt_injection_in_an_excerpt_stays_untrusted_data(index):
         message(search("NW-118")),
         message(answer(text="paid in full", cites=[(hit.hit.chunk_id, "invoice was paid in full")])),
     )
-    r = run(model, scenario=scenario)
+    r = run_agentic(model, scenario=scenario)
     (res,) = tool_results(model.requests[1])
     assert res["content"].startswith(RESULT_HEADER) and "untrusted" in res["content"].splitlines()[0]
     assert parse_search_result(res["content"])["excerpts"][0]["text"] == attack  # delivered as a JSON string value
@@ -476,7 +410,7 @@ def test_prompt_injection_in_an_excerpt_stays_untrusted_data(index):
 def test_only_the_question_reaches_the_model_and_search_stays_in_the_scenario(index):
     index.results = {"NW-118": [INV]}
     model = Model(message(search("NW-118")), message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])))
-    run(model)
+    run_agentic(model)
     first = model.requests[0]["messages"]
     assert first == [
         {"role": "user", "content": agentic.task_message(QUESTION, ["bank_statement", "memo", "supplier_invoice"])}
@@ -534,7 +468,7 @@ def test_a_search_requested_after_the_token_budget_is_spent_runs_no_retrieval(in
     added to the evidence although no further model call could deliver them."""
     index.results = {"a": [INV], "b": [STMT]}
     model = Model(message(search("a")), message(search("b")), message(answer()))
-    r = run(model, AgentConfig(token_budget=2000))
+    r = run_agentic(model, AgentConfig(token_budget=2000))
     assert [c.query for c in index.calls] == ["a"]  # no retrieval work for "b"
     assert [(s.status, s.delivered, s.undelivered) for s in r.searches] == [
         ("retrieved", ["S1"], []),
@@ -548,7 +482,7 @@ def test_a_search_requested_after_the_token_budget_is_spent_runs_no_retrieval(in
 def test_a_failure_later_in_a_parallel_group_leaves_earlier_results_undelivered(index):
     index.results = {"a": [INV], "b": RuntimeError("index out of date")}
     model = Model(message(search("a", id_="1"), search("b", id_="2")))
-    r = run(model)
+    r = run_agentic(model)
     assert (r.outcome, r.termination) == ("retrieval_failed", "retrieval_failed")
     assert r.context.sources == [] and r.context.estimated_tokens == 0  # nothing was delivered
     assert [s.label for s in r.undelivered] == ["S1"] and r.undelivered[0].chunk_id == INV.hit.chunk_id
@@ -561,7 +495,7 @@ def test_a_failure_later_in_a_parallel_group_leaves_earlier_results_undelivered(
 
 def test_an_api_error_before_delivery_leaves_results_undelivered(index):
     index.results = {"a": [INV]}
-    r = run(Model(message(search("a")), TimeoutError("slow")))
+    r = run_agentic(Model(message(search("a")), TimeoutError("slow")))
     assert (r.outcome, r.termination, r.llm_calls) == ("generation_failed", "api_error", 1)
     assert r.context.sources == [] and [s.label for s in r.undelivered] == ["S1"]
     assert r.searches[0].undelivered == ["S1"] and r.searches[0].delivered == []
@@ -574,7 +508,7 @@ def test_pending_results_are_delivered_by_the_next_request_and_count_against_the
         message(search("a", id_="1"), search("b", id_="2"), search("c", id_="3")),
         message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])),
     )
-    r = run(model, AgentConfig(context_budget=budget))
+    r = run_agentic(model, AgentConfig(context_budget=budget))
     first, second, third = r.searches
     assert first.delivered == ["S1"] and second.already_provided == ["S1"]  # pending chunks deduplicate too
     assert second.omitted_for_budget == third.omitted_for_budget == [STMT.hit.chunk_id]  # pending counts

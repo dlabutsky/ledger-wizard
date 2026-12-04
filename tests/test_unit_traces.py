@@ -6,12 +6,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import good_proposal_dict, submit_script
+from ui_support import fake_streamlit, patch_ui, texts
 
-from ledger_wizard import traces
+import app
+from ledger_wizard import replay as replay_cli
+from ledger_wizard import traces, workflow
+from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.agent.loop import AgentRun, ModelCallRecord, ToolCallRecord
 from ledger_wizard.agent.prompts import SYSTEM_PROMPT
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, get_accounting_context
 from ledger_wizard.config import Settings
+from ledger_wizard.traces import recorded_trace_manifest, snapshot_differences
 
 pytestmark = pytest.mark.unit
 
@@ -297,3 +303,79 @@ def test_replay_status_requires_compatible_inputs_and_identical_results(compatib
         differences=differences,
     )
     assert rep.status == status and rep.exact is (status == "exact")
+
+
+def test_snapshot_differences_name_each_changed_path():
+    assert snapshot_differences({"a": 1, "b": [1, 2], "c": {"x": 1}}, {"a": 1, "b": [1, 3], "d": 2}) == [
+        "b[1]: 2 != 3",
+        "c: missing in the replay",
+        "d: added in the replay",
+    ]
+    assert snapshot_differences([1], [1, 2]) == ["final result: [1] != [1, 2]"]
+    assert snapshot_differences({"a": 1}, {"a": 1}) == []
+
+
+def test_a_changed_financial_result_is_detected_with_unchanged_tool_calls(trace_dir):
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
+    trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
+    assert trace["format"] == 2 and trace["final_result"]["ledger_status"] == "complete"
+    assert trace["manifest"]["report"]["kind"] == "accounting_trace" and trace["final_result"]["posted_entries"]
+    replay = workflow.replay_trace(Path(live.trace_path)).replay
+    assert (replay.final_result, replay.status, replay.provenance["status"]) == (
+        "identical",
+        "exact",
+        "verified_compatible",
+    )
+    code = next(iter(trace["final_result"]["balances"]))
+    trace["final_result"]["balances"][code] = "123.45"  # e.g. a changed posting rule changed a balance
+    Path(live.trace_path).write_text(json.dumps(trace), encoding="utf-8")
+    replay = workflow.replay_trace(Path(live.trace_path)).replay
+    assert replay.differences == [] and replay.final_result == "different" and replay.status == "not_reproduced"
+    assert replay.final_result_differences[0].startswith(f"balances.{code}: '123.45' != ")
+
+
+def test_historical_traces_keep_their_guarantees_and_report_no_snapshot(trace_dir):
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
+    trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
+    old = {k: v for k, v in trace.items() if k not in ("final_result", "manifest")} | {"format": 1}
+    Path(live.trace_path).write_text(json.dumps(old), encoding="utf-8")
+    replay = workflow.replay_trace(Path(live.trace_path)).replay
+    assert (replay.status, replay.final_result, replay.final_result_differences) == ("exact", "unavailable", [])
+    assert replay.provenance["recorded_manifest"] == "derived from legacy report fields"
+    assert recorded_trace_manifest(old)["recorded"]["model"]["generation"] == "live"
+    assert recorded_trace_manifest(trace) == trace["manifest"]
+    with pytest.raises(ValueError, match="unsupported trace format 9"):
+        Path(live.trace_path).write_text(json.dumps(old | {"format": 9}), encoding="utf-8")
+        traces.load_trace(Path(live.trace_path))
+
+
+def test_a_format_2_trace_without_its_snapshot_is_a_difference(trace_dir, capsys, monkeypatch):
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
+    trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
+    trace["final_result"] = None
+    Path(live.trace_path).write_text(json.dumps(trace), encoding="utf-8")
+    result = workflow.replay_trace(Path(live.trace_path))
+    rep = result.replay
+    assert (rep.final_result, rep.status, rep.differences) == ("missing", "not_reproduced", [])
+    assert rep.final_result_differences == ["final_result: missing from a format-2 trace"]
+    assert (
+        "manifest" in trace
+        and trace["manifest"]["recorded"]["model"]["inference"]["configured_sdk_max_retries"] == "sdk_default"
+    )
+    st = fake_streamlit()
+    patch_ui(monkeypatch, st=st)
+    app.render_trace_info(result)
+    assert "snapshot this trace format requires is missing" in texts(st.caption)
+    assert replay_cli.FINAL_RESULT["missing"].startswith("MISSING")

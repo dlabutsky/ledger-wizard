@@ -20,17 +20,48 @@ is labelled *provisional*.
 ## Architecture
 
 ```mermaid
-graph LR
-  D[documents + accounting context] --> A[bounded agent loop<br/>3 strict tools]
-  A <--> M[Claude, or a scripted stand-in]
-  A --> V[deterministic validation] --> S[provisional ledger, statements,<br/>bank reconciliation]
-  D --> I[chunk, embed, index: Qdrant] --> R[dense / BM25 / hybrid + rerank]
-  R --> Q[RAG pipelines: standard, native agentic,<br/>LangGraph, multi-agent review]
-  R -. stdio .-> P[MCP server] -.-> Q
-  Q --> C[citation checks against delivered evidence]
-  S & C --> UI[Streamlit app]
-  A & Q --> E[recording, replay, parity,<br/>usage, tracing]
+flowchart TB
+  DOCS[("Scenario documents and accounting context")]:::store
+  subgraph ACC["Accounting agent"]
+    LOOP["Bounded agent loop<br/>3 strict tools"]:::det --> VAL["Deterministic validation<br/>sets every status"]:::det
+    VAL --> BOOKS["Provisional ledger, statements,<br/>bank reconciliation"]:::det
+  end
+  subgraph RET["Retrieval"]
+    IDX["Chunk, embed, index"]:::det --> QD[("Qdrant")]:::store
+    QD --> SRCH["Dense + BM25, RRF,<br/>cross-encoder rerank"]:::det
+  end
+  LLM(["Claude: proposes entries,<br/>writes searches, answers"]):::llm
+  subgraph QA["Question answering"]
+    RAG["RAG pipelines: standard, agentic,<br/>LangGraph, multi-agent review"]:::det --> CIT["Citation checks against<br/>delivered evidence"]:::det
+    RAG --> SQL[("Conversation threads:<br/>SQLite checkpoints")]:::store
+  end
+  MCP[["MCP retrieval server<br/>stdio subprocess"]]:::ext
+  UI["Streamlit app: app.py + ui/"]:::ui
+  EVAL["Recording, replay, parity,<br/>usage, tracing"]:::det
+  OUT[("Reports, traces, spans<br/>~/.ledgerwizard")]:::store
+  DOCS --> LOOP
+  DOCS --> IDX
+  LOOP <--> LLM
+  LLM <--> RAG
+  SRCH --> RAG
+  SRCH -. "same code,<br/>separate process" .-> MCP
+  MCP -. "validated results" .-> RAG
+  BOOKS --> UI
+  CIT --> UI
+  LOOP -. "every model call" .-> EVAL
+  RAG -. "every model call" .-> EVAL
+  EVAL --> OUT
+  classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
+  classDef det fill:#dbeafe,stroke:#2563eb,color:#0b1f4d
+  classDef store fill:#dcfce7,stroke:#16a34a,color:#052e16
+  classDef ext fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-dasharray:5 3
+  classDef ui fill:#f3f4f6,stroke:#6b7280,color:#111827
 ```
+
+Purple: the model decides. Blue: deterministic code (every status, posting and publication decision). Green:
+persistent state. Orange, dashed: a separate process. Standalone SVG:
+[docs/diagrams/architecture.svg](docs/diagrams/architecture.svg). The
+[architecture guide](docs/ARCHITECTURE_GUIDE.md) walks through each part with one diagram per topic.
 
 Layering rules (they held in an import scan by the independent audit): `domain` ← `accounting` ← `agent` ←
 `workflow` ← `ui` ← `app.py`; `retrieval` never imports accounting or the agent; `rag` never imports the accounting engine;

@@ -1,6 +1,6 @@
 # Standard RAG: grounded, cited answers and evaluation
 
-The fixed retrieve → context → one generation call → citation check pipeline, its evaluation runner, and the Checkpoint 8.1 live baseline. Moved from the README.
+The fixed retrieve → context → one generation call → citation check pipeline, its evaluation runner, and the 2026-12-01 live baseline.
 
 
 The **💬 Ask documents (RAG)** tab answers a question from the selected scenario's indexed documents:
@@ -22,12 +22,12 @@ question ─► retrieve (default: hybrid + rerank, 20 candidates, top-5) ─►
     estimate, not a token count and not a hard model limit (Claude's tokenizer is not available offline).
   - **Estimated request size:** the same estimate over the whole request (system prompt, tool schema, question,
     sources), shown for orientation.
-  - **Actual usage:** the exact input and output tokens from the API response. In the 8.1 live run, actual input
+  - **Actual usage:** the exact input and output tokens from the API response. In the live baseline run, actual input
     tokens were **1.44–1.56×** the estimated request size. That ratio includes how the tool schema is rendered
     and the provider's overhead, so it does not measure how accurate the source-text estimate alone is.
 - **Untrusted sources:** the instructions are in the system prompt; the question and the sources are in the user
   message, and the sources are a JSON array labelled as untrusted data. This keeps document text structurally
-  apart from the instructions, but it does not prevent prompt injection; see [prompt-injection boundaries](EVALUATION_METHODOLOGY.md#prompt-injection-what-the-controls-do-and-do-not-do).
+  apart from the instructions, but it does not prevent prompt injection; see [prompt-injection boundaries](LIMITATIONS.md#prompt-injection).
 - **Structured answer:** a strict `submit_answer` tool with `status` (`answered`, `insufficient_evidence`,
   `conflicting_evidence`), `answer` and `citations` (`chunk_id`, verbatim `quote`). It reuses the agent's
   Anthropic client and settings: the cheapest Haiku, thinking disabled, effort low, `max_tokens` from `.env`. The
@@ -94,9 +94,10 @@ uv run ledger-wizard-rag-eval revalidate ~/.ledgerwizard/rag_eval/<report>.json
   outcome, answer and citation verdicts. Changes outside that, such as documents that were not in the supplied
   context, inference settings (model, `max_tokens`, thinking, effort, timeouts), SDK or provider-side model versions,
   may leave the verdict unchanged. The report records the settings and hashes, but replay does not compare them.
-  Comprehensive provenance verification is deferred to the Evals and Observability checkpoint.
+  Provenance manifests, which record and compare these facts, are described in
+  [EVALS_OBSERVABILITY.md](EVALS_OBSERVABILITY.md#provenance-manifests-provenancepy).
 
-**Live baseline (Checkpoint 8.1, before the review fixes; report kept outside Git).** One run of each question with
+**Live baseline (2026-12-01, before the review fixes; report kept outside Git).** One run of each question with
 `claude-haiku-5-5` (thinking disabled, effort low), hybrid + rerank, 20 candidates, top-5, budget 3,000.
 Replaying that report after the fixes reproduces all 15 questions exactly.
 

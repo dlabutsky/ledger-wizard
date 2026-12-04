@@ -1,6 +1,6 @@
 # LangChain and LangGraph Agentic RAG
 
-The framework-based implementation of the same agent (Checkpoint 10), its offline parity verification and the minimal live verification (10.2). Moved from the README.
+The framework-based implementation of the same agent, its offline parity verification and the minimal live verification.
 
 
 The native loop in `rag/agentic.py` stays the reference. `rag/langgraph_agentic.py` implements the same agent with
@@ -61,7 +61,7 @@ graph TD
   - pending vs delivered evidence;
   - stopping before a further call once a limit is reached.
 
-  This checkpoint uses explicit `StateGraph` orchestration and does not install the `langchain` package.
+  The implementation uses explicit `StateGraph` orchestration and does not install the `langchain` package.
 - **Model settings:** `ChatAnthropic` with the project's Haiku settings: thinking disabled, effort low
   (`output_config`), `max_tokens` 2048, 60 s timeout, `RAG_MAX_RETRIES` (0). The tool schemas and system prompt reach
   the request unchanged. Every request is checked against the expected options, so a dropped or changed option
@@ -81,11 +81,11 @@ graph TD
   (`invalid_tool_call`). No call of that turn runs, including any valid ones. The response's usage is still
   counted, and evidence its request carried still counts as delivered. The native loop is unchanged; it reads the
   SDK's tool-use blocks directly.
-- **Request payload contract (10.3):** a request may carry only `system`, `messages`, `tools` and the expected
+- **Request payload contract:** a request may carry only `system`, `messages`, `tools` and the expected
   inference options. Any other field (`temperature`, `metadata`, `tool_choice`, `stop_sequences`, ...) is refused
   before either transport sends anything. Otherwise ChatAnthropic's own transport would send it while a project
   `ModelClient` silently dropped it.
-- **Retrieval preflight (10.3):** both agentic pipelines check the retrieval settings and the scenario's index
+- **Retrieval preflight:** both agentic pipelines check the retrieval settings and the scenario's index
   (present, compatible, fresh) before the first model call, without running a query; LangGraph does it before the
   graph starts. A failure returns `retrieval_failed` with no model call. Every search still repeats the index
   checks. In evaluation, such an infrastructure failure, an API error or a model-integration failure stops the run
@@ -127,13 +127,13 @@ graph TD
     - usage and stop reason;
     - the 60 s timeout and that a failure is not retried;
     - delivered evidence and citation checks.
-  - **Verified live in Checkpoint 10.2 (below):** both paths, once each per question, against the real API.
+  - **Verified live (below):** both paths, once each per question, against the real API.
 - The native replay contract is unchanged: all four live reports still replay 60/60 exact.
 - Unit tests run every graph path through both pipelines with the same script and require identical behaviour.
 - Framework-based orchestration made the control flow visible and inspectable. It added three dependencies plus 15
   transitive packages, a second request serialization, and an adapter layer. It does not improve answer accuracy.
 
-**Live verification (Checkpoint 10.2, one authorized run per question; reports outside Git).** All three runs used
+**Live verification (2026-12-02, one authorized run per question; reports outside Git).** All three runs used
 `claude-haiku-5-5` with thinking disabled, effort low, `max_tokens` 2048, a 60 s timeout and no retries. Retrieval
 was hybrid + rerank with 20 candidates, and the limits were 6 calls, 5 retrievals, 30,000 tokens and a 3,000-token
 evidence budget per question.

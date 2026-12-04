@@ -1,6 +1,6 @@
 # Model Context Protocol (MCP): retrieval as a separate server
 
-Checkpoint 11 puts LedgerWizard's existing document retrieval behind a genuine MCP server and connects the LangGraph
+LedgerWizard puts its existing document retrieval behind a genuine MCP server and connects the LangGraph
 Agentic RAG pipeline to it through the official Python SDK's client. MCP here is an alternative **retrieval
 transport**, not a fourth RAG algorithm. Local, in-process retrieval stays the default.
 
@@ -127,11 +127,11 @@ zero model calls):
 - **Scenario identity:** the scenario resource names the expected scenario, with its document types, and so does
   the readiness resource.
 - **Readiness:** the server reports itself ready.
-- **The run matches the backend (12.1):** before any model call, `ask_langgraph` and `ask_in_thread` compare the
+- **The run matches the backend:** before any model call, `ask_langgraph` and `ask_in_thread` compare the
   retrieval configuration the run reports (mode, top-k, candidates, RRF k, reranker) with the configuration the
   backend serves (`McpRetrieval.expected`), and refuse custom chunking or collections. A backend set up for top-k 1
   can never answer a run that advertises top-k 5. The `ask` CLI derives the run from the same configuration.
-- **Host exceptions (12.1):** an exception the host raises inside `with McpRetrieval(...)` propagates unchanged
+- **Host exceptions:** an exception the host raises inside `with McpRetrieval(...)` propagates unchanged
   (no `ExceptionGroup` from the SDK's task group). A cleanup failure is attached to it as a note, or raised on its
   own when there was no host error; the server process still ends (stdio test).
 
@@ -223,7 +223,7 @@ or `claude mcp add --transport stdio ledgerwizard -- uv --directory <PATH_TO_REP
 - **None of LedgerWizard's agent loop is involved.** There are no execution budgets, no pending/delivered evidence
   accounting and no citation checks. The host gets raw, scenario-scoped search results with their source
   identity.
-- **Not done at this checkpoint:** no external-host model call was made.
+- **Not done:** no external-host model call was made.
 
 ## Verified results (offline, no API calls)
 
@@ -247,7 +247,7 @@ or `claude mcp add --transport stdio ledgerwizard -- uv --directory <PATH_TO_REP
   - a server that cannot start means zero model calls.
 - **Real-model smoke test:** the real `python -m ledger_wizard.mcp_retrieval serve`, with the cached BGE and
   cross-encoder models, returns exactly the local results. A LangGraph run behaves the same through it.
-- **Recorded live responses** (Checkpoint 9.1 Agentic RAG, replayed through LangGraph with local vs MCP
+- **Recorded live responses** (the 2026-12-01 agentic RAG runs, replayed through LangGraph with local vs MCP
   retrieval, real models, outbound network blocked):
 
   | Question (top-k) | Behaviour identical | Model requests identical | Answer as recorded |
@@ -265,7 +265,7 @@ or `claude mcp add --transport stdio ledgerwizard -- uv --directory <PATH_TO_REP
 
   This shows the transport is behaviour-preserving on these questions. It says nothing about accuracy.
 
-**Checkpoint 11.1 (review corrections), verified offline:**
+**Review corrections, verified offline:**
 - **Lifecycle:** no lifecycle defect was found in the normal paths. The one gap, an interrupted connection
   leaving the helper thread open, is fixed.
 - **Tests:** all genuine stdio tests (12, including the four cleanup cases) and the real-model smoke test pass.

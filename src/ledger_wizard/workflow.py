@@ -37,6 +37,7 @@ from ledger_wizard.agent.tools import Toolbox
 from ledger_wizard.config import Settings
 from ledger_wizard.domain import EntryStatus, Proposal, SourceDocument, ValidationReport
 from ledger_wizard.ingestion import SCENARIOS_DIR, Scenario, load_scenario
+from ledger_wizard.provenance import compare_manifests
 from ledger_wizard.traces import (
     ReplayReport,
     build_trace,
@@ -51,7 +52,6 @@ from ledger_wizard.traces import (
     snapshot_differences,
     trace_manifest,
 )
-from ledger_wizard.provenance import compare_manifests
 
 LedgerStatus = Literal["complete", "partial", "incomplete", "unavailable"]
 

@@ -14,8 +14,8 @@ from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, cli, evaluation, pipeline
 from ledger_wizard.rag.evaluation import (
     Question,
-    ReplayClient,
     RecordingClient,
+    ReplayClient,
     RunConfig,
     grade,
     load_questions,
@@ -608,8 +608,12 @@ def test_langgraph_runs_share_the_report_format_and_replay_exactly(tmp_path, dat
 
 
 def test_multi_agent_runs_share_the_report_format_budgets_and_exact_replay(tmp_path, dataset, stubbed):
-    from ledger_wizard.rag.multi_agent import (REVIEW_TOOL, REVIEWER_SYSTEM_PROMPT, MultiAgentMockClient,
-                                               revision_instruction)
+    from ledger_wizard.rag.multi_agent import (
+        REVIEW_TOOL,
+        REVIEWER_SYSTEM_PROMPT,
+        MultiAgentMockClient,
+        revision_instruction,
+    )
 
     config = RunConfig(pipeline="multi_agent", max_llm_calls=10, max_searches=6, token_budget=40_000,
                        context_budget=4000)

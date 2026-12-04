@@ -30,8 +30,8 @@ from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET, ContextPack, build
 from ledger_wizard.rag.generation import (
     ANSWER_TOOL,
     SYSTEM_PROMPT,
-    RagAnswer,
     ExtractiveMockClient,
+    RagAnswer,
     parse_answer,
     user_message,
 )

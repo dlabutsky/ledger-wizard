@@ -1,8 +1,8 @@
 """Agent loop mechanics with scripted (mock) model responses. Tests plumbing, not reasoning."""
 
-import pytest
 import json
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.agent.llm import ScriptedClient

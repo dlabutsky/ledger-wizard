@@ -4,21 +4,19 @@
 import json
 import runpy
 from types import SimpleNamespace
+from typing import Annotated
 
 import anyio
 import pytest
 from conftest import make_documents
 from mcp import Client, MCPError
 from mcp.server import MCPServer
+from pydantic import BaseModel, Field
 from test_unit_agentic import Model, answer, search
 from test_unit_rag import message
 
 from ledger_wizard.config import Settings
 from ledger_wizard.mcp_retrieval import cli, server
-from typing import Annotated
-
-from pydantic import BaseModel, Field
-
 from ledger_wizard.mcp_retrieval import client as mcp_client
 from ledger_wizard.mcp_retrieval.client import (
     NO_TERMS_TOOL_ERROR,
@@ -37,10 +35,10 @@ from ledger_wizard.mcp_retrieval.contract import (
     RetrievalConfig,
     SearchResult,
 )
-from ledger_wizard.retrieval.embedding import MODEL_NAME
-from ledger_wizard.retrieval.rerank import RERANK_MODEL
 from ledger_wizard.rag.langgraph_agentic import ask_langgraph
+from ledger_wizard.retrieval.embedding import MODEL_NAME
 from ledger_wizard.retrieval.lexical import NoSearchableTermsError
+from ledger_wizard.retrieval.rerank import RERANK_MODEL
 from ledger_wizard.retrieval.search import RankedHit, RetrievalResult
 from ledger_wizard.retrieval.store import IncompatibleIndexError, SearchHit, StaleIndexError
 

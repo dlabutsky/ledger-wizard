@@ -35,12 +35,22 @@ import json
 import sys
 from pathlib import Path
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import LiveClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import load_scenario
-from ledger_wizard.rag.agentic import AgenticMockClient
-from ledger_wizard import telemetry
 from ledger_wizard.observability import default_dir as default_telemetry_dir
+from ledger_wizard.rag.agentic import AgenticMockClient
+from ledger_wizard.rag.evals.analysis import historical_comparison
+from ledger_wizard.rag.evals.annotations import load_annotation_dir
+from ledger_wizard.rag.evals.dataset import GitHistory, ReferenceMismatch
+from ledger_wizard.rag.evals.judge_runner import (
+    MOCK_JUDGE_MODEL,
+    JudgeConfig,
+    MockJudgeClient,
+    judge_settings,
+    run_judge,
+)
 from ledger_wizard.rag.evaluation import (
     DATASET,
     PersistenceError,
@@ -53,10 +63,6 @@ from ledger_wizard.rag.evaluation import (
     run_comparison,
     run_evaluation,
 )
-from ledger_wizard.rag.evals.analysis import historical_comparison
-from ledger_wizard.rag.evals.annotations import load_annotation_dir
-from ledger_wizard.rag.evals.dataset import GitHistory, ReferenceMismatch
-from ledger_wizard.rag.evals.judge_runner import MOCK_JUDGE_MODEL, JudgeConfig, MockJudgeClient, judge_settings, run_judge
 from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.retrieval.cli import connect_memory, load_embedder, load_reranker
 from ledger_wizard.retrieval.store import index_scenario

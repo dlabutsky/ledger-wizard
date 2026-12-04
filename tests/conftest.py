@@ -1,5 +1,3 @@
-pytest_plugins = ["marker_policy", "pytester"]
-
 import datetime as dt
 import json
 from decimal import Decimal
@@ -18,6 +16,8 @@ from ledger_wizard.domain import (
     SourceDocument,
 )
 from ledger_wizard.ingestion import load_scenario
+
+pytest_plugins = ["marker_policy", "pytester"]
 
 EXPECTED_DIR = Path(__file__).parent / "expected"
 SCENARIOS = ["a_normal", "b_duplicate", "c_inconsistent"]

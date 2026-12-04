@@ -1,9 +1,9 @@
 """Regression tests for the five issues found in the review of commit 33d18d0."""
 
-import pytest
 import json
 from decimal import Decimal
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.accounting.statements import bank_reconciliation

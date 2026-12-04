@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_context
+from conftest import good_proposal_dict, make_context
 from langgraph.checkpoint.memory import InMemorySaver
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -22,7 +22,6 @@ from test_unit_rag import SCENARIO, message, retrieval  # noqa: F401
 from test_unit_rag import ask as rag_ask
 from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
 
-from conftest import good_proposal_dict
 from ledger_wizard import observability, telemetry, workflow
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings

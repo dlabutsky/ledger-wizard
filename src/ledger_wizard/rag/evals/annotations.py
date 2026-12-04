@@ -213,7 +213,9 @@ def agreement(reference: AnnotationSet, other: AnnotationSet, field: str = "corr
         raise ValueError(f"annotation sets grade different reports: {reference.report} vs {other.report}")
     if reference.report_sha256 and other.report_sha256 and reference.report_sha256 != other.report_sha256:
         raise ValueError("annotation sets grade different versions of the report (report fingerprints differ)")
-    known = (lambda q: question_ids is None or q in question_ids)
+    def known(q: str) -> bool:
+        return question_ids is None or q in question_ids
+
     ref_rows = {a.question_id: a for a in reference.annotations if known(a.question_id)}
     oth_rows = {a.question_id: a for a in other.annotations if known(a.question_id)}
     shared = sorted(ref_rows.keys() & oth_rows.keys())

@@ -23,6 +23,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Formatting (ruff)
+        run: uv run ruff format --check .
+
       # Smoke tests (real model + Qdrant server) are skipped without LEDGERWIZARD_SMOKE=1.
       - name: All offline tests
         run: uv run pytest -q

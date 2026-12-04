@@ -10,7 +10,6 @@ import dataclasses
 import hashlib
 import json
 import os
-import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,20 +21,10 @@ from ledger_wizard.agent.loop import AgentRun
 from ledger_wizard.config import Settings
 from ledger_wizard.domain import AccountingContext, EntryAssessment, JournalEntry
 from ledger_wizard.ingestion import Scenario, list_scenarios, load_scenario
-from ledger_wizard.retrieval.chunking import ChunkingConfig
-from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
-from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
-from ledger_wizard.retrieval.examples import ExampleQuery, examples_for, expected_rank
-from ledger_wizard.retrieval.rerank import RERANK_DOWNLOAD_MB, RERANK_MODEL, CrossEncoderReranker, is_reranker_cached
-from ledger_wizard.retrieval.search import (
-    DEFAULT_CANDIDATES,
-    DEFAULT_RRF_K,
-    MODES,
-    Mode,
-    RetrievalResult,
-    retrieve,
-)
-from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
+from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
+from ledger_wizard.mcp_retrieval.server import missing_models
+from ledger_wizard.observability import default_dir as default_telemetry_dir
+from ledger_wizard.observability import review_phases, span_rows, traces
 from ledger_wizard.rag.agentic import AgentConfig, AgenticResult, SearchRecord, ask_agentic
 from ledger_wizard.rag.context import DEFAULT_CONTEXT_BUDGET
 from ledger_wizard.rag.conversation import (
@@ -54,18 +43,28 @@ from ledger_wizard.rag.conversation import (
     new_thread_id,
     open_store,
 )
-from ledger_wizard.mcp_retrieval.client import McpRetrieval, expected_config, server_parameters
-from ledger_wizard.mcp_retrieval.server import missing_models
-from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
-from ledger_wizard.rag.multi_agent import WORKFLOW, MultiAgentResult, ask_multi_agent, workflow_mermaid
-from ledger_wizard.rag.multi_agent_demos import DEMOS
-from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
-from ledger_wizard.observability import default_dir as default_telemetry_dir
-from ledger_wizard.observability import review_phases, span_rows, traces
 from ledger_wizard.rag.evals.analysis import analyze_report, describe, load_report
 from ledger_wizard.rag.evals.annotations import load_annotation_dir, load_decision_dir, report_fingerprint
 from ledger_wizard.rag.evals.dataset import DATASET, GitHistory, ReferenceMismatch, resolve_references
 from ledger_wizard.rag.evaluation import default_out_dir
+from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid
+from ledger_wizard.rag.multi_agent import WORKFLOW, MultiAgentResult, ask_multi_agent, workflow_mermaid
+from ledger_wizard.rag.multi_agent_demos import DEMOS
+from ledger_wizard.rag.pipeline import DEFAULT_TOP_K, Generation, RagResult, ask
+from ledger_wizard.retrieval.chunking import ChunkingConfig
+from ledger_wizard.retrieval.cli import DEFAULT_QDRANT_URL, connect
+from ledger_wizard.retrieval.embedding import BgeEmbedder, default_cache_dir, is_model_cached
+from ledger_wizard.retrieval.examples import ExampleQuery, examples_for, expected_rank
+from ledger_wizard.retrieval.rerank import RERANK_DOWNLOAD_MB, RERANK_MODEL, CrossEncoderReranker, is_reranker_cached
+from ledger_wizard.retrieval.search import (
+    DEFAULT_CANDIDATES,
+    DEFAULT_RRF_K,
+    MODES,
+    Mode,
+    RetrievalResult,
+    retrieve,
+)
+from ledger_wizard.retrieval.store import COLLECTION, MAX_TOP_K, index_scenario, index_status
 from ledger_wizard.telemetry import load_spans
 from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import RunResult, replay_trace, run_scenario

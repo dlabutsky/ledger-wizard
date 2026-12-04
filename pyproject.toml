@@ -37,6 +37,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
 ]
 
 [tool.pytest.ini_options]
@@ -53,6 +54,23 @@ markers = [
     "ui: Streamlit AppTest end-to-end UI tests",
     "smoke: real model + real Qdrant server; opt-in with LEDGERWIZARD_SMOKE=1",
 ]
+
+[tool.ruff]
+line-length = 120  # the project's existing width
+target-version = "py314"
+
+[tool.ruff.lint]
+# A small rule set: pycodestyle errors and warnings, pyflakes, import sorting.
+select = ["E", "F", "W", "I"]
+# Line length is left to the formatter: the frozen prompts contain longer lines that must stay byte-identical.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures shared between test modules are imported and then used as test parameters
+"tests/**" = ["F811"]
+
+[tool.ruff.format]
+quote-style = "double"
 
 [tool.coverage.run]
 branch = true

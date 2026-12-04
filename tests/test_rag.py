@@ -11,9 +11,9 @@ import pytest
 from conftest import FakeEmbedder
 from qdrant_client import QdrantClient
 
-from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.ingestion import list_scenarios, load_scenario
 from ledger_wizard.rag import pipeline
+from ledger_wizard.rag.generation import ExtractiveMockClient
 from ledger_wizard.rag.pipeline import ask
 from ledger_wizard.retrieval.chunking import ChunkingConfig
 from ledger_wizard.retrieval.store import index_scenario

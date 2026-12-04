@@ -5,8 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from conftest import make_context, make_documents
-from test_unit_app import fake_streamlit, texts
 from test_unit_agentic import Model, answer, search
+from test_unit_app import fake_streamlit, texts
 from test_unit_rag import LONG, message
 from test_unit_rag import SCENARIO as RAG_SCENARIO
 from test_unit_rag import ranked as rag_ranked

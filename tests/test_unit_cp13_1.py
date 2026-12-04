@@ -30,7 +30,8 @@ from ledger_wizard.agent import llm
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, cli, evaluation
-from ledger_wizard.rag.evals import analysis, dataset as ds
+from ledger_wizard.rag.evals import analysis
+from ledger_wizard.rag.evals import dataset as ds
 from ledger_wizard.rag.evals.annotations import (
     AnnotationSet,
     WorkflowDecision,

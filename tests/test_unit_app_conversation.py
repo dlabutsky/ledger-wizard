@@ -250,7 +250,7 @@ def test_saved_conversations_work_without_retrieval(conv, monkeypatch, setup, pr
     setup(conv, monkeypatch)
     conv.threads, conv.choice = [info("paused", REVIEW, turns=2)], TID
     press(conv, "✅ Approve and publish", "Ask in this conversation")
-    assert f"New questions need retrieval: " in texts(conv.ui.st.warning) and problem in texts(conv.ui.st.warning)
+    assert "New questions need retrieval: " in texts(conv.ui.st.warning) and problem in texts(conv.ui.st.warning)
     assert len(conv.decided) == 1 and conv.asked == []  # the decision ran; a new question cannot
     assert conv.ui.st.button.call_args_list[-1].kwargs["disabled"] is True
 

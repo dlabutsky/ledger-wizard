@@ -21,9 +21,17 @@ from ledger_wizard import ingestion, workflow
 from ledger_wizard.accounting.ledger import LedgerAccount, LedgerRow, TrialBalance, TrialBalanceRow
 from ledger_wizard.accounting.statements import BankReconciliation
 from ledger_wizard.agent.loop import AgentRun, ModelCallRecord, ToolCallRecord
-from ledger_wizard.traces import ReplayReport
 from ledger_wizard.config import Settings
-from ledger_wizard.domain import EntryAssessment, EntryStatus, Finding, JournalEntry, Proposal, ResolvedEvidence, Severity
+from ledger_wizard.domain import (
+    EntryAssessment,
+    EntryStatus,
+    Finding,
+    JournalEntry,
+    Proposal,
+    ResolvedEvidence,
+    Severity,
+)
+from ledger_wizard.traces import ReplayReport
 
 pytestmark = pytest.mark.unit
 APP_PATH = Path(__file__).parents[1] / "app.py"

@@ -15,7 +15,6 @@ from pathlib import Path
 from ledger_wizard.traces import default_trace_dir, list_traces
 from ledger_wizard.workflow import replay_trace
 
-
 FINAL_RESULT = {
     "identical": "identical to the recorded snapshot",
     "different": "DIFFERS from the recorded snapshot",

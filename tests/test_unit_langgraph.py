@@ -17,7 +17,15 @@ from test_unit_rag import INVOICE, SCENARIO, message
 
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import langgraph_agentic
-from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, LAST_TURN, MIXED_TURN, NUDGE, TOOLS, AgentConfig, task_message
+from ledger_wizard.rag.agentic import (
+    AGENT_SYSTEM_PROMPT,
+    LAST_TURN,
+    MIXED_TURN,
+    NUDGE,
+    TOOLS,
+    AgentConfig,
+    task_message,
+)
 from ledger_wizard.rag.evaluation import _behaviour, result_json
 from ledger_wizard.rag.langchain_model import _Parsed, agent_chain, chat_model, inference_options, tool_message
 from ledger_wizard.rag.langgraph_agentic import LangGraphResult, ask_langgraph, graph_dot, graph_mermaid

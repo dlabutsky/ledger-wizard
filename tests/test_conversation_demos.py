@@ -20,7 +20,7 @@ import pytest
 from conftest import FakeEmbedder
 from qdrant_client import QdrantClient
 from test_mcp_stdio import alive, expected, params
-from test_unit_agentic import Model, answer, search
+from test_unit_agentic import Model, search
 from test_unit_rag import message
 
 from ledger_wizard.config import Settings

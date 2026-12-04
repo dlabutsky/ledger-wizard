@@ -8,6 +8,7 @@ brief: `docs/PROJECT_BRIEF.md`. Release history: `CHANGELOG.md`. Known limits: `
 - `uv run pytest -m unit --cov=ledger_wizard --cov=app --cov-branch --cov-report=term-missing --cov-fail-under=100`
   — unit tests keep 100% line and branch coverage
 - `LEDGERWIZARD_SMOKE=1 uv run pytest -m smoke` — real models and a local Qdrant server (opt-in)
+- `uv run ruff check .` and `uv run ruff format --check .` — lint and formatting (also in CI)
 - `uv add <pkg>` / `uv add --dev <pkg>` — dependencies (Python 3.14, Windows)
 
 ## Testing rules

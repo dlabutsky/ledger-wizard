@@ -73,10 +73,10 @@ from typing import Any
 
 from qdrant_client import QdrantClient
 
+from ledger_wizard import telemetry
 from ledger_wizard.agent.llm import ModelClient, ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.ingestion import Scenario
-from ledger_wizard import telemetry
 from ledger_wizard.provenance import NOT_APPLICABLE, build_manifest, compare_manifests, model_artifact
 from ledger_wizard.rag.agentic import AGENT_SYSTEM_PROMPT, TOOLS, AgentConfig, ask_agentic
 from ledger_wizard.rag.citations import check_citations

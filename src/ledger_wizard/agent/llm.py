@@ -14,7 +14,6 @@ from anthropic.types import Message
 
 from ledger_wizard.config import Settings
 
-
 THINKING_MODES = ("disabled", "adaptive", "between_tools")
 
 

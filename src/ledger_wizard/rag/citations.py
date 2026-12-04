@@ -31,7 +31,6 @@ from ledger_wizard.ingestion import Scenario
 from ledger_wizard.rag.context import ContextPack
 from ledger_wizard.rag.generation import RagAnswer
 
-
 MIN_QUOTE_CHARS = 8  # non-whitespace characters a quote needs (structural heuristic, not semantic validation)
 
 

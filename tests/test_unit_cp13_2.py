@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import good_proposal_dict
 from test_unit_app import fake_streamlit, texts
 from test_unit_evals import CASES, ann, aset, dataset_file, entry, saved_report, verdict
 from test_unit_rag import message, tool
@@ -30,13 +31,13 @@ from test_unit_rag_eval import (  # noqa: F401
 from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
 
 import app
-from conftest import good_proposal_dict
 from ledger_wizard import replay as replay_cli
 from ledger_wizard import telemetry, workflow
 from ledger_wizard.agent.llm import ScriptedClient
 from ledger_wizard.config import Settings
 from ledger_wizard.rag import agentic, cli, evaluation
-from ledger_wizard.rag.evals import annotations, dataset as ds, judge_runner
+from ledger_wizard.rag.evals import annotations, judge_runner
+from ledger_wizard.rag.evals import dataset as ds
 from ledger_wizard.rag.evals.annotations import agreement, check_identity, report_candidates, report_fingerprint
 from ledger_wizard.rag.evals.judge import verdict_inconsistency
 from ledger_wizard.rag.evals.judge_runner import JudgeConfig, MockJudgeClient, run_judge

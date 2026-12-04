@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import good_proposal_dict
 from test_unit_rag import message, tool
 from test_unit_rag_eval import (  # noqa: F401
     EMBEDDER,
@@ -25,7 +26,6 @@ from test_unit_rag_eval import (  # noqa: F401
 )
 from test_unit_workflow import scenario, submit_script, trace_dir  # noqa: F401
 
-from conftest import good_proposal_dict
 from ledger_wizard import replay as replay_cli
 from ledger_wizard import traces, workflow
 from ledger_wizard.agent.llm import ScriptedClient

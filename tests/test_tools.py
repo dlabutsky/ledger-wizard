@@ -1,6 +1,6 @@
-import pytest
 import json
 
+import pytest
 from conftest import load_expected
 
 from ledger_wizard.agent.tools import TOOL_SCHEMAS, Toolbox

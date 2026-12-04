@@ -35,13 +35,16 @@ def gold_raw(name: str) -> dict:
 
 
 def accepted(raw: dict) -> AgentRun:
-    return AgentRun(mode="mock", model="x", termination="completed", accepted=True,
-                    proposal=Proposal.model_validate(raw))
+    return AgentRun(
+        mode="mock", model="x", termination="completed", accepted=True, proposal=Proposal.model_validate(raw)
+    )
 
 
 def submit(raw: dict, id: str) -> dict:
-    return {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": id, "name": "submit_proposal",
-                                                     "input": raw}]}
+    return {
+        "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": id, "name": "submit_proposal", "input": raw}],
+    }
 
 
 # 1. Bank balance claim account identifiers ---------------------------------------------
@@ -95,8 +98,14 @@ RECEIVABLE_REMARK = "Contoso invoice SI-0042 is partly paid; EUR 1,800.00 remain
 def test_normal_receivable_reported_as_issue_still_holds_back_named_entries():
     """Guard unchanged: an issue on entries downgrades them; nothing auto-approves them."""
     raw = gold_raw("a_normal")
-    raw["issues"] = [{"kind": "missing_info", "description": RECEIVABLE_REMARK, "doc_ids": ["D002", "D004"],
-                      "entry_ids": ["E2", "E4"]}]
+    raw["issues"] = [
+        {
+            "kind": "missing_info",
+            "description": RECEIVABLE_REMARK,
+            "doc_ids": ["D002", "D004"],
+            "entry_ids": ["E2", "E4"],
+        }
+    ]
     r = build_result(load_scenario("a_normal"), accepted(raw))
     assert r.ledger_status == "partial" and r.excluded == {"E2": "needs_review", "E4": "needs_review"}
     assert r.balances.get("1100", Decimal(0)) == 0  # the receivable is missing from the provisional ledger

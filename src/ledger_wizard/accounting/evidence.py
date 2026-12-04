@@ -11,9 +11,7 @@ _WS = re.compile(r"\s+")
 # (a leading minus is allowed only after a non-word character), and no letter, digit or '/'
 # (or '.', ',' or '-' followed by a digit) directly after it. So NW-118, 2026-03-20, 31/03/2025,
 # TRX-55012 and D003 yield nothing.
-_NUMBER = re.compile(
-    r"(?<![\w./,-])-?(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<dec>\.\d{2})?(?![\w/]|[.,-]\d)"
-)
+_NUMBER = re.compile(r"(?<![\w./,-])-?(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?P<dec>\.\d{2})?(?![\w/]|[.,-]\d)")
 _CURRENCY_BEFORE = re.compile(r"(?:\b(?:EUR|USD|GBP)\s?|[$€£]\s?)$", re.IGNORECASE)
 
 
@@ -40,6 +38,6 @@ def amounts_in(text: str) -> set[Decimal]:
     """
     found = set()
     for m in _NUMBER.finditer(text):
-        if m.group("dec") or _CURRENCY_BEFORE.search(text[:m.start()]):
+        if m.group("dec") or _CURRENCY_BEFORE.search(text[: m.start()]):
             found.add(Decimal(m.group("int").replace(",", "") + (m.group("dec") or "")))
     return found

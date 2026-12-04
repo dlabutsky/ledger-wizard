@@ -64,20 +64,40 @@ def check_citations(answer: RagAnswer, pack: ContextPack, scenario: Scenario) ->
             checks.append(CitationCheck(c.chunk_id, c.quote, False, "chunk was not among the provided sources"))
             continue
         if len("".join(c.quote.split())) < MIN_QUOTE_CHARS:
-            checks.append(CitationCheck(c.chunk_id, c.quote, False,
-                                        f"quote too short: fewer than {MIN_QUOTE_CHARS} non-whitespace characters",
-                                        source.doc_id))
+            checks.append(
+                CitationCheck(
+                    c.chunk_id,
+                    c.quote,
+                    False,
+                    f"quote too short: fewer than {MIN_QUOTE_CHARS} non-whitespace characters",
+                    source.doc_id,
+                )
+            )
             continue
         span = find_quote(c.quote, source.text)
         if span is None:
-            checks.append(CitationCheck(c.chunk_id, c.quote, False, "quote not found in the cited source",
-                                        source.doc_id))
+            checks.append(
+                CitationCheck(c.chunk_id, c.quote, False, "quote not found in the cited source", source.doc_id)
+            )
             continue
         start, end = source.char_start + span[0], source.char_start + span[1]
         doc = docs.get(source.doc_id)
-        if doc is None or not 0 <= start < end <= len(doc.text) or doc.text[start:end] != source.text[span[0]:span[1]]:
-            checks.append(CitationCheck(c.chunk_id, c.quote, False, "document or offsets no longer match the source",
-                                        source.doc_id, start, end))
+        if (
+            doc is None
+            or not 0 <= start < end <= len(doc.text)
+            or doc.text[start:end] != source.text[span[0] : span[1]]
+        ):
+            checks.append(
+                CitationCheck(
+                    c.chunk_id,
+                    c.quote,
+                    False,
+                    "document or offsets no longer match the source",
+                    source.doc_id,
+                    start,
+                    end,
+                )
+            )
             continue
         checks.append(CitationCheck(c.chunk_id, c.quote, True, "", source.doc_id, start, end))
     problems = []

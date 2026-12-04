@@ -24,8 +24,21 @@ COLLECTION = "ledgerwizard_documents"
 MAX_TOP_K = 50
 _ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/ledger-wizard/chunks")
 # Payload is an explicit whitelist: only safe document data, never roles, gold answers or mock responses.
-PAYLOAD_FIELDS = ("scenario_id", "doc_id", "doc_type", "title", "source", "chunk_index", "chunk_count",
-                  "char_start", "char_end", "token_count", "text", "doc_sha256", "index_config")
+PAYLOAD_FIELDS = (
+    "scenario_id",
+    "doc_id",
+    "doc_type",
+    "title",
+    "source",
+    "chunk_index",
+    "chunk_count",
+    "char_start",
+    "char_end",
+    "token_count",
+    "text",
+    "doc_sha256",
+    "index_config",
+)
 
 
 class IncompatibleIndexError(RuntimeError):
@@ -95,8 +108,11 @@ def scenario_filter(scenario_id: str, doc_type: str | None = None) -> models.Fil
 
 
 def ensure_collection(
-    client: QdrantClient, embedder: Embedder, chunking: ChunkingConfig,
-    collection: str = COLLECTION, payload_index: bool = True,
+    client: QdrantClient,
+    embedder: Embedder,
+    chunking: ChunkingConfig,
+    collection: str = COLLECTION,
+    payload_index: bool = True,
 ) -> None:
     """Create the collection if missing; otherwise verify it matches. Never deletes anything.
 
@@ -107,8 +123,9 @@ def ensure_collection(
         if problem:
             raise IncompatibleIndexError(problem)
     else:
-        client.create_collection(collection, vectors_config=models.VectorParams(
-            size=embedder.dim, distance=models.Distance.COSINE))
+        client.create_collection(
+            collection, vectors_config=models.VectorParams(size=embedder.dim, distance=models.Distance.COSINE)
+        )
     if payload_index:
         client.create_payload_index(collection, "scenario_id", models.PayloadSchemaType.KEYWORD)
 
@@ -117,20 +134,32 @@ def _incompatibility(client: QdrantClient, collection: str, embedder: Embedder, 
     """Why an existing collection cannot be used with this model/chunking ('' if it can)."""
     config_id = index_config_id(embedder, chunking)
     vectors = client.get_collection(collection).config.params.vectors
-    if not isinstance(vectors, models.VectorParams) or vectors.size != embedder.dim \
-            or vectors.distance != models.Distance.COSINE:
+    if (
+        not isinstance(vectors, models.VectorParams)
+        or vectors.size != embedder.dim
+        or vectors.distance != models.Distance.COSINE
+    ):
         return f"collection {collection!r} has incompatible vectors; expected {embedder.dim}-dim cosine"
-    clash, _ = client.scroll(collection, limit=1, with_payload=["index_config"], scroll_filter=models.Filter(
-        must_not=[_match("index_config", config_id)]))
+    clash, _ = client.scroll(
+        collection,
+        limit=1,
+        with_payload=["index_config"],
+        scroll_filter=models.Filter(must_not=[_match("index_config", config_id)]),
+    )
     if clash:
-        return (f"collection {collection!r} contains points built with "
-                f"{clash[0].payload.get('index_config')!r}, not {config_id!r}")
+        return (
+            f"collection {collection!r} contains points built with "
+            f"{clash[0].payload.get('index_config')!r}, not {config_id!r}"
+        )
     return ""
 
 
 def index_status(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
 ) -> IndexStatus:
     """Read-only status for one scenario; never creates or changes anything.
 
@@ -166,8 +195,14 @@ def _indexed_hashes(client: QdrantClient, collection: str, scenario_id: str) -> 
     hashes: dict[str, set[str]] = {}
     count, offset = 0, None
     while True:
-        points, offset = client.scroll(collection, scroll_filter=scenario_filter(scenario_id), limit=256,
-                                       offset=offset, with_payload=["doc_id", "doc_sha256"], with_vectors=False)
+        points, offset = client.scroll(
+            collection,
+            scroll_filter=scenario_filter(scenario_id),
+            limit=256,
+            offset=offset,
+            with_payload=["doc_id", "doc_sha256"],
+            with_vectors=False,
+        )
         for p in points:
             count += 1
             hashes.setdefault(p.payload.get("doc_id"), set()).add(p.payload.get("doc_sha256"))
@@ -190,8 +225,12 @@ def _count(client: QdrantClient, collection: str, scenario_id: str) -> int:
 
 
 def index_scenario(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION, payload_index: bool = True,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
+    payload_index: bool = True,
 ) -> IndexReport:
     """(Re)index one scenario. All chunks are embedded before anything is written or deleted;
     afterwards stale chunks and removed/empty documents of this scenario are deleted."""
@@ -210,12 +249,25 @@ def index_scenario(
         vectors = embedder.embed_passages([c.text for c in chunks])
         digest = doc_sha256(doc.text)
         points[doc.doc_id] = [
-            models.PointStruct(id=chunk_id(sid, doc.doc_id, c.index), vector=vec, payload={
-                "scenario_id": sid, "doc_id": doc.doc_id, "doc_type": doc.doc_type, "title": doc.title,
-                "source": doc.filename, "chunk_index": c.index, "chunk_count": len(chunks),
-                "char_start": c.start, "char_end": c.end, "token_count": c.token_count, "text": c.text,
-                "doc_sha256": digest, "index_config": config_id,
-            })
+            models.PointStruct(
+                id=chunk_id(sid, doc.doc_id, c.index),
+                vector=vec,
+                payload={
+                    "scenario_id": sid,
+                    "doc_id": doc.doc_id,
+                    "doc_type": doc.doc_type,
+                    "title": doc.title,
+                    "source": doc.filename,
+                    "chunk_index": c.index,
+                    "chunk_count": len(chunks),
+                    "char_start": c.start,
+                    "char_end": c.end,
+                    "token_count": c.token_count,
+                    "text": c.text,
+                    "doc_sha256": digest,
+                    "index_config": config_id,
+                },
+            )
             for c, vec in zip(chunks, vectors, strict=True)
         ]
 
@@ -231,15 +283,22 @@ def index_scenario(
     client.delete(collection, points_selector=models.FilterSelector(filter=gone), wait=True)
 
     return IndexReport(
-        scenario_id=sid, documents=len(points), chunks=sum(len(p) for p in points.values()),
-        skipped_empty=skipped, points_before=before, points_after=_count(client, collection, sid),
+        scenario_id=sid,
+        documents=len(points),
+        chunks=sum(len(p) for p in points.values()),
+        skipped_empty=skipped,
+        points_before=before,
+        points_after=_count(client, collection, sid),
         seconds=time.perf_counter() - started,
     )
 
 
 def require_current_index(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
 ) -> dict[str, str]:
     """Raise unless the scenario's index is compatible and fresh; returns the current doc_id -> hash map.
 
@@ -262,16 +321,27 @@ def _hit(payload: dict, score: float, scenario_id: str, current: dict[str, str])
     if payload.get("doc_sha256") != current.get(payload.get("doc_id")):
         raise StaleIndexError(f"{payload.get('doc_id')} changed since indexing; reindex {scenario_id!r}")
     return SearchHit(
-        score=score, scenario_id=scenario_id, doc_id=payload["doc_id"], doc_type=payload.get("doc_type"),
-        chunk_index=payload["chunk_index"], char_start=payload["char_start"], char_end=payload["char_end"],
-        text=payload["text"], token_count=payload["token_count"],
+        score=score,
+        scenario_id=scenario_id,
+        doc_id=payload["doc_id"],
+        doc_type=payload.get("doc_type"),
+        chunk_index=payload["chunk_index"],
+        char_start=payload["char_start"],
+        char_end=payload["char_end"],
+        text=payload["text"],
+        token_count=payload["token_count"],
     )
 
 
 def search_documents(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario, query: str,
-    top_k: int = 5, doc_type: str | None = None,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    query: str,
+    top_k: int = 5,
+    doc_type: str | None = None,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
 ) -> list[SearchHit]:
     """Semantic search restricted to one scenario. Enforced here, for every caller:
 
@@ -290,8 +360,11 @@ def search_documents(
 
 
 def load_chunks(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
 ) -> list[SearchHit]:
     """All indexed chunks of one scenario (``score`` 0.0), with the same scope, compatibility and
     freshness checks as ``search_documents``. BM25 ranks these, so lexical and dense results share
@@ -299,8 +372,14 @@ def load_chunks(
     current = require_current_index(client, embedder, scenario, chunking, collection)
     chunks, offset = [], None
     while True:
-        points, offset = client.scroll(collection, scroll_filter=scenario_filter(scenario.name), limit=256,
-                                       offset=offset, with_payload=True, with_vectors=False)
+        points, offset = client.scroll(
+            collection,
+            scroll_filter=scenario_filter(scenario.name),
+            limit=256,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
         chunks += [_hit(p.payload or {}, 0.0, scenario.name, current) for p in points]
         if offset is None:
             return sorted(chunks, key=lambda c: (c.doc_id, c.chunk_index))

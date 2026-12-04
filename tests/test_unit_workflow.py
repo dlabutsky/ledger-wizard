@@ -79,8 +79,12 @@ def test_run_scenario_defaults_to_env_settings_and_made_client(scenario, monkeyp
 
 
 def submit_script(raw):
-    return [{"content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
-             "usage": {"input_tokens": 900, "output_tokens": 300}}]
+    return [
+        {
+            "content": [{"type": "tool_use", "id": "t1", "name": "submit_proposal", "input": raw}],
+            "usage": {"input_tokens": 900, "output_tokens": 300},
+        }
+    ]
 
 
 @pytest.fixture
@@ -91,12 +95,16 @@ def trace_dir(monkeypatch, tmp_path, scenario):
 
 
 def test_live_run_is_recorded_outside_the_repo(trace_dir):
-    result = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict())))
+    result = workflow.run_scenario(
+        "unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict()))
+    )
     (path,) = trace_dir.glob("*.json")
     assert result.trace_path == str(path) and path.name.endswith("_unit_live.json")
     trace = json.loads(path.read_text(encoding="utf-8"))
-    assert trace["run"]["termination"] == "completed" and trace["run"]["model_calls"][0]["response"]["usage"][
-        "input_tokens"] == 900
+    assert (
+        trace["run"]["termination"] == "completed"
+        and trace["run"]["model_calls"][0]["response"]["usage"]["input_tokens"] == 900
+    )
     assert trace["run"]["tool_calls"][0]["output"].startswith("ACCEPTED.")
 
 
@@ -111,14 +119,19 @@ def test_failed_trace_write_keeps_the_result(trace_dir, monkeypatch):
         raise PermissionError("denied")
 
     monkeypatch.setattr(workflow, "save_trace", refuse)
-    result = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict())))
+    result = workflow.run_scenario(
+        "unit", Settings(mode="live"), client=ScriptedClient(submit_script(good_proposal_dict()))
+    )
     assert result.ledger_status == "complete" and result.trace_path == ""
     assert result.notes[-1] == "Trace could not be saved: denied"
 
 
 def test_replay_reexecutes_recorded_responses_identically(trace_dir):
-    live = workflow.run_scenario("unit", Settings(mode="live", max_iterations=3),
-                                 client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"))
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live", max_iterations=3),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
     replayed = workflow.replay_trace(Path(live.trace_path))
     assert replayed.run.mode == "replay" and replayed.run.model == "claude-haiku-5-5"
     assert (replayed.run.input_tokens, replayed.run.output_tokens) == (900, 300)  # recorded usage
@@ -176,13 +189,18 @@ def test_revalidation_ignores_agent_time_results(scenario):
     assert "2 entries excluded" in " ".join(r.notes) and r.ledger_status == "partial"
 
 
-@pytest.mark.parametrize("change, note", [
-    (lambda p: p["entries"][1].update(confidence="low"), "1 entry excluded"),
-    (lambda p: p["issues"].append({"kind": "other", "description": "x", "doc_ids": [], "entry_ids": []}),
-     "1 unresolved issue(s)"),
-    (lambda p: p.update(bank_balances=[]), "unavailable"),
-    (lambda p: p.update(bank_balances=[bank_claim(balance="1.00")]), "unverified"),
-])
+@pytest.mark.parametrize(
+    "change, note",
+    [
+        (lambda p: p["entries"][1].update(confidence="low"), "1 entry excluded"),
+        (
+            lambda p: p["issues"].append({"kind": "other", "description": "x", "doc_ids": [], "entry_ids": []}),
+            "1 unresolved issue(s)",
+        ),
+        (lambda p: p.update(bank_balances=[]), "unavailable"),
+        (lambda p: p.update(bank_balances=[bank_claim(balance="1.00")]), "unverified"),
+    ],
+)
 def test_partial_when_anything_is_open(scenario, change, note):
     p = good_proposal_dict()
     change(p)
@@ -218,7 +236,9 @@ def test_unreferenced_documents_are_reported_but_do_not_change_status(scenario):
 
 
 def test_documents_cited_only_by_issues_or_bank_claims_count_as_referenced(scenario):
-    p = {"issues": [{"kind": "other", "description": "x", "doc_ids": ["D002"], "entry_ids": []}],
-         "bank_balances": [bank_claim()]}
+    p = {
+        "issues": [{"kind": "other", "description": "x", "doc_ids": ["D002"], "entry_ids": []}],
+        "bank_balances": [bank_claim()],
+    }
     assert workflow.unreferenced_documents(Proposal.model_validate(p), scenario.documents) == ["D001"]
     assert workflow.build_result(scenario, agent_run(None, accepted=False)).unreferenced_documents == []

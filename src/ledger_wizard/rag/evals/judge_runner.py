@@ -90,24 +90,40 @@ class MockJudgeClient:
     def create(self, *, system: str, messages: list, tools: list) -> Any:
         case = json.loads(messages[0]["content"].split("\n", 1)[1])
         status = (case.get("candidate_answer") or {}).get("status")
-        verdict = {"correctness": "not_assessable", "completeness": "not_applicable",
-                   "evidence_support": "not_applicable",
-                   "abstention": "not_applicable" if status == "answered" else "appropriate",
-                   "explanation": "Mock judge stand-in: no assessment was made."}
-        return ScriptedClient([{"content": [{"type": "tool_use", "id": "mock", "name": JUDGE_TOOL_NAME,
-                                             "input": verdict}],
-                                "usage": {"input_tokens": 0, "output_tokens": 0}}], model=self.model).create()
+        verdict = {
+            "correctness": "not_assessable",
+            "completeness": "not_applicable",
+            "evidence_support": "not_applicable",
+            "abstention": "not_applicable" if status == "answered" else "appropriate",
+            "explanation": "Mock judge stand-in: no assessment was made.",
+        }
+        return ScriptedClient(
+            [
+                {
+                    "content": [{"type": "tool_use", "id": "mock", "name": JUDGE_TOOL_NAME, "input": verdict}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                }
+            ],
+            model=self.model,
+        ).create()
 
 
 def judge_settings(settings: Settings, config: JudgeConfig) -> Settings:
     """The settings a live judge client uses: the judge model and its explicit inference settings."""
-    return dataclasses.replace(settings, model=config.model, max_tokens=config.max_tokens, thinking=config.thinking,
-                               effort=config.effort, rag_timeout_s=config.timeout_s,
-                               rag_max_retries=config.sdk_max_retries)
+    return dataclasses.replace(
+        settings,
+        model=config.model,
+        max_tokens=config.max_tokens,
+        thinking=config.thinking,
+        effort=config.effort,
+        rag_timeout_s=config.timeout_s,
+        rag_max_retries=config.sdk_max_retries,
+    )
 
 
-def _plan(reports: list[tuple[str, Path]], dataset: Path, ids: tuple[str, ...] | None,
-          history: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _plan(
+    reports: list[tuple[str, Path]], dataset: Path, ids: tuple[str, ...] | None, history: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Inputs and the candidates to judge, resolved before any invocation (references verified per report)."""
     inputs, plan = [], []
     for label, path in reports:
@@ -115,29 +131,53 @@ def _plan(reports: list[tuple[str, Path]], dataset: Path, ids: tuple[str, ...] |
         unique_ids([e["id"] for e in report["questions"]], Path(path).name)
         refs = resolve_references(report, dataset, regrade=False, history=history)
         sha = report_fingerprint(Path(path))
-        inputs.append({"label": label, "report": Path(path).name, "report_sha256": sha,
-                       "references": {k: v for k, v in refs.items() if k != "references"},
-                       "questions": len(report["questions"])})
+        inputs.append(
+            {
+                "label": label,
+                "report": Path(path).name,
+                "report_sha256": sha,
+                "references": {k: v for k, v in refs.items() if k != "references"},
+                "questions": len(report["questions"]),
+            }
+        )
         excluded = {x["id"]: x["reason"] for x in refs["excluded"]}
         for e in report["questions"]:
             if ids is not None and e["id"] not in ids:
                 continue
             res = e["result"]
-            skip = (f"reference not verified: {excluded[e['id']]}" if e["id"] in excluded
-                    else f"no recorded model answer (outcome {res.get('outcome')}, decided by "
-                         f"{res.get('decided_by')})" if res.get("decided_by") != "model" or not res.get("answer")
-                    else None)
-            plan.append({"label": label, "report": Path(path).name, "report_sha256": sha, "id": e["id"],
-                         "question": e["question"], "answer": res.get("answer"),
-                         "evidence": (res.get("context") or {}).get("sources", []),
-                         "reference": refs["references"].get(e["id"], {}).get("expected_answer"),
-                         "candidate_sha256": candidate_fingerprint(e["id"], e["question"], res.get("answer")),
-                         "skip": skip})
+            skip = (
+                f"reference not verified: {excluded[e['id']]}"
+                if e["id"] in excluded
+                else f"no recorded model answer (outcome {res.get('outcome')}, decided by {res.get('decided_by')})"
+                if res.get("decided_by") != "model" or not res.get("answer")
+                else None
+            )
+            plan.append(
+                {
+                    "label": label,
+                    "report": Path(path).name,
+                    "report_sha256": sha,
+                    "id": e["id"],
+                    "question": e["question"],
+                    "answer": res.get("answer"),
+                    "evidence": (res.get("context") or {}).get("sources", []),
+                    "reference": refs["references"].get(e["id"], {}).get("expected_answer"),
+                    "candidate_sha256": candidate_fingerprint(e["id"], e["question"], res.get("answer")),
+                    "skip": skip,
+                }
+            )
     return inputs, plan
 
 
-def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfig, settings: Settings,
-              make_client: Any, out_dir: Path, history: Any = None) -> tuple[dict[str, Any], Path]:
+def run_judge(
+    reports: list[tuple[str, Path]],
+    dataset: Path,
+    config: JudgeConfig,
+    settings: Settings,
+    make_client: Any,
+    out_dir: Path,
+    history: Any = None,
+) -> tuple[dict[str, Any], Path]:
     """Judge the eligible recorded answers of ``reports`` under one global invocation and cost budget."""
     live = config.generation == "live"
     if live and config.sdk_max_retries != 0:
@@ -146,21 +186,42 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
     inputs, plan = _plan(reports, dataset, config.ids, history)  # may raise before any invocation
     prices = report_prices(dataclasses.asdict(judge_st))
     report: dict[str, Any] = {
-        "format": JUDGE_REPORT_FORMAT, "kind": "judge_run", "created": dt.datetime.now(dt.UTC).strftime(
-            "%Y-%m-%dT%H-%M-%S"), "git_commit": git_commit(),
-        "judge": {"model": config.model, "generation": config.generation, "rubric_version": JUDGE_RUBRIC_VERSION,
-                  "prompt_sha256": sha256_text(JUDGE_SYSTEM_PROMPT), "tool_sha256": sha256_json(JUDGE_TOOL),
-                  "inference": {"max_tokens": config.max_tokens, "thinking": config.thinking,
-                                "effort": config.effort, "timeout_s": config.timeout_s,
-                                "configured_sdk_max_retries": config.sdk_max_retries}},
+        "format": JUDGE_REPORT_FORMAT,
+        "kind": "judge_run",
+        "created": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H-%M-%S"),
+        "git_commit": git_commit(),
+        "judge": {
+            "model": config.model,
+            "generation": config.generation,
+            "rubric_version": JUDGE_RUBRIC_VERSION,
+            "prompt_sha256": sha256_text(JUDGE_SYSTEM_PROMPT),
+            "tool_sha256": sha256_json(JUDGE_TOOL),
+            "inference": {
+                "max_tokens": config.max_tokens,
+                "thinking": config.thinking,
+                "effort": config.effort,
+                "timeout_s": config.timeout_s,
+                "configured_sdk_max_retries": config.sdk_max_retries,
+            },
+        },
         "limits": {"max_calls": config.max_calls, "max_cost_usd": config.max_cost_usd, "scope": "all reports"},
         "settings": dataclasses.asdict(judge_st),
-        "manifest": build_manifest(kind="judge_run", schema_version=JUDGE_REPORT_FORMAT, prompt=JUDGE_SYSTEM_PROMPT,
-                                   tools=JUDGE_TOOL, pipeline={"name": "llm_judge"}, settings=judge_st,
-                                   generation=config.generation, model=config.model,
-                                   sdk_max_retries=config.sdk_max_retries if live else NOT_APPLICABLE),
-        "inputs": inputs, "transport": transport_record(config.generation, None, config.sdk_max_retries),
-        "status": "running", "stopped": "", "results": [],
+        "manifest": build_manifest(
+            kind="judge_run",
+            schema_version=JUDGE_REPORT_FORMAT,
+            prompt=JUDGE_SYSTEM_PROMPT,
+            tools=JUDGE_TOOL,
+            pipeline={"name": "llm_judge"},
+            settings=judge_st,
+            generation=config.generation,
+            model=config.model,
+            sdk_max_retries=config.sdk_max_retries if live else NOT_APPLICABLE,
+        ),
+        "inputs": inputs,
+        "transport": transport_record(config.generation, None, config.sdk_max_retries),
+        "status": "running",
+        "stopped": "",
+        "results": [],
         "skipped": [{"report": c["report"], "id": c["id"], "reason": c["skip"]} for c in plan if c["skip"]],
         "not_run": [f"{c['report']}#{c['id']}" for c in plan if not c["skip"]],
         "est_cost_usd": 0.0,
@@ -173,23 +234,32 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
         try:
             write_json_atomic(path, report)
         except OSError as exc:
-            raise PersistenceError(f"the judge report could not be written to {path}: {exc}; no further "
-                                   "invocation was made") from exc
+            raise PersistenceError(
+                f"the judge report could not be written to {path}: {exc}; no further invocation was made"
+            ) from exc
 
     try:
         path = new_report_path(Path(out_dir), f"{report['created']}_{config.generation}_judge_run.json")
         write_json_atomic(path, report)
     except OSError as exc:
-        raise PersistenceError(f"the report destination {out_dir} is not writable: {exc}; no model was called") \
-            from exc
+        raise PersistenceError(f"the report destination {out_dir} is not writable: {exc}; no model was called") from exc
 
     def record(c: dict[str, Any], recorder: RecordingClient, status: str, **fields: Any) -> None:
         entry = {"model_calls": recorder.calls, "result": {}, "refused_invocations": int(recorder.refused)}
         usage = question_usage(entry, prices, config.generation, report["transport"])
-        report["results"].append({"report": c["report"], "label": c["label"], "question_id": c["id"],
-                                  "candidate_sha256": c["candidate_sha256"],
-                                  "candidate_status": (c["answer"] or {}).get("status"), "status": status,
-                                  "model_calls": recorder.calls, "usage": usage} | fields)
+        report["results"].append(
+            {
+                "report": c["report"],
+                "label": c["label"],
+                "question_id": c["id"],
+                "candidate_sha256": c["candidate_sha256"],
+                "candidate_status": (c["answer"] or {}).get("status"),
+                "status": status,
+                "model_calls": recorder.calls,
+                "usage": usage,
+            }
+            | fields
+        )
         report["not_run"] = [k for k in report["not_run"] if k != f"{c['report']}#{c['id']}"]
         report["est_cost_usd"] = round(report["est_cost_usd"] + usage["est_cost_usd"], 6)
 
@@ -201,8 +271,11 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
                 report["stopped"] = f"invocation limit {config.max_calls} reached before {key}"
                 break
             request = judge_request(c["question"], c["answer"], c["evidence"], c["reference"])
-            worst = judge_st.estimate_cost(estimate_tokens(json.dumps(request, ensure_ascii=False)),
-                                           config.max_tokens) if live else 0.0
+            worst = (
+                judge_st.estimate_cost(estimate_tokens(json.dumps(request, ensure_ascii=False)), config.max_tokens)
+                if live
+                else 0.0
+            )
             if live and report["est_cost_usd"] + worst > config.max_cost_usd:
                 report["stopped"] = f"estimated cost limit ${config.max_cost_usd} would be exceeded by {key}"
                 break
@@ -212,7 +285,9 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
                 report["transport"] = transport_record("live", observed, config.sdk_max_retries)
                 if observed not in (None, 0):
                     report["stopped"], report["fatal"] = (
-                        f"refused: live judging requires SDK retries 0; the client has max_retries={observed}", True)
+                        f"refused: live judging requires SDK retries 0; the client has max_retries={observed}",
+                        True,
+                    )
                     raise ClientConfigurationError(report["stopped"])
             recorder = RecordingClient(client, budget)
             pending = (c, recorder)
@@ -220,8 +295,13 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
                 result = judge_answer(recorder, c["id"], c["question"], c["answer"], c["evidence"], c["reference"])
             except Exception as exc:  # outside the provider call: an integration failure
                 pending = None
-                record(c, recorder, "integration_failure", error=f"{type(exc).__name__}: {exc}",
-                       error_category="integration")
+                record(
+                    c,
+                    recorder,
+                    "integration_failure",
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_category="integration",
+                )
                 report["stopped"], report["fatal"] = f"integration failure on {key}: {type(exc).__name__}", True
                 persist()
                 break
@@ -230,10 +310,17 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
                 record(c, recorder, "refused", error=result.error, error_category="invocation_limit")
                 report["stopped"], report["fatal"] = f"invocation limit {config.max_calls} reached on {key}", True
             else:
-                category = {"verdict": None, "invalid_response": "invalid_response",
-                            "provider_failure": "provider"}[result.status]
-                record(c, recorder, result.status, error=result.error, error_category=category,
-                       verdict=result.verdict.model_dump() if result.verdict else None)
+                category = {"verdict": None, "invalid_response": "invalid_response", "provider_failure": "provider"}[
+                    result.status
+                ]
+                record(
+                    c,
+                    recorder,
+                    result.status,
+                    error=result.error,
+                    error_category=category,
+                    verdict=result.verdict.model_dump() if result.verdict else None,
+                )
                 if result.status == "provider_failure":
                     report["stopped"], report["fatal"] = f"provider failure on {key}: {result.error}", True
             persist()
@@ -255,17 +342,24 @@ def run_judge(reports: list[tuple[str, Path]], dataset: Path, config: JudgeConfi
     return report, path
 
 
-def _finish(report: dict[str, Any], inputs: list[dict[str, Any]], config: JudgeConfig,
-            prices: dict[str, float]) -> None:
+def _finish(
+    report: dict[str, Any], inputs: list[dict[str, Any]], config: JudgeConfig, prices: dict[str, float]
+) -> None:
     """Usage totals and the annotation sets (valid verdicts only, one set per input report)."""
     report["usage"] = run_usage([r["usage"] for r in report["results"]], prices)
     judge_id = f"{config.model} ({config.generation}, {JUDGE_RUBRIC_VERSION})"
     sets = []
     for i in inputs:
-        verdicts = [JudgeResult(r["question_id"], "verdict", JudgeVerdict.model_validate(r["verdict"]),
-                                candidate_sha256=r["candidate_sha256"])
-                    for r in report["results"] if r["report"] == i["report"] and r["status"] == "verdict"]
+        verdicts = [
+            JudgeResult(
+                r["question_id"],
+                "verdict",
+                JudgeVerdict.model_validate(r["verdict"]),
+                candidate_sha256=r["candidate_sha256"],
+            )
+            for r in report["results"]
+            if r["report"] == i["report"] and r["status"] == "verdict"
+        ]
         if verdicts:
-            sets.append(as_annotation_set(verdicts, i["report"], i["label"], judge_id, i["report_sha256"])
-                        .model_dump())
+            sets.append(as_annotation_set(verdicts, i["report"], i["label"], judge_id, i["report_sha256"]).model_dump())
     report["annotation_sets"] = sets

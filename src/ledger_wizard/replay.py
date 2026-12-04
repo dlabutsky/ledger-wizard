@@ -42,8 +42,10 @@ def main(argv: list[str] | None = None) -> int:
     rep, run = result.replay, result.run
     print(f"Replayed {rep.trace}")
     print(f"  scenario {result.scenario} | recorded {rep.recorded_at} ({rep.recorded_mode}, {rep.recorded_model})")
-    print(f"  termination {run.termination} | ledger status {result.ledger_status} | "
-          f"{run.api_calls} recorded responses | {run.input_tokens:,} in / {run.output_tokens:,} out tokens")
+    print(
+        f"  termination {run.termination} | ledger status {result.ledger_status} | "
+        f"{run.api_calls} recorded responses | {run.input_tokens:,} in / {run.output_tokens:,} out tokens"
+    )
     print(f"  input compatibility: {'INCOMPATIBLE' if rep.compatibility else 'compatible'}")
     for issue in rep.compatibility:
         print(f"    - {issue}")
@@ -54,12 +56,20 @@ def main(argv: list[str] | None = None) -> int:
     for diff in rep.final_result_differences:
         print(f"    - {diff}")
     if rep.provenance:
-        print(f"  provenance: {rep.provenance['status'].replace('_', ' ')}"
-              + (f" (not recorded: {', '.join(rep.provenance['unverifiable'])})" if rep.provenance["unverifiable"]
-                 else ""))
-    print("  verdict: " + {
-        "exact": "EXACT REPRODUCTION",
-        "not_reproduced": "NOT REPRODUCED (compatible inputs, different execution results)",
-        "diagnostic": "DIAGNOSTIC REPLAY ONLY (inputs or configuration differ; not a reproduction)",
-    }[rep.status])
+        print(
+            f"  provenance: {rep.provenance['status'].replace('_', ' ')}"
+            + (
+                f" (not recorded: {', '.join(rep.provenance['unverifiable'])})"
+                if rep.provenance["unverifiable"]
+                else ""
+            )
+        )
+    print(
+        "  verdict: "
+        + {
+            "exact": "EXACT REPRODUCTION",
+            "not_reproduced": "NOT REPRODUCED (compatible inputs, different execution results)",
+            "diagnostic": "DIAGNOSTIC REPLAY ONLY (inputs or configuration differ; not a reproduction)",
+        }[rep.status]
+    )
     return 0 if rep.exact else 1

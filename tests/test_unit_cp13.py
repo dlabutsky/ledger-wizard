@@ -64,8 +64,12 @@ def test_the_attempt_limit_refuses_a_call_before_it_is_sent():
 def test_a_live_run_stops_at_the_attempt_limit_as_a_fatal_stop(tmp_path, dataset, stubbed):  # noqa: F811
     report, _ = run(tmp_path, dataset, RunConfig(generation="live", max_calls=1), FakeLiveClient)
     assert report["stopped"] == "call limit 1 reached before q-none"  # the per-question pre-check stops first
-    budget_report, _ = run(tmp_path, dataset, RunConfig(generation="live", max_calls=1, pipeline="agentic",
-                                                         max_llm_calls=1), FakeLiveClient)
+    budget_report, _ = run(
+        tmp_path,
+        dataset,
+        RunConfig(generation="live", max_calls=1, pipeline="agentic", max_llm_calls=1),
+        FakeLiveClient,
+    )
     assert budget_report["api_calls"] == 1 and budget_report["usage"]["logical_invocations"] == 1
 
 
@@ -117,8 +121,11 @@ def test_a_changed_aggregate_citation_verdict_is_never_an_exact_replay(tmp_path,
     entry = next(e for e in report["questions"] if e["result"]["citations"])
     altered = copy.deepcopy(report)
     target = next(e for e in altered["questions"] if e["id"] == entry["id"])
-    target["result"] |= {"citations": [], "citation_problems": ["an answered response must cite at least one source"],
-                         "citation_state": "failed"}
+    target["result"] |= {
+        "citations": [],
+        "citation_problems": ["an answered response must cite at least one source"],
+        "citation_state": "failed",
+    }
     out = replay_report(altered, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
     (q,) = [r for r in out["questions"] if r["id"] == entry["id"]]
     assert q["status"] == "not_reproduced" and "citation_state" in q["differences"][0]
@@ -130,7 +137,9 @@ def test_a_changed_aggregate_citation_verdict_is_never_an_exact_replay(tmp_path,
     assert out["usage"]["incurred_now_usd"] == 0.0
     # the fake models report no cache: their revisions are unknown now, so not verified (13.1 F2)
     assert (out["provenance"]["status"], out["provenance"]["unverifiable"]) == (
-        "partially_verifiable", ["embedding.revision", "reranker.revision"])
+        "partially_verifiable",
+        ["embedding.revision", "reranker.revision"],
+    )
 
 
 def test_a_changed_aggregate_citation_verdict_breaks_behavioural_parity(tmp_path, dataset, stubbed):  # noqa: F811
@@ -162,8 +171,13 @@ def test_reports_before_manifests_are_partially_verifiable_never_filled_in(tmp_p
     assert out["provenance"]["status"] == "partially_verifiable" and "scenarios" in out["provenance"]["unverifiable"]
     no_git = recorded_manifest(legacy | {"git_commit": None, "config": legacy["config"] | {"rerank": False}})
     assert no_git["recorded"]["git"]["dirty"] is None and no_git["recorded"]["reranker"] is None
-    v81 = recorded_manifest(legacy | {"config": {k: v for k, v in legacy["config"].items() if k != "reranker"}
-                                      | {"rerank": "Xenova/ms-marco-MiniLM-L-6-v2"}})  # how 8.1 recorded it
+    v81 = recorded_manifest(
+        legacy
+        | {
+            "config": {k: v for k, v in legacy["config"].items() if k != "reranker"}
+            | {"rerank": "Xenova/ms-marco-MiniLM-L-6-v2"}
+        }
+    )  # how 8.1 recorded it
     assert v81["recorded"]["retrieval"]["rerank"] is True
     assert v81["recorded"]["reranker"] == {"name": "Xenova/ms-marco-MiniLM-L-6-v2"}
 
@@ -173,8 +187,19 @@ def test_an_incompatible_baseline_manifest_is_refused(tmp_path, dataset, stubbed
     baseline["manifest"]["recorded"]["prompt_sha256"] = "0" * 64
     Path(path).write_text(json.dumps(baseline), encoding="utf-8")
     with pytest.raises(ValueError, match="prompt_sha256"):
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
-                       lambda p: ExtractiveMockClient(), dataset, tmp_path / "out", baseline=Path(path))
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(),
+            Settings(),
+            lambda p: ExtractiveMockClient(),
+            dataset,
+            tmp_path / "out",
+            baseline=Path(path),
+        )
 
 
 # ------------------------------------------------------------------------- accounting final-result snapshots
@@ -182,20 +207,29 @@ def test_an_incompatible_baseline_manifest_is_refused(tmp_path, dataset, stubbed
 
 def test_snapshot_differences_name_each_changed_path():
     assert snapshot_differences({"a": 1, "b": [1, 2], "c": {"x": 1}}, {"a": 1, "b": [1, 3], "d": 2}) == [
-        "b[1]: 2 != 3", "c: missing in the replay", "d: added in the replay"]
+        "b[1]: 2 != 3",
+        "c: missing in the replay",
+        "d: added in the replay",
+    ]
     assert snapshot_differences([1], [1, 2]) == ["final result: [1] != [1, 2]"]
     assert snapshot_differences({"a": 1}, {"a": 1}) == []
 
 
 def test_a_changed_financial_result_is_detected_with_unchanged_tool_calls(trace_dir):  # noqa: F811
-    live = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(
-        good_proposal_dict()), model="claude-haiku-5-5"))
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
     trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
     assert trace["format"] == 2 and trace["final_result"]["ledger_status"] == "complete"
     assert trace["manifest"]["report"]["kind"] == "accounting_trace" and trace["final_result"]["posted_entries"]
     replay = workflow.replay_trace(Path(live.trace_path)).replay
-    assert (replay.final_result, replay.status, replay.provenance["status"]) == ("identical", "exact",
-                                                                                "verified_compatible")
+    assert (replay.final_result, replay.status, replay.provenance["status"]) == (
+        "identical",
+        "exact",
+        "verified_compatible",
+    )
     code = next(iter(trace["final_result"]["balances"]))
     trace["final_result"]["balances"][code] = "123.45"  # e.g. a changed posting rule changed a balance
     Path(live.trace_path).write_text(json.dumps(trace), encoding="utf-8")
@@ -205,8 +239,11 @@ def test_a_changed_financial_result_is_detected_with_unchanged_tool_calls(trace_
 
 
 def test_historical_traces_keep_their_guarantees_and_report_no_snapshot(trace_dir):  # noqa: F811
-    live = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(
-        good_proposal_dict()), model="claude-haiku-5-5"))
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
     trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
     old = {k: v for k, v in trace.items() if k not in ("final_result", "manifest")} | {"format": 1}
     Path(live.trace_path).write_text(json.dumps(old), encoding="utf-8")
@@ -221,12 +258,23 @@ def test_historical_traces_keep_their_guarantees_and_report_no_snapshot(trace_di
 
 
 def test_the_replay_cli_reports_final_result_and_provenance(monkeypatch, capsys):
-    rep = ReplayReport(trace="t.json", recorded_at="2026-12-01", recorded_mode="live", recorded_model="m",
-                       compatibility=[], differences=[], final_result="different",
-                       final_result_differences=["balances.1000: '1.00' != '2.00'"],
-                       provenance={"status": "partially_verifiable", "unverifiable": ["scenarios"], "differences": []})
-    result = SimpleNamespace(replay=rep, scenario="unit", ledger_status="partial", run=SimpleNamespace(
-        termination="completed", model_calls=[1], api_calls=1, input_tokens=1, output_tokens=1))
+    rep = ReplayReport(
+        trace="t.json",
+        recorded_at="2026-12-01",
+        recorded_mode="live",
+        recorded_model="m",
+        compatibility=[],
+        differences=[],
+        final_result="different",
+        final_result_differences=["balances.1000: '1.00' != '2.00'"],
+        provenance={"status": "partially_verifiable", "unverifiable": ["scenarios"], "differences": []},
+    )
+    result = SimpleNamespace(
+        replay=rep,
+        scenario="unit",
+        ledger_status="partial",
+        run=SimpleNamespace(termination="completed", model_calls=[1], api_calls=1, input_tokens=1, output_tokens=1),
+    )
     monkeypatch.setattr(replay_cli, "replay_trace", lambda path: result)
     assert replay_cli.main(["t.json"]) == 1
     out = capsys.readouterr().out
@@ -243,7 +291,11 @@ def test_cli_analyze_reanalyzes_saved_reports_offline(tmp_path, dataset, stubbed
     out = tmp_path / "analysis.json"
     assert cli.main(["analyze", f"standard={std}", str(agent), "--dataset", str(dataset), "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    assert printed.startswith("standard: references original, status match") and "no annotations" in printed and "top-k 5: agentic" in printed
+    assert (
+        printed.startswith("standard: references original, status match")
+        and "no annotations" in printed
+        and "top-k 5: agentic" in printed
+    )
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["label"] for r in saved["runs"]] == ["standard", Path(agent).stem]
     assert cli.main(["analyze", str(std), "--dataset", str(dataset)]) == 0

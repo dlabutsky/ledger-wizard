@@ -74,4 +74,5 @@ def test_schemas_are_strict_and_closed():
         assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
 
+
 pytestmark = pytest.mark.integration

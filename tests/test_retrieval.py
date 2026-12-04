@@ -31,8 +31,9 @@ def qdrant():
 
 
 def index_all(client, embedder, chunking=ChunkingConfig()):
-    return {n: index_scenario(client, embedder, load_scenario(n), chunking, payload_index=False)
-            for n in list_scenarios()}
+    return {
+        n: index_scenario(client, embedder, load_scenario(n), chunking, payload_index=False) for n in list_scenarios()
+    }
 
 
 def all_points(client):
@@ -48,7 +49,7 @@ def test_all_scenarios_index_with_safe_payload_only(qdrant, fake_embedder):
     for p in points:
         assert set(p.payload) == set(PAYLOAD_FIELDS)
         doc = next(d for d in load_scenario(p.payload["scenario_id"]).documents if d.doc_id == p.payload["doc_id"])
-        assert doc.text[p.payload["char_start"]:p.payload["char_end"]] == p.payload["text"]
+        assert doc.text[p.payload["char_start"] : p.payload["char_end"]] == p.payload["text"]
     blob = " ".join(str(p.payload) for p in points).lower()
     for forbidden in ("posting_doc", "distractor_doc", "expected_entries", "mock_run", "toolu_", "scenario_notes"):
         assert forbidden not in blob
@@ -65,7 +66,9 @@ def test_reindexing_is_idempotent(qdrant, fake_embedder):
 def test_repeated_doc_ids_stay_isolated_per_scenario(qdrant, fake_embedder):
     index_all(qdrant, fake_embedder)
     for scenario_id in ("a_normal", "b_duplicate", "c_inconsistent"):
-        hits = search_documents(qdrant, fake_embedder, load_scenario(scenario_id), "supplier invoice total due", top_k=50)
+        hits = search_documents(
+            qdrant, fake_embedder, load_scenario(scenario_id), "supplier invoice total due", top_k=50
+        )
         assert hits and {h.scenario_id for h in hits} == {scenario_id}
         assert len(hits) == len(load_scenario(scenario_id).documents)  # all chunks of that scenario, no others
 
@@ -117,7 +120,7 @@ def test_search_refuses_stale_index_until_reindexed(qdrant, fake_embedder):
 
     index_scenario(qdrant, fake_embedder, scenario, payload_index=False)
     (top,) = search_documents(qdrant, fake_embedder, scenario, "corrected invoice total 1,100.00", top_k=1)
-    assert top.doc_id == "D001" and scenario.documents[0].text[top.char_start:top.char_end] == top.text
+    assert top.doc_id == "D001" and scenario.documents[0].text[top.char_start : top.char_end] == top.text
     assert index_status(qdrant, fake_embedder, load_scenario("a_normal")).state == "not_indexed"  # isolation
 
 
@@ -127,7 +130,7 @@ def test_explicit_non_default_chunking_is_supported_and_enforced(qdrant, fake_em
     report = index_scenario(qdrant, fake_embedder, scenario, small, payload_index=False)
     assert report.chunks > len(scenario.documents)  # real multi-chunk documents
     hits = search_documents(qdrant, fake_embedder, scenario, "memo document retention", top_k=3, chunking=small)
-    assert hits and all(scenario_doc(scenario, h.doc_id)[h.char_start:h.char_end] == h.text for h in hits)
+    assert hits and all(scenario_doc(scenario, h.doc_id)[h.char_start : h.char_end] == h.text for h in hits)
     with pytest.raises(IncompatibleIndexError, match="chunk=24/4"):
         search_documents(qdrant, fake_embedder, scenario, "memo")  # default chunking: refused, not mixed
 

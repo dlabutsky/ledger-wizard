@@ -39,17 +39,29 @@ def test_demo_traces_mirror_every_execution_path(tmp_path, offline):
     assert offline == [] and not telemetry.enabled()
     spans = telemetry.load_spans(summary["spans_file"])
     assert [t["name"] for t in summary["traces"]] == [
-        "invoke_agent accounting", "invoke_workflow standard_rag", "invoke_agent agentic_rag",
-        "invoke_agent langgraph_rag", "invoke_workflow conversation_turn", "human_review decision"]
-    assert summary["outcomes"] == {"accounting": "complete", "standard": "answered", "agentic": "answered",
-                                   "langgraph": "answered", "langgraph_mcp": None, "turn": "paused",
-                                   "decision": "approved"}
+        "invoke_agent accounting",
+        "invoke_workflow standard_rag",
+        "invoke_agent agentic_rag",
+        "invoke_agent langgraph_rag",
+        "invoke_workflow conversation_turn",
+        "human_review decision",
+    ]
+    assert summary["outcomes"] == {
+        "accounting": "complete",
+        "standard": "answered",
+        "agentic": "answered",
+        "langgraph": "answered",
+        "langgraph_mcp": None,
+        "turn": "paused",
+        "decision": "approved",
+    }
     by_trace = {t["name"]: observability.span_rows(spans, t["trace_id"]) for t in summary["traces"]}
     accounting = [r["name"] for r in by_trace["invoke_agent accounting"]]
     assert accounting[0] == "invoke_agent accounting" and accounting.count("execute_tool submit_proposal") == 1
     root = by_trace["invoke_agent accounting"][0]["attributes"]
     assert root["gen_ai.usage.input_tokens"] > 0 and root["ledgerwizard.model_calls"] == accounting.count(
-        "chat scripted-mock")
+        "chat scripted-mock"
+    )
     agentic = by_trace["invoke_agent agentic_rag"]
     searches = [r for r in agentic if r["name"] == "execute_tool search_documents"]
     assert searches and all(r["depth"] == 1 for r in searches)

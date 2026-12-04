@@ -30,8 +30,12 @@ def offline_qdrant(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(
     "index, element, status",
-    [(0, "success", "COMPLETE"), (1, "success", "COMPLETE"), (2, "warning", "PARTIAL"),
-     (3, "success", "COMPLETE")],  # 3 = first FinBalance import
+    [
+        (0, "success", "COMPLETE"),
+        (1, "success", "COMPLETE"),
+        (2, "warning", "PARTIAL"),
+        (3, "success", "COMPLETE"),
+    ],  # 3 = first FinBalance import
 )
 def test_scenario_runs_in_ui(index, element, status):
     at = AppTest.from_file(APP, default_timeout=30).run()
@@ -46,18 +50,37 @@ def test_scenario_runs_in_ui(index, element, status):
     assert "INCOMPLETE" not in every and "UNAVAILABLE" not in every
 
 
-BAD_SUBMIT = {"type": "tool_use", "id": "t", "name": "submit_proposal", "input": {"entries": [{
-    "entry_id": "E1", "date": "2026-03-03", "description": "x", "event_type": "supplier_invoice",
-    "document_ref": "NW-118", "lines": [{"account": "9999", "side": "debit", "amount": "800.00"},
-                                        {"account": "2000", "side": "credit", "amount": "800.00", "counterparty": "N"}],
-    "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 800.00"}]}]}}
+BAD_SUBMIT = {
+    "type": "tool_use",
+    "id": "t",
+    "name": "submit_proposal",
+    "input": {
+        "entries": [
+            {
+                "entry_id": "E1",
+                "date": "2026-03-03",
+                "description": "x",
+                "event_type": "supplier_invoice",
+                "document_ref": "NW-118",
+                "lines": [
+                    {"account": "9999", "side": "debit", "amount": "800.00"},
+                    {"account": "2000", "side": "credit", "amount": "800.00", "counterparty": "N"},
+                ],
+                "evidence": [{"doc_id": "D001", "quote": "Total due: EUR 800.00"}],
+            }
+        ]
+    },
+}
 GIVE_UP = {"content": [{"type": "text", "text": "giving up"}], "stop_reason": "end_turn"}
 
 
-@pytest.mark.parametrize("script, status", [
-    ([{"content": [BAD_SUBMIT]}] * 3, "INCOMPLETE"),  # retry limit: proposal kept, run unsuccessful
-    ([GIVE_UP, GIVE_UP], "UNAVAILABLE"),  # no proposal at all
-])
+@pytest.mark.parametrize(
+    "script, status",
+    [
+        ([{"content": [BAD_SUBMIT]}] * 3, "INCOMPLETE"),  # retry limit: proposal kept, run unsuccessful
+        ([GIVE_UP, GIVE_UP], "UNAVAILABLE"),  # no proposal at all
+    ],
+)
 def test_ui_shows_unsuccessful_runs_as_errors_never_complete(monkeypatch, script, status):
     """Regression (F4): 'COMPLETE' is a substring of 'INCOMPLETE'; assert the exact banner and its type."""
     from ledger_wizard import workflow
@@ -106,8 +129,11 @@ def test_rag_tab_asks_for_indexing_first_without_calling_anything(monkeypatch):
 def test_semantic_search_tab_renders_without_server_or_model():
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert [t.label for t in at.tabs][-3:] == ["🔎 Semantic search", "💬 Ask documents (RAG)",
-                                              "📈 Evaluation & observability"]
+    assert [t.label for t in at.tabs][-3:] == [
+        "🔎 Semantic search",
+        "💬 Ask documents (RAG)",
+        "📈 Evaluation & observability",
+    ]
     assert any("is not indexed yet" in w.value for w in at.warning)
     assert any("**Dimensions** 384" in m.value for m in at.markdown)
     assert "Example query" in [s.label for s in at.selectbox]
@@ -140,12 +166,24 @@ def saved(monkeypatch, tmp_path):
     index_scenario(client, embedder, scenario, payload_index=False)
     out = {}
     with open_store(db) as store:
-        for name, question, kw in (("paused", "What is the total of invoice SI-0042?", {"review": True}),
-                                   ("done", "What is the total of invoice NW-118?", {}),
-                                   ("abstain", "Zebra quantum?", {}),
-                                   ("failed", "What is due?", {"model_client": Model(RuntimeError("down"))})):
-            out[name] = ask_in_thread(store, new_thread_id(), client, embedder, scenario, question,
-                                      ThreadConfig(candidates=10), new=True, settings=Settings(), **kw)
+        for name, question, kw in (
+            ("paused", "What is the total of invoice SI-0042?", {"review": True}),
+            ("done", "What is the total of invoice NW-118?", {}),
+            ("abstain", "Zebra quantum?", {}),
+            ("failed", "What is due?", {"model_client": Model(RuntimeError("down"))}),
+        ):
+            out[name] = ask_in_thread(
+                store,
+                new_thread_id(),
+                client,
+                embedder,
+                scenario,
+                question,
+                ThreadConfig(candidates=10),
+                new=True,
+                settings=Settings(),
+                **kw,
+            )
     client.close()
     assert [t.status for t in out.values()] == ["paused", "completed", "completed", "failed"]
     return SimpleNamespace(db=db, **out)
@@ -180,7 +218,9 @@ def test_published_withheld_and_failed_turns_are_restored_after_a_restart(saved)
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.abstain.thread_id)
     assert any("**INSUFFICIENT EVIDENCE**" in w.value for w in at.warning)  # a published abstention
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.failed.thread_id)
-    assert any("Turn 1: failed." in e.value for e in at.error) and not any("**ANSWERED**" in s.value for s in at.success)
+    assert any("Turn 1: failed." in e.value for e in at.error) and not any(
+        "**ANSWERED**" in s.value for s in at.success
+    )
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
     assert any("Pending review (turn 1)" in w.value for w in at.warning)
     assert not any("**ANSWERED**" in s.value for s in at.success)  # a candidate is not shown as a published answer
@@ -230,9 +270,14 @@ def test_a_click_on_a_view_that_changed_meanwhile_is_refused(saved):
     at = conversation(AppTest.from_file(APP, default_timeout=30).run(), saved.paused.thread_id)
     p = saved.paused
     with open_store(saved.db) as store:  # someone else decides first (another tab of the same app)
-        decide_review(store, p.thread_id, load_scenario("a_normal"), {
-            "thread_id": p.thread_id, "turn": 1, "review_id": p.review["review_id"], "decision": "reject"},
-            checkpoint_id=p.checkpoint_id, settings=Settings())
+        decide_review(
+            store,
+            p.thread_id,
+            load_scenario("a_normal"),
+            {"thread_id": p.thread_id, "turn": 1, "review_id": p.review["review_id"], "decision": "reject"},
+            checkpoint_id=p.checkpoint_id,
+            settings=Settings(),
+        )
     at.button(key=f"approve_{p.review['review_id']}").click().run()
     assert any("no review is pending" in e.value or "stale action" in e.value for e in at.error)
     assert stored(saved, p.thread_id).status == "rejected"  # the earlier decision stands; nothing was published

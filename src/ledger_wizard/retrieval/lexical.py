@@ -83,7 +83,10 @@ class _LuceneBM25(BM25Okapi):
 
 
 def bm25_search(
-    chunks: Sequence[SearchHit], query: str, limit: int, doc_type: str | None = None,
+    chunks: Sequence[SearchHit],
+    query: str,
+    limit: int,
+    doc_type: str | None = None,
 ) -> list[SearchHit]:
     """Chunks ranked by BM25 (``score`` = BM25 score), best first; at most ``limit``.
 
@@ -99,8 +102,11 @@ def bm25_search(
         return []
     scores = _LuceneBM25(corpus, k1=K1, b=B).get_scores(terms)
     ranked = sorted(
-        (dataclasses.replace(c, score=float(s)) for c, s in zip(chunks, scores, strict=True)
-         if s > 0 and (doc_type is None or c.doc_type == doc_type)),
+        (
+            dataclasses.replace(c, score=float(s))
+            for c, s in zip(chunks, scores, strict=True)
+            if s > 0 and (doc_type is None or c.doc_type == doc_type)
+        ),
         key=lambda h: (-h.score, h.doc_id, h.chunk_index),
     )
     return ranked[:limit]

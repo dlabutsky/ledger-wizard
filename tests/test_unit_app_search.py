@@ -23,8 +23,16 @@ def hit(doc_id, score=0.5, chunk=0, scenario_id="a_normal"):
 
 
 def dense_result(*docs, mode="dense", reranked=False, timings=None):
-    hits = [RankedHit(hit(d, 0.7 - i / 10), rank=i + 1, score=round(0.7 - i / 10, 2), dense_rank=i + 1,
-                      dense_score=round(0.7 - i / 10, 2)) for i, d in enumerate(docs)]
+    hits = [
+        RankedHit(
+            hit(d, 0.7 - i / 10),
+            rank=i + 1,
+            score=round(0.7 - i / 10, 2),
+            dense_rank=i + 1,
+            dense_score=round(0.7 - i / 10, 2),
+        )
+        for i, d in enumerate(docs)
+    ]
     return RetrievalResult(mode, reranked, hits, len(hits), timings or {"dense": 4.0, "retrieval": 4.2, "total": 4.2})
 
 
@@ -39,10 +47,19 @@ def ui(monkeypatch):
     st.radio.return_value = "Dense"
     monkeypatch.setattr(app, "st", st)
     client = MagicMock(name="qdrant")
-    env = SimpleNamespace(st=st, col=col, client=client, statuses=[IndexStatus("indexed", 5)], retrieved=[],
-                          indexed=[], result=dense_result("D003", "D004"), clicks={}, boxes={},
-                          numbers={"Final top-k": 3, "Candidate depth": 10, "RRF constant k (hybrid)": 60},
-                          embedder_loads=0)
+    env = SimpleNamespace(
+        st=st,
+        col=col,
+        client=client,
+        statuses=[IndexStatus("indexed", 5)],
+        retrieved=[],
+        indexed=[],
+        result=dense_result("D003", "D004"),
+        clicks={},
+        boxes={},
+        numbers={"Final top-k": 3, "Candidate depth": 10, "RRF constant k (hybrid)": 60},
+        embedder_loads=0,
+    )
 
     def button(label, **kw):
         name = "index" if label.startswith("Index") else "compare" if label.startswith("Compare") else "search"
@@ -50,8 +67,9 @@ def ui(monkeypatch):
 
     st.button.side_effect = button
     # boxes: "Rerank" (the rerank option), "model" / "reranker" (the one-time download permissions)
-    st.checkbox.side_effect = lambda label, **kw: env.boxes.get(label.split()[0] if label.startswith("Rerank")
-                                                                else label.split()[2], False)
+    st.checkbox.side_effect = lambda label, **kw: env.boxes.get(
+        label.split()[0] if label.startswith("Rerank") else label.split()[2], False
+    )
     col.number_input.side_effect = lambda label, **kw: env.numbers[label]
 
     def status(c, e, sc, ch):
@@ -61,8 +79,9 @@ def ui(monkeypatch):
         return value
 
     def fake_retrieve(c, e, sc, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking):
-        env.retrieved.append((e, sc.name, query, mode, top_k, candidates, doc_type, reranker, rrf_k,
-                              chunking.chunk_size))
+        env.retrieved.append(
+            (e, sc.name, query, mode, top_k, candidates, doc_type, reranker, rrf_k, chunking.chunk_size)
+        )
         if isinstance(env.result, Exception):
             raise env.result
         return env.result
@@ -90,8 +109,15 @@ def ui(monkeypatch):
 
 
 def make_scenario(name="a_normal"):
-    docs = make_documents() + [SourceDocument(doc_id="D004", filename="D004.txt", doc_type="remittance_advice",
-                                              title="Remittance", text="EUR 1,200.00 partial payment")]
+    docs = make_documents() + [
+        SourceDocument(
+            doc_id="D004",
+            filename="D004.txt",
+            doc_type="remittance_advice",
+            title="Remittance",
+            text="EUR 1,200.00 partial payment",
+        )
+    ]
     return SimpleNamespace(name=name, title="A", description="", context=make_context(), documents=docs)
 
 
@@ -117,9 +143,14 @@ def test_shows_models_collection_retrieval_kind_and_dashboard_link(ui, scenario,
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:7333")
     app.render_semantic_search(scenario)
     info = texts(ui.st.markdown)
-    for part in ("**Model** `BAAI/bge-small-en-v1.5`", "**Dimensions** 384", "**Chunks** 256 tokens, overlap 32",
-                 "**Collection** `ledgerwizard_documents`", "**Reranker** `Xenova/ms-marco-MiniLM-L-6-v2` (optional)",
-                 "[Open Qdrant Dashboard](http://127.0.0.1:7333/dashboard)"):
+    for part in (
+        "**Model** `BAAI/bge-small-en-v1.5`",
+        "**Dimensions** 384",
+        "**Chunks** 256 tokens, overlap 32",
+        "**Collection** `ledgerwizard_documents`",
+        "**Reranker** `Xenova/ms-marco-MiniLM-L-6-v2` (optional)",
+        "[Open Qdrant Dashboard](http://127.0.0.1:7333/dashboard)",
+    ):
         assert part in info
     caption = texts(ui.st.caption)
     assert "not RAG" in caption and "Reciprocal Rank Fusion" in caption and "none is a probability" in caption
@@ -160,11 +191,14 @@ def test_incompatible_collection_blocks_indexing(ui, scenario):
     ui.st.button.assert_not_called()
 
 
-@pytest.mark.parametrize("status, shown", [
-    (IndexStatus("not_indexed", 0), "is not indexed yet (no chunks)"),
-    (IndexStatus("no_collection", 0, "collection 'x' does not exist yet"), "does not exist yet"),
-    (IndexStatus("stale", 5, "changed: D001"), "out of date (changed: D001). Reindex before searching."),
-])
+@pytest.mark.parametrize(
+    "status, shown",
+    [
+        (IndexStatus("not_indexed", 0), "is not indexed yet (no chunks)"),
+        (IndexStatus("no_collection", 0, "collection 'x' does not exist yet"), "does not exist yet"),
+        (IndexStatus("stale", 5, "changed: D001"), "out of date (changed: D001). Reindex before searching."),
+    ],
+)
 def test_unindexed_and_stale_states_warn(ui, scenario, status, shown):
     ui.statuses = [status]
     app.render_semantic_search(scenario)
@@ -190,10 +224,13 @@ def test_missing_embedding_model_blocks_only_what_needs_it(ui, scenario, monkeyp
     assert disabled(ui) == {"Index": True, "Search": search_disabled, "Compare": True}
 
 
-@pytest.mark.parametrize("rerank, allowed, search_disabled, compare_disabled", [
-    (True, False, True, True), (True, True, False, False), (False, False, False, True)])
-def test_missing_reranker_requires_explicit_download_permission(ui, scenario, monkeypatch, rerank, allowed,
-                                                                 search_disabled, compare_disabled):
+@pytest.mark.parametrize(
+    "rerank, allowed, search_disabled, compare_disabled",
+    [(True, False, True, True), (True, True, False, False), (False, False, False, True)],
+)
+def test_missing_reranker_requires_explicit_download_permission(
+    ui, scenario, monkeypatch, rerank, allowed, search_disabled, compare_disabled
+):
     monkeypatch.setattr(app, "is_reranker_cached", lambda: False)
     ui.boxes = {"Rerank": rerank, "reranker": allowed}
     app.render_semantic_search(scenario)
@@ -228,8 +265,17 @@ def test_dense_search_shows_ranks_scores_latency_and_metadata(ui, scenario):
     press(ui, scenario)
     assert ui.retrieved == [("EMBEDDER", "a_normal", "bank payment", "dense", 3, 10, None, None, 60, 256)]
     (rows,), _ = ui.st.dataframe.call_args
-    assert rows[0] == {"Rank": 1, "Document": "D003", "Type": "memo", "Chunk": 0, "Chars": "0–12", "Score": 0.7,
-                       "Dense rank": 1, "Cosine": 0.7, "Text": "line one line two"}
+    assert rows[0] == {
+        "Rank": 1,
+        "Document": "D003",
+        "Type": "memo",
+        "Chunk": 0,
+        "Chars": "0–12",
+        "Score": 0.7,
+        "Dense rank": 1,
+        "Cosine": 0.7,
+        "Text": "line one line two",
+    }
     assert "#1 · 0.7000 · D003 · chunk 0 · chars 0–12" in texts(ui.st.expander)
     assert ui.st.code.call_args_list[0].args[0] == "line one\nline two"
     details = ui.st.json.call_args_list[1].args[0]
@@ -243,8 +289,13 @@ def test_dense_search_shows_ranks_scores_latency_and_metadata(ui, scenario):
 
 def test_bm25_search_loads_no_embedding_model(ui, scenario):
     ui.st.radio.return_value = "BM25"
-    ui.result = RetrievalResult("bm25", False, [RankedHit(hit("D004", 2.5), 1, 2.5, bm25_rank=1, bm25_score=2.5)], 1,
-                                {"bm25": 1.5, "retrieval": 1.6, "total": 1.6})
+    ui.result = RetrievalResult(
+        "bm25",
+        False,
+        [RankedHit(hit("D004", 2.5), 1, 2.5, bm25_rank=1, bm25_score=2.5)],
+        1,
+        {"bm25": 1.5, "retrieval": 1.6, "total": 1.6},
+    )
     press(ui, scenario)
     assert ui.retrieved[0][0] is app.BgeEmbedder and ui.retrieved[0][3] == "bm25" and ui.embedder_loads == 0
     (rows,), _ = ui.st.dataframe.call_args
@@ -256,26 +307,50 @@ def test_hybrid_search_with_reranking_shows_every_component(ui, scenario):
     ui.st.radio.return_value = "Hybrid"
     ui.boxes = {"Rerank": True}
     ui.numbers["RRF constant k (hybrid)"] = 10
-    ui.result = RetrievalResult("hybrid", True, [RankedHit(hit("D004"), 1, 2.1, dense_rank=3, dense_score=0.57,
-                                                           bm25_rank=None, bm25_score=None, rrf_score=0.0769,
-                                                           rerank_score=2.1)],
-                                8, {"dense": 9.0, "bm25": 1.0, "retrieval": 10.3, "rerank": 150.4, "total": 160.7})
+    ui.result = RetrievalResult(
+        "hybrid",
+        True,
+        [
+            RankedHit(
+                hit("D004"),
+                1,
+                2.1,
+                dense_rank=3,
+                dense_score=0.57,
+                bm25_rank=None,
+                bm25_score=None,
+                rrf_score=0.0769,
+                rerank_score=2.1,
+            )
+        ],
+        8,
+        {"dense": 9.0, "bm25": 1.0, "retrieval": 10.3, "rerank": 150.4, "total": 160.7},
+    )
     press(ui, scenario)
     assert ui.retrieved[0][3] == "hybrid" and ui.retrieved[0][7] == "RERANKER" and ui.retrieved[0][8] == 10
     (rows,), _ = ui.st.dataframe.call_args
     assert {k: rows[0][k] for k in ("Dense rank", "Cosine", "BM25 rank", "BM25", "RRF", "Rerank logit")} == {
-        "Dense rank": 3, "Cosine": 0.57, "BM25 rank": None, "BM25": None, "RRF": 0.0769, "Rerank logit": 2.1}
+        "Dense rank": 3,
+        "Cosine": 0.57,
+        "BM25 rank": None,
+        "BM25": None,
+        "RRF": 0.0769,
+        "Rerank logit": 2.1,
+    }
     caption = texts(ui.st.caption)
     assert "1 result(s) from 8 candidate(s) · retrieval 10 ms (dense 9 ms, BM25 1 ms) · reranking 150 ms" in caption
     assert "cross-encoder logit" in caption and "not a probability" in caption
 
 
-@pytest.mark.parametrize("mode, doc_type, message", [
-    ("bm25", "(all)", "BM25 found no chunk in this scenario that shares a search term with the query."),
-    ("bm25", "bank_statement", "BM25 found no chunk among `bank_statement` documents that shares a search term"),
-    ("dense", "bank_statement", "there is no indexed chunk among `bank_statement` documents."),
-    ("hybrid", "(all)", "there is no indexed chunk in this scenario."),
-])
+@pytest.mark.parametrize(
+    "mode, doc_type, message",
+    [
+        ("bm25", "(all)", "BM25 found no chunk in this scenario that shares a search term with the query."),
+        ("bm25", "bank_statement", "BM25 found no chunk among `bank_statement` documents that shares a search term"),
+        ("dense", "bank_statement", "there is no indexed chunk among `bank_statement` documents."),
+        ("hybrid", "(all)", "there is no indexed chunk in this scenario."),
+    ],
+)
 def test_empty_result_is_explained_for_the_method_and_filter(ui, scenario, mode, doc_type, message):
     """Regression: the empty-results text always blamed BM25, even for dense search with a filter."""
     ui.st.radio.return_value = {"bm25": "BM25", "dense": "Dense", "hybrid": "Hybrid"}[mode]
@@ -288,8 +363,14 @@ def test_empty_result_is_explained_for_the_method_and_filter(ui, scenario, mode,
 
 def test_retrieval_notes_are_shown(ui, scenario):
     ui.st.radio.return_value = "Hybrid"
-    ui.result = RetrievalResult("hybrid", False, dense_result("D003").hits, 1, {"retrieval": 1.0, "total": 1.0},
-                                notes=["BM25 skipped: the query has no searchable terms"])
+    ui.result = RetrievalResult(
+        "hybrid",
+        False,
+        dense_result("D003").hits,
+        1,
+        {"retrieval": 1.0, "total": 1.0},
+        notes=["BM25 skipped: the query has no searchable terms"],
+    )
     press(ui, scenario)
     assert "BM25 skipped: the query has no searchable terms" in texts(ui.st.info)
     ui.st.dataframe.assert_called_once()
@@ -346,15 +427,23 @@ def test_search_with_doc_type_filter(ui, scenario):
     ui.col.selectbox.return_value = "bank_statement"
     press(ui, scenario)
     assert ui.retrieved[0][6] == "bank_statement"
-    assert ui.col.selectbox.call_args.args[1] == ["(all)", "bank_statement", "payment_confirmation",
-                                                  "remittance_advice", "supplier_invoice"]
+    assert ui.col.selectbox.call_args.args[1] == [
+        "(all)",
+        "bank_statement",
+        "payment_confirmation",
+        "remittance_advice",
+        "supplier_invoice",
+    ]
 
 
-@pytest.mark.parametrize("docs, element, verdict", [
-    (["D004"], "success", "Expected D004: rank 1."),
-    (["D002", "D001", "D004"], "warning", "Expected D004: rank 3."),
-    (["D002"], "warning", "Expected D004: not in the top 3."),
-])
+@pytest.mark.parametrize(
+    "docs, element, verdict",
+    [
+        (["D004"], "success", "Expected D004: rank 1."),
+        (["D002", "D001", "D004"], "warning", "Expected D004: rank 3."),
+        (["D002"], "warning", "Expected D004: not in the top 3."),
+    ],
+)
 def test_example_query_reports_rank_of_expected_document(ui, scenario, docs, element, verdict):
     ui.st.selectbox.return_value = MISS
     ui.st.text_input.return_value = MISS
@@ -419,8 +508,14 @@ def test_compare_runs_all_six_configurations_for_the_same_query(ui, scenario):
     ui.st.text_input.return_value = MISS
     ui.result = dense_result("D002", "D004")
     press(ui, scenario, "compare")
-    assert [(r[3], r[7]) for r in ui.retrieved] == [("dense", None), ("dense", "RERANKER"), ("bm25", None),
-                                                    ("bm25", "RERANKER"), ("hybrid", None), ("hybrid", "RERANKER")]
+    assert [(r[3], r[7]) for r in ui.retrieved] == [
+        ("dense", None),
+        ("dense", "RERANKER"),
+        ("bm25", None),
+        ("bm25", "RERANKER"),
+        ("hybrid", None),
+        ("hybrid", "RERANKER"),
+    ]
     assert {r[0] for r in ui.retrieved} == {"EMBEDDER"}
     (rows,), _ = ui.st.dataframe.call_args
     assert len(rows) == 6 and rows[0]["Rank of D004"] == 2
@@ -466,9 +561,15 @@ def test_rank_check():
     assert app.rank_check(ex, sc, "q", None, []) == (True, None)
 
 
-@pytest.mark.parametrize("mode, reranked, expected", [
-    ("dense", False, "cosine similarity"), ("bm25", False, "BM25 score"), ("hybrid", False, "RRF score"),
-    ("bm25", True, "cross-encoder logit")])
+@pytest.mark.parametrize(
+    "mode, reranked, expected",
+    [
+        ("dense", False, "cosine similarity"),
+        ("bm25", False, "BM25 score"),
+        ("hybrid", False, "RRF score"),
+        ("bm25", True, "cross-encoder logit"),
+    ],
+)
 def test_score_label(mode, reranked, expected):
     assert app.score_label(mode, reranked).startswith(expected)
 
@@ -476,8 +577,11 @@ def test_score_label(mode, reranked, expected):
 def test_ranked_rows_show_only_applicable_columns():
     dense = app.ranked_rows(dense_result("D1"))[0]
     assert "BM25" not in dense and "RRF" not in dense and "Rerank logit" not in dense
-    hybrid = app.ranked_rows(RetrievalResult("hybrid", False, [RankedHit(hit("D1"), 1, 0.03, bm25_rank=1,
-                                                                         bm25_score=1.23456, rrf_score=0.0164)], 1))[0]
+    hybrid = app.ranked_rows(
+        RetrievalResult(
+            "hybrid", False, [RankedHit(hit("D1"), 1, 0.03, bm25_rank=1, bm25_score=1.23456, rrf_score=0.0164)], 1
+        )
+    )[0]
     assert (hybrid["Dense rank"], hybrid["Cosine"], hybrid["BM25"], hybrid["RRF"]) == (None, None, 1.235, 0.0164)
 
 
@@ -485,20 +589,36 @@ def test_table_columns_keep_one_type_for_streamlit_arrow():
     """Regression: '' or '—' placeholders in numeric columns made Streamlit log Arrow conversion tracebacks."""
     import pandas as pd
     import pyarrow as pa
-    hybrid = RetrievalResult("hybrid", True, [
-        RankedHit(hit("D1"), 1, 2.0, dense_rank=1, dense_score=0.6, rrf_score=0.016, rerank_score=2.0),
-        RankedHit(hit("D2"), 2, 1.0, bm25_rank=1, bm25_score=1.5, rrf_score=0.016, rerank_score=1.0)], 2,
-        {"retrieval": 1.0, "rerank": 1.0, "total": 2.0})
+
+    hybrid = RetrievalResult(
+        "hybrid",
+        True,
+        [
+            RankedHit(hit("D1"), 1, 2.0, dense_rank=1, dense_score=0.6, rrf_score=0.016, rerank_score=2.0),
+            RankedHit(hit("D2"), 2, 1.0, bm25_rank=1, bm25_score=1.5, rrf_score=0.016, rerank_score=1.0),
+        ],
+        2,
+        {"retrieval": 1.0, "rerank": 1.0, "total": 2.0},
+    )
     pa.Table.from_pandas(pd.DataFrame(app.ranked_rows(hybrid)))
     pa.Table.from_pandas(pd.DataFrame(app.comparison_rows([dense_result("D1"), dense_result("D2")], "D2")))
 
 
 def test_comparison_rows_with_and_without_expected_document():
-    results = [dense_result("D1", "D2"), RetrievalResult("bm25", True, [], 0, {"retrieval": 1.0, "rerank": 0.0,
-                                                                              "total": 1.0})]
+    results = [
+        dense_result("D1", "D2"),
+        RetrievalResult("bm25", True, [], 0, {"retrieval": 1.0, "rerank": 0.0, "total": 1.0}),
+    ]
     rows = app.comparison_rows(results, "D2")
-    assert rows[0] == {"Method": "Dense", "Rerank": "no", "Results (best first)": "D1 › D2", "Rank of D2": 2,
-                       "Retrieval ms": 4.2, "Rerank ms": 0.0, "Total ms": 4.2}
+    assert rows[0] == {
+        "Method": "Dense",
+        "Rerank": "no",
+        "Results (best first)": "D1 › D2",
+        "Rank of D2": 2,
+        "Retrieval ms": 4.2,
+        "Rerank ms": 0.0,
+        "Total ms": 4.2,
+    }
     assert rows[1]["Method"] == "BM25" and rows[1]["Rerank"] == "yes" and rows[1]["Results (best first)"] == "(none)"
     assert rows[1]["Rank of D2"] is None
     assert "Rank of D2" not in app.comparison_rows(results, None)[0]

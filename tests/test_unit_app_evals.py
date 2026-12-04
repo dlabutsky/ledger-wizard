@@ -15,9 +15,20 @@ REFS = {"q1": {"acceptable_statuses": ["answered"], "expected_answer": "x", "exp
 
 
 def span(name, span_id, parent=None, start=0, end=1_000_000, trace="t" * 32, **attributes):
-    return {"name": name, "trace_id": trace, "span_id": span_id, "parent_id": parent, "kind": "internal",
-            "start_ns": start, "end_ns": end, "duration_ms": (end - start) / 1e6, "status": "unset",
-            "attributes": attributes, "events": [], "links": []}
+    return {
+        "name": name,
+        "trace_id": trace,
+        "span_id": span_id,
+        "parent_id": parent,
+        "kind": "internal",
+        "start_ns": start,
+        "end_ns": end,
+        "duration_ms": (end - start) / 1e6,
+        "status": "unset",
+        "attributes": attributes,
+        "events": [],
+        "links": [],
+    }
 
 
 @pytest.fixture
@@ -29,8 +40,12 @@ def view(monkeypatch, tmp_path):
     monkeypatch.setenv("LEDGERWIZARD_EVAL_DIR", str(tmp_path / "rag_eval"))
     monkeypatch.setenv("LEDGERWIZARD_TELEMETRY_DIR", str(tmp_path / "telemetry"))
     data = tmp_path / "questions.json"
-    data.write_text(json.dumps({"questions": [{"id": "q1", "scenario": "s", "category": "cat",
-                                               "question": "What is due?"} | REFS["q1"]]}), encoding="utf-8")
+    data.write_text(
+        json.dumps(
+            {"questions": [{"id": "q1", "scenario": "s", "category": "cat", "question": "What is due?"} | REFS["q1"]]}
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(app, "DATASET", data)
     monkeypatch.setattr(app, "GitHistory", lambda: None)
     return SimpleNamespace(st=st, root=tmp_path)
@@ -50,15 +65,21 @@ def test_nothing_saved_yet_is_explained(view):
 
 
 def test_reports_annotations_and_failed_cases_are_shown_with_denominators(view):
-    bad = entry("q1", answer={"status": "answered", "answer": "EUR 9"}, citations=[], citation_state="failed",
-                citation_problems=["must cite"])
+    bad = entry(
+        "q1",
+        answer={"status": "answered", "answer": "EUR 9"},
+        citations=[],
+        citation_state="failed",
+        citation_problems=["must cite"],
+    )
     write_report(view, "2026-12-01_live_rag_eval.json", saved_report(bad))
     write_report(view, "2026-12-02_mock_rag_eval.json", saved_report(entry()))
     notes = view.root / "rag_eval" / "annotations"
     notes.mkdir()
     for i, kind in enumerate(("human", "assistant_review", "llm_judge")):
-        (notes / f"{i}.json").write_text(aset(kind, ann("q1"), report="2026-12-01_live_rag_eval.json")
-                                         .model_dump_json(), encoding="utf-8")
+        (notes / f"{i}.json").write_text(
+            aset(kind, ann("q1"), report="2026-12-01_live_rag_eval.json").model_dump_json(), encoding="utf-8"
+        )
     app.render_evals()
     tables = [c.args[0] for c in view.st.dataframe.call_args_list]
     (row,) = next(t for t in tables if t and "Status match" in t[0] and "Model calls" in t[0])
@@ -91,12 +112,28 @@ def test_no_report_chosen_shows_no_tables(view):
 def test_span_timeline_and_review_phases(view):
     folder = view.root / "telemetry"
     folder.mkdir()
-    records = [span("invoke_agent agentic_rag", "a" * 16, ledgerwizard__x=1),
-               span("retrieval", "b" * 16, parent="a" * 16, start=10, end=20,
-                    **{"ledgerwizard.retrieval.hits": 5, "ledgerwizard.retrieval.transport": "local"}),
-               span("human_review decision", "c" * 16, trace="u" * 32,
-                    **{"ledgerwizard.review.decision": "approve", "ledgerwizard.review.waiting_ms": 40.0,
-                       "ledgerwizard.original.total_ms": 9.0, "gen_ai.conversation.id": "f" * 32})]
+    records = [
+        span("invoke_agent agentic_rag", "a" * 16, ledgerwizard__x=1),
+        span(
+            "retrieval",
+            "b" * 16,
+            parent="a" * 16,
+            start=10,
+            end=20,
+            **{"ledgerwizard.retrieval.hits": 5, "ledgerwizard.retrieval.transport": "local"},
+        ),
+        span(
+            "human_review decision",
+            "c" * 16,
+            trace="u" * 32,
+            **{
+                "ledgerwizard.review.decision": "approve",
+                "ledgerwizard.review.waiting_ms": 40.0,
+                "ledgerwizard.original.total_ms": 9.0,
+                "gen_ai.conversation.id": "f" * 32,
+            },
+        ),
+    ]
     (folder / "demo.jsonl").write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
     app.render_evals()
     tables = [c.args[0] for c in view.st.dataframe.call_args_list]
@@ -121,24 +158,48 @@ def test_an_empty_spans_file_holds_no_trace(view):
 def test_fraction_never_shows_a_bare_percentage():
     assert app.fraction(None) == "–" and app.fraction({"n": 0, "of": 0, "rate": None}) == "–"
     assert app.fraction({"n": 3, "of": 4, "rate": 0.75}) == "3/4 (75%)"
-    assert app.category_rows({"by_category": {"c": {"questions": 1, "status_match": None,
-                                                    "required_sources_in_context": None,
-                                                    "answers_citations_verified": None}}})[0]["Status match"] == "–"
+    assert (
+        app.category_rows(
+            {
+                "by_category": {
+                    "c": {
+                        "questions": 1,
+                        "status_match": None,
+                        "required_sources_in_context": None,
+                        "answers_citations_verified": None,
+                    }
+                }
+            }
+        )[0]["Status match"]
+        == "–"
+    )
 
 
 def test_replay_banner_reports_final_result_and_provenance(monkeypatch):
     st = fake_streamlit()
     monkeypatch.setattr(app, "st", st)
-    rep = SimpleNamespace(trace="t.json", recorded_at="x", recorded_mode="live", recorded_model="m", compatibility=[],
-                          differences=[], final_result="different", final_result_differences=["balances.1000: a"],
-                          provenance={"status": "partially_verifiable"})
+    rep = SimpleNamespace(
+        trace="t.json",
+        recorded_at="x",
+        recorded_mode="live",
+        recorded_model="m",
+        compatibility=[],
+        differences=[],
+        final_result="different",
+        final_result_differences=["balances.1000: a"],
+        provenance={"status": "partially_verifiable"},
+    )
     app.render_trace_info(SimpleNamespace(trace_path="", replay=rep))
     assert "differs from the recorded snapshot" in texts(st.error) and "Provenance: partially verifiable" in texts(
-        st.caption)
+        st.caption
+    )
     st2 = fake_streamlit()
     monkeypatch.setattr(app, "st", st2)
-    app.render_trace_info(SimpleNamespace(trace_path="", replay=SimpleNamespace(**(vars(rep) | {
-        "final_result": "unavailable", "provenance": None}))))
+    app.render_trace_info(
+        SimpleNamespace(
+            trace_path="", replay=SimpleNamespace(**(vars(rep) | {"final_result": "unavailable", "provenance": None}))
+        )
+    )
     assert "recorded before final-result snapshots existed" in texts(st2.caption)
     st2.error.assert_not_called()
     assert isinstance(MagicMock(), MagicMock)
@@ -162,17 +223,32 @@ def test_reference_mismatches_rejected_annotations_and_workflow_decisions_are_sh
     write_report(view, "2026-12-02_ok_live_rag_eval.json", unknown)
     notes = view.root / "rag_eval" / "annotations"
     notes.mkdir()
-    (notes / "stale.json").write_text(aset("llm_judge", ann("q1"), report="2026-12-02_ok_live_rag_eval.json")
-                                      .model_copy(update={"report_sha256": "f" * 64}).model_dump_json(),
-                                      encoding="utf-8")
+    (notes / "stale.json").write_text(
+        aset("llm_judge", ann("q1"), report="2026-12-02_ok_live_rag_eval.json")
+        .model_copy(update={"report_sha256": "f" * 64})
+        .model_dump_json(),
+        encoding="utf-8",
+    )
     decisions = view.root / "rag_eval" / "decisions"
     decisions.mkdir()
-    (decisions / "d.json").write_text(json.dumps({
-        "report": "cp12.json", "question_id": "turn-3", "decision": "approve", "submitted_by": "project owner",
-        "basis": "assistant review forwarded by the user", "reason": "supported"}), encoding="utf-8")
+    (decisions / "d.json").write_text(
+        json.dumps(
+            {
+                "report": "cp12.json",
+                "question_id": "turn-3",
+                "decision": "approve",
+                "submitted_by": "project owner",
+                "basis": "assistant review forwarded by the user",
+                "reason": "supported",
+            }
+        ),
+        encoding="utf-8",
+    )
     app.render_evals()
     warnings = texts(view.st.warning)
-    assert "changed since this report was graded" in warnings and "were not used: report fingerprint differs" in warnings
+    assert (
+        "changed since this report was graded" in warnings and "were not used: report fingerprint differs" in warnings
+    )
     assert "q-gone not graded (unknown question id in the reference version)" in texts(view.st.caption)
     tables = [c.args[0] for c in view.st.dataframe.call_args_list]
     (decision,) = next(t for t in tables if t and "Submitted by" in t[0])

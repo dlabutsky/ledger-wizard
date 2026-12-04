@@ -52,9 +52,7 @@ class LedgerAccount(BaseModel):
     closing: Decimal
 
 
-def general_ledger(
-    context: AccountingContext, entries: Iterable[JournalEntry]
-) -> list[LedgerAccount]:
+def general_ledger(context: AccountingContext, entries: Iterable[JournalEntry]) -> list[LedgerAccount]:
     ordered = sorted(entries, key=lambda e: (e.date, e.entry_id))
     result = []
     for acc in context.accounts:
@@ -77,9 +75,7 @@ def general_ledger(
                     )
                 )
         if rows or opening:
-            result.append(
-                LedgerAccount(code=acc.code, name=acc.name, opening=opening, rows=rows, closing=balance)
-            )
+            result.append(LedgerAccount(code=acc.code, name=acc.name, opening=opening, rows=rows, closing=balance))
     return result
 
 

@@ -36,8 +36,18 @@ DOC_TYPES = ["bank_statement", "memo", "supplier_invoice"]
 
 
 def graph(model, agent=AgentConfig(), **kw):
-    return ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, agent=agent, generation=kw.pop("generation", "live"),
-                         settings=Settings(), model_client=model, reranker="RERANKER", **kw)
+    return ask_langgraph(
+        "qdrant",
+        "embedder",
+        SCENARIO,
+        QUESTION,
+        agent=agent,
+        generation=kw.pop("generation", "live"),
+        settings=Settings(),
+        model_client=model,
+        reranker="RERANKER",
+        **kw,
+    )
 
 
 def both(*responses, agent=AgentConfig()):
@@ -60,17 +70,32 @@ def nodes(result):
 def test_settings_propagate_to_chat_anthropic():
     m = chat_model(Settings(rag_timeout_s=45.0, rag_max_retries=2))
     assert (m.model, m.max_tokens, m.default_request_timeout, m.max_retries) == ("claude-haiku-5-5", 2048, 45.0, 2)
-    assert (m.thinking, m.effort) == ({"type": "disabled"}, "low") and chat_model(Settings(), max_retries=0).max_retries == 0
-    assert m.expected_options == inference_options(Settings()) == {
-        "model": "claude-haiku-5-5", "max_tokens": 2048, "thinking": {"type": "disabled"},
-        "output_config": {"effort": "low"}}
+    assert (m.thinking, m.effort) == ({"type": "disabled"}, "low") and chat_model(
+        Settings(), max_retries=0
+    ).max_retries == 0
+    assert (
+        m.expected_options
+        == inference_options(Settings())
+        == {
+            "model": "claude-haiku-5-5",
+            "max_tokens": 2048,
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "low"},
+        }
+    )
     other = chat_model(Settings(thinking="adaptive", effort=""))
     assert (other.thinking, other.effort, inference_options(Settings(thinking="adaptive", effort=""))) == (
-        None, None, {"model": "claude-haiku-5-5", "max_tokens": 2048})
+        None,
+        None,
+        {"model": "claude-haiku-5-5", "max_tokens": 2048},
+    )
     sonnet = Settings(model="claude-sonnet-5-5", thinking="between_tools", effort="medium", max_tokens=512)
     assert chat_model(sonnet).thinking == {"type": "between_tools"} and inference_options(sonnet) == {
-        "model": "claude-sonnet-5-5", "max_tokens": 512, "thinking": {"type": "between_tools"},
-        "output_config": {"effort": "medium"}}
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 512,
+        "thinking": {"type": "between_tools"},
+        "output_config": {"effort": "medium"},
+    }
 
 
 def test_the_request_keeps_our_options_tools_and_system_prompt(monkeypatch):
@@ -83,7 +108,9 @@ def test_the_request_keeps_our_options_tools_and_system_prompt(monkeypatch):
     monkeypatch.setattr(ChatAnthropic, "_create", fake_sdk_call)
     ai = agent_chain(chat_model(Settings())).invoke({"messages": [HumanMessage("QUESTION:\nq")]})
     (payload,) = sent
-    assert {k: payload[k] for k in ("model", "max_tokens", "thinking", "output_config")} == inference_options(Settings())
+    assert {k: payload[k] for k in ("model", "max_tokens", "thinking", "output_config")} == inference_options(
+        Settings()
+    )
     assert payload["tools"] == TOOLS and payload["system"] == AGENT_SYSTEM_PROMPT  # strict schemas unchanged
     assert payload["messages"] == [{"role": "user", "content": "QUESTION:\nq"}]
     assert ai.tool_calls[0]["name"] == "submit_answer" and ai.usage_metadata["input_tokens"] == 1200
@@ -102,8 +129,9 @@ def test_tool_messages_carry_the_error_flag():
 
 
 def test_live_mode_without_a_client_uses_chat_anthropic_itself(index, monkeypatch):
-    monkeypatch.setattr(ChatAnthropic, "_create",
-                        lambda self, payload: _Parsed(message(answer("insufficient_evidence", "Not stated."))))
+    monkeypatch.setattr(
+        ChatAnthropic, "_create", lambda self, payload: _Parsed(message(answer("insufficient_evidence", "Not stated.")))
+    )
     r = ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, generation="live", settings=Settings())
     assert (r.outcome, r.generation.mode, r.generation.model) == ("insufficient_evidence", "live", "claude-haiku-5-5")
 
@@ -113,15 +141,23 @@ def test_live_mode_without_a_client_uses_chat_anthropic_itself(index, monkeypatc
 
 def test_parallel_multi_search_run_matches_the_native_loop(index):
     index.results = {"NW-118": [INV], "Northwind payment": [STMT]}
-    r, model = both(message(search("NW-118", id_="1"), search("Northwind payment", "bank_statement", id_="2")),
-                    message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00"),
-                                          (STMT.hit.chunk_id, "NW-118 -800.00")])))
+    r, model = both(
+        message(search("NW-118", id_="1"), search("Northwind payment", "bank_statement", id_="2")),
+        message(answer(cites=[(INV.hit.chunk_id, "Total due: EUR 800.00"), (STMT.hit.chunk_id, "NW-118 -800.00")])),
+    )
     assert (r.outcome, r.termination, r.verified, r.llm_calls, r.tool_calls) == ("answered", "submitted", True, 2, 3)
     assert model.requests[0]["tools"] == TOOLS and model.requests[0]["system"] == AGENT_SYSTEM_PROMPT
     assert model.requests[0]["messages"] == [{"role": "user", "content": task_message(QUESTION, DOC_TYPES)}]
     assert [b["is_error"] for b in tool_results(model.requests[1])] == [False, False]
-    assert nodes(r) == ["check_limits", "call_model", "run_searches", "check_limits", "call_model", "accept_answer",
-                        "finalize"]
+    assert nodes(r) == [
+        "check_limits",
+        "call_model",
+        "run_searches",
+        "check_limits",
+        "call_model",
+        "accept_answer",
+        "finalize",
+    ]
     assert "#1 retrieved 'NW-118' (filter None): new ['S1']" in r.events[2]["detail"]
     assert {c.scenario for c in index.calls} == {"s1"}  # every search stays in the asked scenario
 
@@ -130,18 +166,22 @@ def test_parallel_multi_search_run_matches_the_native_loop(index):
 def test_mixed_search_and_submit_turns_are_rejected(index, order):
     index.results = {"NW-118": [INV]}
     turn = [search("NW-118"), use("delete_entries", {}, "x"), answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])]
-    r, model = both(message(*(turn if order == "search_first" else turn[::-1])),
-                    message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])))
+    r, model = both(
+        message(*(turn if order == "search_first" else turn[::-1])),
+        message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00")])),
+    )
     assert index.calls == [] and r.context.sources == [] and not r.verified  # never delivered, so not citable
     assert [b["content"] for b in tool_results(model.requests[1])] == [MIXED_TURN] * 3
     assert "reject_mixed_turn" in nodes(r)
 
 
 def test_unknown_tools_and_invalid_inputs_get_error_results(index):
-    r, model = both(message(use("search_documents", {"query": "", "doc_type": None}, "1"), use("delete", {}, "2")),
-                    message(use("delete", {}, "3")),
-                    message(use("delete", {}, "4"), use("submit_answer", {"status": "maybe"}, "5")),
-                    message(answer("insufficient_evidence", "Not stated."), answer("answered", "EUR 1.00")))
+    r, model = both(
+        message(use("search_documents", {"query": "", "doc_type": None}, "1"), use("delete", {}, "2")),
+        message(use("delete", {}, "3")),
+        message(use("delete", {}, "4"), use("submit_answer", {"status": "maybe"}, "5")),
+        message(answer("insufficient_evidence", "Not stated."), answer("answered", "EUR 1.00")),
+    )
     assert r.answer.status == "insufficient_evidence" and r.tool_calls == 7
     assert [b["is_error"] for b in tool_results(model.requests[2])] == [True]  # unknown tool in a non-search turn
     assert "no search call (unknown tools only)" in r.events[5]["detail"]
@@ -190,8 +230,9 @@ def test_every_limit_ends_without_an_answer(index):
     assert [s.status for s in r.searches] == ["retrieved", "retrieved", "refused"]
     r, _ = both(message({"type": "text", "text": "partial"}, stop="max_tokens"))
     assert r.termination == "max_tokens"
-    r, _ = both(message(search("a"), search("b")), message(answer()), agent=AgentConfig(
-        context_budget=len(INVOICE) // 3 + 1))
+    r, _ = both(
+        message(search("a"), search("b")), message(answer()), agent=AgentConfig(context_budget=len(INVOICE) // 3 + 1)
+    )
     assert r.searches[1].omitted_for_budget == [STMT.hit.chunk_id]  # cumulative evidence budget
 
 
@@ -207,8 +248,11 @@ def test_one_nudge_then_no_tool_call(index):
 def test_repeated_searches_and_foreign_citations(index):
     index.results = {"NW-118": [INV]}
     foreign = SearchHit(1.0, "another-scenario", "D001", "x", 0, 0, len(INVOICE), INVOICE, 9).chunk_id
-    r, _ = both(message(search("NW-118")), message(search(" nw-118 ")),
-                message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00"), (foreign, "EUR 800.00")])))
+    r, _ = both(
+        message(search("NW-118")),
+        message(search(" nw-118 ")),
+        message(answer(cites=[(INV.hit.chunk_id, "EUR 800.00"), (foreign, "EUR 800.00")])),
+    )
     assert [s.status for s in r.searches] == ["retrieved", "repeated"] and len(index.calls) == 2  # native + graph
     assert [c.verified for c in r.citations] == [True, False] and r.citation_state == "failed"
 
@@ -222,7 +266,12 @@ def test_the_recursion_limit_is_only_a_backstop(index):
 def test_mock_generation_runs_offline_through_chat_anthropic(index):
     index.results = {QUESTION: [INV]}
     r = ask_langgraph("qdrant", "embedder", SCENARIO, QUESTION, settings=Settings())
-    assert (r.outcome, r.generation.model, r.generation.est_cost_usd, r.llm_calls) == ("answered", "agentic-mock", 0.0, 3)
+    assert (r.outcome, r.generation.model, r.generation.est_cost_usd, r.llm_calls) == (
+        "answered",
+        "agentic-mock",
+        0.0,
+        3,
+    )
 
 
 def test_langsmith_tracing_is_switched_off(index, monkeypatch):
@@ -259,14 +308,22 @@ def scripted_chain(monkeypatch, *replies):
 
 
 def ai(tool_calls=(), invalid=(), usage=(10, 5)):
-    return AIMessage(content="", tool_calls=list(tool_calls), invalid_tool_calls=list(invalid),
-                     usage_metadata={"input_tokens": usage[0], "output_tokens": usage[1],
-                                     "total_tokens": sum(usage)},
-                     response_metadata={"stop_reason": "tool_use"})
+    return AIMessage(
+        content="",
+        tool_calls=list(tool_calls),
+        invalid_tool_calls=list(invalid),
+        usage_metadata={"input_tokens": usage[0], "output_tokens": usage[1], "total_tokens": sum(usage)},
+        response_metadata={"stop_reason": "tool_use"},
+    )
 
 
-BROKEN = {"type": "invalid_tool_call", "name": "search_documents", "args": '{"query": ', "id": "t9",
-          "error": "Unterminated string"}
+BROKEN = {
+    "type": "invalid_tool_call",
+    "name": "search_documents",
+    "args": '{"query": ',
+    "id": "t9",
+    "error": "Unterminated string",
+}
 
 
 def test_malformed_tool_calls_end_the_run_as_a_generation_failure(index, monkeypatch):
@@ -280,10 +337,14 @@ def test_malformed_tool_calls_end_the_run_as_a_generation_failure(index, monkeyp
 
 def test_the_valid_part_of_a_malformed_turn_is_not_executed(index, monkeypatch):
     index.results = {"a": [INV], "b": [STMT]}
-    scripted_chain(monkeypatch, ai([{"name": "search_documents", "args": {"query": "a", "doc_type": None},
-                                     "id": "t1", "type": "tool_call"}]),
-                   ai([{"name": "search_documents", "args": {"query": "b", "doc_type": None}, "id": "t2",
-                        "type": "tool_call"}], invalid=[BROKEN | {"name": None, "error": None}]))
+    scripted_chain(
+        monkeypatch,
+        ai([{"name": "search_documents", "args": {"query": "a", "doc_type": None}, "id": "t1", "type": "tool_call"}]),
+        ai(
+            [{"name": "search_documents", "args": {"query": "b", "doc_type": None}, "id": "t2", "type": "tool_call"}],
+            invalid=[BROKEN | {"name": None, "error": None}],
+        ),
+    )
     r = graph(Model())
     assert [c.query for c in index.calls] == ["a"] and [s.query for s in r.searches] == ["a"]
     assert [s.label for s in r.context.sources] == ["S1"] and r.undelivered == []  # call 2 carried S1: delivered
@@ -294,8 +355,9 @@ def test_the_valid_part_of_a_malformed_turn_is_not_executed(index, monkeypatch):
 # ------------------------------------------------------- request payload contract (review 10.3 F2)
 
 
-@pytest.mark.parametrize("extra", [{"temperature": 0.0}, {"metadata": {"user_id": "u"}},
-                                   {"tool_choice": {"type": "any"}}, {"stop": ["END"]}])
+@pytest.mark.parametrize(
+    "extra", [{"temperature": 0.0}, {"metadata": {"user_id": "u"}}, {"tool_choice": {"type": "any"}}, {"stop": ["END"]}]
+)
 def test_unexpected_request_options_are_refused_on_both_transports(monkeypatch, extra):
     sent = []
     monkeypatch.setattr(ChatAnthropic, "_create", lambda self, payload: sent.append(payload))  # SDK path
@@ -312,8 +374,9 @@ def test_unexpected_request_options_are_refused_on_both_transports(monkeypatch, 
 
 def test_the_supported_payload_still_passes(monkeypatch):
     sent = []
-    monkeypatch.setattr(ChatAnthropic, "_create",
-                        lambda self, payload: sent.append(sorted(payload)) or _Parsed(message(answer())))
+    monkeypatch.setattr(
+        ChatAnthropic, "_create", lambda self, payload: sent.append(sorted(payload)) or _Parsed(message(answer()))
+    )
     agent_chain(chat_model(Settings())).invoke({"messages": [HumanMessage("q")]})
     assert sent == [["max_tokens", "messages", "model", "output_config", "system", "thinking", "tools"]]
 
@@ -321,8 +384,14 @@ def test_the_supported_payload_still_passes(monkeypatch):
 # -------------------------------------------------------------- retrieval preflight (review 10.3 F5)
 
 
-@pytest.mark.parametrize("error", [LookupError("scenario 's1' is not indexed"), RuntimeError("connection refused"),
-                                   ValueError("require 1 <= top_k <= candidates <= 100")])
+@pytest.mark.parametrize(
+    "error",
+    [
+        LookupError("scenario 's1' is not indexed"),
+        RuntimeError("connection refused"),
+        ValueError("require 1 <= top_k <= candidates <= 100"),
+    ],
+)
 def test_a_failed_preflight_makes_no_model_call_on_either_pipeline(index, monkeypatch, error):
     from ledger_wizard.rag import agentic
 
@@ -334,7 +403,12 @@ def test_a_failed_preflight_makes_no_model_call_on_either_pipeline(index, monkey
         model = Model(message(answer()))
         r = pipeline(model, AgentConfig())
         assert (r.outcome, r.termination, r.llm_calls, model.requests, r.searches) == (
-            "retrieval_failed", "retrieval_failed", 0, [], [])
+            "retrieval_failed",
+            "retrieval_failed",
+            0,
+            [],
+            [],
+        )
         assert r.error == f"retrieval preflight failed: {type(error).__name__}: {error}" and r.retrieval is None
     assert graph(Model()).events == []  # the graph was not started
 

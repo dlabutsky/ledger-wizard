@@ -64,16 +64,18 @@ class ScriptedClient:
         if not self._responses:
             raise RuntimeError("mock script exhausted")
         r = self._responses.pop(0)
-        return Message.model_validate({
-            "id": f"msg_mock_{len(self.requests)}",
-            "type": "message",
-            "role": "assistant",
-            "model": self.model,  # instance attribute: "scripted-mock" or the recorded model in a replay
-            "content": r["content"],
-            "stop_reason": r.get("stop_reason", "tool_use"),
-            "stop_sequence": None,
-            "usage": r.get("usage", {"input_tokens": 0, "output_tokens": 0}),
-        })
+        return Message.model_validate(
+            {
+                "id": f"msg_mock_{len(self.requests)}",
+                "type": "message",
+                "role": "assistant",
+                "model": self.model,  # instance attribute: "scripted-mock" or the recorded model in a replay
+                "content": r["content"],
+                "stop_reason": r.get("stop_reason", "tool_use"),
+                "stop_sequence": None,
+                "usage": r.get("usage", {"input_tokens": 0, "output_tokens": 0}),
+            }
+        )
 
 
 class LiveClient:

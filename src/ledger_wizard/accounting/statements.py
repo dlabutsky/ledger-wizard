@@ -161,9 +161,7 @@ def _is_bank_statement(doc: SourceDocument) -> bool:
     return doc.doc_type == "bank_statement" or "closing balance" in normalize(doc.text)
 
 
-def _verify_claim(
-    claim: BankBalanceClaim, context: AccountingContext, docs: dict[str, SourceDocument]
-) -> str:
+def _verify_claim(claim: BankBalanceClaim, context: AccountingContext, docs: dict[str, SourceDocument]) -> str:
     """Empty string if the claim is the statement's own closing balance, else the problem."""
     acc = context.account(claim.account)
     doc = docs.get(claim.evidence.doc_id)

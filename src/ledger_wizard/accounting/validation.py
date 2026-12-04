@@ -39,9 +39,7 @@ MIN_QUOTE_CHARS = 12
 E, R, W = Severity.ERROR, Severity.REVIEW, Severity.WARNING
 
 
-def validate(
-    proposal: Proposal, context: AccountingContext, documents: list[SourceDocument]
-) -> ValidationReport:
+def validate(proposal: Proposal, context: AccountingContext, documents: list[SourceDocument]) -> ValidationReport:
     docs = {d.doc_id: d for d in documents}
     entries = proposal.entries
     findings: list[list[Finding]] = [[] for _ in entries]
@@ -161,9 +159,7 @@ def _check_evidence(
             continue
         span = locate_quote(ev.quote, doc.text)
         if span is None:
-            out.append(
-                _f(E, "evidence", f"quote not found verbatim in {ev.doc_id}: '{ev.quote[:60]}'", entry)
-            )
+            out.append(_f(E, "evidence", f"quote not found verbatim in {ev.doc_id}: '{ev.quote[:60]}'", entry))
             continue
         spans.append(
             ResolvedEvidence(
@@ -225,20 +221,12 @@ def _check_duplicates(
 def _overlapping_transaction_span(xs: list[ResolvedEvidence], ys: list[ResolvedEvidence]) -> str | None:
     for x in xs:
         for y in ys:
-            if (
-                x.doc_id == y.doc_id
-                and x.contains_amount
-                and y.contains_amount
-                and x.start < y.end
-                and y.start < x.end
-            ):
+            if x.doc_id == y.doc_id and x.contains_amount and y.contains_amount and x.start < y.end and y.start < x.end:
                 return x.doc_id
     return None
 
 
-def _check_open_items(
-    entries: list[JournalEntry], context: AccountingContext, findings: list[list[Finding]]
-) -> None:
+def _check_open_items(entries: list[JournalEntry], context: AccountingContext, findings: list[list[Finding]]) -> None:
     """Replay AP/AR open items per (control account, counterparty, document_ref); flag over-settlement.
 
     Entries with errors are ignored. Only recognitions that are themselves eligible
@@ -262,9 +250,15 @@ def _check_open_items(
         return total
 
     def key(entry: JournalEntry) -> tuple[str, str, str]:
-        control = ",".join(sorted({line.account for line in entry.lines
-                                   if (acc := context.account(line.account)) is not None
-                                   and acc.account_class in ("ap", "ar")}))
+        control = ",".join(
+            sorted(
+                {
+                    line.account
+                    for line in entry.lines
+                    if (acc := context.account(line.account)) is not None and acc.account_class in ("ap", "ar")
+                }
+            )
+        )
         return (control, (entry.counterparty or "").strip().casefold(), entry.document_ref.strip().casefold())
 
     def kind(e: JournalEntry) -> str:
@@ -299,8 +293,10 @@ def _check_open_items(
         amount = control_amount(e)
         if k not in open_items:
             if k in later:
-                msg = (f"dated before recognition {later[k]} of {e.document_ref}; "
-                       "prepayments are not supported in this MVP")
+                msg = (
+                    f"dated before recognition {later[k]} of {e.document_ref}; "
+                    "prepayments are not supported in this MVP"
+                )
             elif k in blocked:
                 msg = f"recognition {blocked[k]} of {e.document_ref} is not eligible for posting"
             else:
@@ -332,10 +328,16 @@ def _check_bank_claims(proposal: Proposal, context: AccountingContext) -> list[F
     for i, claim in enumerate(proposal.bank_balances):
         acc = context.account(claim.account)
         if acc is None or acc.control != "bank":
-            out.append(_f(E, "bank_balance", (
-                f'bank_balances[{i}].account "{claim.account}" is not the code of a bank account. '
-                f"Use the exact account code only, not a name or description. Bank account codes: {banks}"
-            )))
+            out.append(
+                _f(
+                    E,
+                    "bank_balance",
+                    (
+                        f'bank_balances[{i}].account "{claim.account}" is not the code of a bank account. '
+                        f"Use the exact account code only, not a name or description. Bank account codes: {banks}"
+                    ),
+                )
+            )
     return out
 
 

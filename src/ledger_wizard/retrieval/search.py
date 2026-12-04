@@ -98,8 +98,14 @@ def validate_settings(mode: str, top_k: int, candidates: int, rrf_k: int = DEFAU
 
 
 def preflight(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario, mode: Mode = "hybrid", top_k: int = 5,
-    candidates: int = DEFAULT_CANDIDATES, rrf_k: int = DEFAULT_RRF_K, chunking: ChunkingConfig = ChunkingConfig(),
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    mode: Mode = "hybrid",
+    top_k: int = 5,
+    candidates: int = DEFAULT_CANDIDATES,
+    rrf_k: int = DEFAULT_RRF_K,
+    chunking: ChunkingConfig = ChunkingConfig(),
     collection: str = COLLECTION,
 ) -> None:
     """Check that retrieval can run, without running a query: the settings, and the scenario's index (present,
@@ -110,10 +116,18 @@ def preflight(
 
 
 def retrieve(
-    client: QdrantClient, embedder: Embedder, scenario: Scenario, query: str, mode: Mode = "hybrid",
-    top_k: int = 5, candidates: int = DEFAULT_CANDIDATES, doc_type: str | None = None,
-    reranker: Reranker | None = None, rrf_k: int = DEFAULT_RRF_K,
-    chunking: ChunkingConfig = ChunkingConfig(), collection: str = COLLECTION,
+    client: QdrantClient,
+    embedder: Embedder,
+    scenario: Scenario,
+    query: str,
+    mode: Mode = "hybrid",
+    top_k: int = 5,
+    candidates: int = DEFAULT_CANDIDATES,
+    doc_type: str | None = None,
+    reranker: Reranker | None = None,
+    rrf_k: int = DEFAULT_RRF_K,
+    chunking: ChunkingConfig = ChunkingConfig(),
+    collection: str = COLLECTION,
 ) -> RetrievalResult:
     """Scenario-scoped retrieval. ``embedder`` is only asked to embed the query in dense/hybrid mode
     (BM25 needs just its ``model_name`` and ``dim`` for the index checks)."""
@@ -137,8 +151,10 @@ def retrieve(
         except NoSearchableTermsError:
             if mode == "bm25":
                 raise  # BM25 alone cannot answer such a query; say so instead of returning nothing
-            notes.append("BM25 skipped: the query has no searchable terms (only stop words or punctuation); "
-                         "the hybrid result uses the dense ranking alone.")
+            notes.append(
+                "BM25 skipped: the query has no searchable terms (only stop words or punctuation); "
+                "the hybrid result uses the dense ranking alone."
+            )
         timings["bm25"] = _ms(t)
 
     by_id = {h.chunk_id: h for h in lexical} | {h.chunk_id: h for h in dense}
@@ -146,6 +162,7 @@ def retrieve(
     bm25_pos = {h.chunk_id: (r, h.score) for r, h in enumerate(lexical, 1)}
     fused = rrf_scores([list(dense_pos), list(bm25_pos)], rrf_k) if mode == "hybrid" else {}
     if mode == "hybrid":
+
         def best_rank(cid: str) -> int:
             return min(pos[cid][0] for pos in (dense_pos, bm25_pos) if cid in pos)
 
@@ -161,8 +178,11 @@ def retrieve(
     rerank: dict[str, float] = {}
     if reranker is not None and order:
         t = time.perf_counter()
-        with telemetry.span("rerank", ledgerwizard__reranker=getattr(reranker, "model_name", None),
-                            ledgerwizard__rerank__candidates=len(order)):
+        with telemetry.span(
+            "rerank",
+            ledgerwizard__reranker=getattr(reranker, "model_name", None),
+            ledgerwizard__rerank__candidates=len(order),
+        ):
             rerank = dict(zip(order, reranker.score(query, [by_id[c].text for c in order]), strict=True))
         order = sorted(order, key=lambda c: -rerank[c])  # stable: ties keep the retrieval order
         timings["rerank"] = _ms(t)
@@ -170,14 +190,18 @@ def retrieve(
 
     hits = [
         RankedHit(
-            hit=by_id[c], rank=rank, score=rerank[c] if rerank else primary[c],
+            hit=by_id[c],
+            rank=rank,
+            score=rerank[c] if rerank else primary[c],
             dense_rank=dense_pos[c][0] if c in dense_pos else None,
             dense_score=dense_pos[c][1] if c in dense_pos else None,
             bm25_rank=bm25_pos[c][0] if c in bm25_pos else None,
             bm25_score=bm25_pos[c][1] if c in bm25_pos else None,
-            rrf_score=fused.get(c), rerank_score=rerank.get(c),
+            rrf_score=fused.get(c),
+            rerank_score=rerank.get(c),
         )
         for rank, c in enumerate(order[:top_k], 1)
     ]
-    return RetrievalResult(mode=mode, reranked=reranker is not None, hits=hits, candidates=len(order),
-                           timings_ms=timings, notes=notes)
+    return RetrievalResult(
+        mode=mode, reranked=reranker is not None, hits=hits, candidates=len(order), timings_ms=timings, notes=notes
+    )

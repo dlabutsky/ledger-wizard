@@ -11,22 +11,27 @@ from ledger_wizard.retrieval.store import SearchHit
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("Invoice No: NW-118", ["invoice", "no", "nw-118", "nw", "118"]),
-    ("KC-2026-031", ["kc-2026-031", "kc", "2026", "031"]),
-    ("Total due: EUR 1,200.00", ["total", "due", "eur", "1200.00", "1200"]),
-    ("$1,682.26 and GBP 57,028.77", ["1682.26", "gbp", "57028.77"]),
-    ("2026-03-20 31/03/2025 1002-0060", ["2026-03-20", "31/03/2025", "1002-0060"]),
-    ("12.5 and 3.10", ["12.5", "3.10"]),  # only a .00 amount also yields its integer part
-    ("The invoices of the services", ["invoice", "service"]),
-    ("business status analysis rows", ["business", "status", "analysis", "row"]),
-    ("Page marker: D006", ["page", "marker", "d006"]),
-    ("accounts.payable@contoso-retail.example", ["accounts.payable", "account", "payable",
-                                                 "contoso-retail.example", "contoso", "retail", "example"]),
-    ("sign-of-the-times", ["sign-of-the-times", "sign", "time"]),  # stop words dropped from parts too
-    ("1,2345 and 12,345,678", ["1", "2345", "12345678"]),  # a comma not followed by exactly 3 digits stays
-    ("... ? !", []),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Invoice No: NW-118", ["invoice", "no", "nw-118", "nw", "118"]),
+        ("KC-2026-031", ["kc-2026-031", "kc", "2026", "031"]),
+        ("Total due: EUR 1,200.00", ["total", "due", "eur", "1200.00", "1200"]),
+        ("$1,682.26 and GBP 57,028.77", ["1682.26", "gbp", "57028.77"]),
+        ("2026-03-20 31/03/2025 1002-0060", ["2026-03-20", "31/03/2025", "1002-0060"]),
+        ("12.5 and 3.10", ["12.5", "3.10"]),  # only a .00 amount also yields its integer part
+        ("The invoices of the services", ["invoice", "service"]),
+        ("business status analysis rows", ["business", "status", "analysis", "row"]),
+        ("Page marker: D006", ["page", "marker", "d006"]),
+        (
+            "accounts.payable@contoso-retail.example",
+            ["accounts.payable", "account", "payable", "contoso-retail.example", "contoso", "retail", "example"],
+        ),
+        ("sign-of-the-times", ["sign-of-the-times", "sign", "time"]),  # stop words dropped from parts too
+        ("1,2345 and 12,345,678", ["1", "2345", "12345678"]),  # a comma not followed by exactly 3 digits stays
+        ("... ? !", []),
+    ],
+)
 def test_tokenize(text, expected):
     assert tokenize(text) == expected
 

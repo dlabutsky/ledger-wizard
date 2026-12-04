@@ -58,6 +58,7 @@ SI_0042 = ["What is the total of invoice SI-0042?", "How much has been paid?", "
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """Fresh services per call (as after a restart) over one Qdrant index, plus retrieval and model-request logs."""
+
     def no_api(*a, **k):
         raise AssertionError("no API client may be created in these tests")
 
@@ -75,8 +76,17 @@ def world(monkeypatch, tmp_path):
         return real_create(self, **request)
 
     monkeypatch.setattr(AgenticMockClient, "create", create)
-    yield type("World", (), {"client": client, "scenarios": scenarios, "db": tmp_path / "conversations.sqlite",
-                             "searches": searches, "sent": sent})
+    yield type(
+        "World",
+        (),
+        {
+            "client": client,
+            "scenarios": scenarios,
+            "db": tmp_path / "conversations.sqlite",
+            "searches": searches,
+            "sent": sent,
+        },
+    )
     client.close()
 
 
@@ -85,30 +95,55 @@ def latest(world, tid):
         return thread_info(saver, tid).checkpoint_id
 
 
-def turn(world, tid, question, *, scenario="a_normal", new=False, review=False, model=None, config=CFG,
-         checkpoint=None, **kw):
+def turn(
+    world, tid, question, *, scenario="a_normal", new=False, review=False, model=None, config=CFG, checkpoint=None, **kw
+):
     """One question with a freshly opened database and freshly built services, continuing from what is stored."""
     if not new and checkpoint is None:
         checkpoint = latest(world, tid)
     with open_store(world.db) as saver:
-        return ask_in_thread(saver, tid, world.client, FakeEmbedder(dim=1024), world.scenarios[scenario], question,
-                             config, new=new, checkpoint_id=checkpoint, review=review,
-                             settings=kw.pop("settings", Settings()), model_client=model, **kw)
+        return ask_in_thread(
+            saver,
+            tid,
+            world.client,
+            FakeEmbedder(dim=1024),
+            world.scenarios[scenario],
+            question,
+            config,
+            new=new,
+            checkpoint_id=checkpoint,
+            review=review,
+            settings=kw.pop("settings", Settings()),
+            model_client=model,
+            **kw,
+        )
 
 
 def decide(world, paused, verdict="approve", reason="", *, scenario="a_normal", checkpoint=None, db=None):
     with open_store(db or world.db) as saver:
-        return decide_review(saver, paused.thread_id, world.scenarios[scenario],
-                             {"thread_id": paused.thread_id, "turn": paused.turn,
-                              "review_id": paused.review["review_id"], "decision": verdict, "reason": reason},
-                             checkpoint_id=checkpoint or paused.checkpoint_id, settings=Settings())
+        return decide_review(
+            saver,
+            paused.thread_id,
+            world.scenarios[scenario],
+            {
+                "thread_id": paused.thread_id,
+                "turn": paused.turn,
+                "review_id": paused.review["review_id"],
+                "decision": verdict,
+                "reason": reason,
+            },
+            checkpoint_id=checkpoint or paused.checkpoint_id,
+            settings=Settings(),
+        )
 
 
 def cited_chunks_were_delivered_in_this_turn(t):
     delivered = {s.chunk_id for s in t.result.context.sources}
     turn_labels = {label for s in t.result.searches for label in s.delivered}
-    return (all(c.verified and c.chunk_id in delivered for c in t.result.citations)
-            and {s.label for s in t.result.context.sources} == turn_labels)
+    return (
+        all(c.verified and c.chunk_id in delivered for c in t.result.citations)
+        and {s.label for s in t.result.context.sources} == turn_labels
+    )
 
 
 # ---------------------------------------------------------------------------------------------------- demo A
@@ -164,7 +199,10 @@ def test_demo_b_review_survives_a_restart_and_resumes_without_new_work(world, ve
     assert done.result.events[-1]["node"] == "finalize" and done.result.retrieval_backend == "local"
     published = verdict == "approve"
     assert (done.status, done.published, len(done.history)) == (
-        "approved" if published else "rejected", published, 1 if published else 0)
+        "approved" if published else "rejected",
+        published,
+        1 if published else 0,
+    )
     with pytest.raises(ReviewConflictError, match="no review is pending"):
         decide(world, paused, verdict, checkpoint=done.checkpoint_id)  # a repeated decision changes nothing
     with pytest.raises(ReviewConflictError, match="no review is pending"):
@@ -202,8 +240,10 @@ def test_demo_c_stale_documents_and_changed_settings_are_detected(world):
     with pytest.raises(IncompatibleThreadError, match="documents changed"):
         decide(world, paused)  # a decision about evidence that no longer matches the documents
     world.scenarios["a_normal"] = original
-    for change, field in ((dict(config=ThreadConfig(candidates=12)), "retrieval.candidates: 10 → 12"),
-                          (dict(settings=Settings(model="claude-sonnet-5-5")), "model.model")):
+    for change, field in (
+        (dict(config=ThreadConfig(candidates=12)), "retrieval.candidates: 10 → 12"),
+        (dict(settings=Settings(model="claude-sonnet-5-5")), "model.model"),
+    ):
         with pytest.raises(IncompatibleThreadError, match=field):
             turn(world, tid, "x", **change)
     assert decide(world, paused).status == "approved"
@@ -241,10 +281,11 @@ def test_demo_c_memory_stays_bounded_over_many_turns(world):
     for i, question in enumerate(questions):
         before = len(world.sent)
         last = turn(world, tid, question, new=i == 0)
-    assert len(last.history) <= MEMORY_TURNS and [h["turn"] for h in last.history] == list(range(7 - len(
-        last.history), 7))
+    assert len(last.history) <= MEMORY_TURNS and [h["turn"] for h in last.history] == list(
+        range(7 - len(last.history), 7)
+    )
     task = world.sent[before]["messages"][0]["content"]
-    block = task[task.index("\n\n" + HISTORY_HEADER):]
+    block = task[task.index("\n\n" + HISTORY_HEADER) :]
     assert len(block) <= MEMORY_CHARS and len(json.loads(block.split(HISTORY_HEADER, 1)[1])) <= MEMORY_TURNS
 
 
@@ -255,9 +296,15 @@ def test_demo_c_store_and_retrieval_failures(world, tmp_path):
             pass  # a path that cannot be a database fails before anything runs
     tid = new_thread_id()
     start = len(world.sent)
-    missing = turn(world, tid, SI_0042[0], new=True, config=ThreadConfig(candidates=10, collection="no_such_collection"))
+    missing = turn(
+        world, tid, SI_0042[0], new=True, config=ThreadConfig(candidates=10, collection="no_such_collection")
+    )
     assert (missing.status, missing.recorded, missing.result.outcome, world.sent[start:]) == (
-        "failed", False, "retrieval_failed", [])
+        "failed",
+        False,
+        "retrieval_failed",
+        [],
+    )
     with open_store(world.db) as saver:
         assert list_threads(saver) == []  # a failed preflight records nothing
 
@@ -266,10 +313,22 @@ def test_demo_c_mcp_connection_ends_when_the_turn_pauses(world, tmp_path):
     pid_file, tid = tmp_path / "server.pid", new_thread_id()
     scenario = world.scenarios["a_normal"]
     with open_store(world.db) as saver:
-        with McpRetrieval(params("a_normal", "--pid-file", str(pid_file)), scenario, expected(),
-                          timeout_s=30.0) as backend:
-            paused = ask_in_thread(saver, tid, None, None, scenario, SI_0042[0], CFG, new=True, review=True,
-                                   settings=Settings(), retrieval_backend=backend)
+        with McpRetrieval(
+            params("a_normal", "--pid-file", str(pid_file)), scenario, expected(), timeout_s=30.0
+        ) as backend:
+            paused = ask_in_thread(
+                saver,
+                tid,
+                None,
+                None,
+                scenario,
+                SI_0042[0],
+                CFG,
+                new=True,
+                review=True,
+                settings=Settings(),
+                retrieval_backend=backend,
+            )
     assert paused.status == "paused" and paused.result.backend_calls
     assert not alive(int(pid_file.read_text(encoding="utf-8")))  # nothing outlives the paused invocation
     done = decide(world, paused)  # resuming starts no server
@@ -306,7 +365,7 @@ def test_conflicting_decisions_from_two_connections_only_one_wins(world, attempt
     results = race(lambda: decide(world, paused, "approve"), lambda: decide(world, paused, "reject", reason="no"))
     wins = [(i, r[1]) for i, r in enumerate(results) if r[0] == "ok"]
     assert len(wins) == 1, results
-    (i, won), = wins
+    ((i, won),) = wins
     assert won.status == ("approved", "rejected")[i]  # the winner gets its own, truthful result
     assert results[1 - i][0] in ("ConcurrentOperationError", "ReviewConflictError", "StaleCheckpointError")
     with open_store(world.db) as saver:

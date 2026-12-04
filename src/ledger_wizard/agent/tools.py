@@ -34,51 +34,61 @@ def _obj(props: dict[str, Any]) -> dict[str, Any]:
 
 _CODE = "exact account code from get_accounting_context (the code only, never the account name or a description)"
 _EVIDENCE = _obj({"doc_id": _STR, "quote": {"type": "string", "description": "verbatim text from the document"}})
-_LINE = _obj({
-    "account": {"type": "string", "description": _CODE},
-    "side": {"type": "string", "enum": ["debit", "credit"]},
-    "amount": {"type": "string", "description": "decimal string, e.g. 1000.00"},
-    "counterparty": {"type": ["string", "null"], "description": "required on AP/AR lines"},
-})
-_ENTRY = _obj({
-    "entry_id": _STR,
-    "date": {"type": "string", "description": "YYYY-MM-DD"},
-    "description": _STR,
-    "event_type": _STR,
-    "document_ref": {"type": "string", "description": "invoice number the event belongs to"},
-    "payment_ref": {"type": ["string", "null"], "description": "bank/payment transaction reference"},
-    "currency": _STR,
-    "lines": {"type": "array", "items": _LINE},
-    "evidence": {"type": "array", "items": _EVIDENCE},
-    "explanation": {"type": "string", "description": "brief rationale; informational remarks go here"},
-    "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-})
-_ISSUE = _obj({
-    "kind": {"type": "string", "enum": ["contradiction", "missing_info", "possible_duplicate", "other"]},
-    "description": _STR,
-    "doc_ids": {"type": "array", "items": _STR},
-    "entry_ids": {
-        "type": "array", "items": _STR,
-        "description": (
-            "only entries whose own correctness is in doubt because of this issue; each listed entry is "
-            "held back from the ledger. Empty if the disputed transaction was omitted."
-        ),
-    },
-})
+_LINE = _obj(
+    {
+        "account": {"type": "string", "description": _CODE},
+        "side": {"type": "string", "enum": ["debit", "credit"]},
+        "amount": {"type": "string", "description": "decimal string, e.g. 1000.00"},
+        "counterparty": {"type": ["string", "null"], "description": "required on AP/AR lines"},
+    }
+)
+_ENTRY = _obj(
+    {
+        "entry_id": _STR,
+        "date": {"type": "string", "description": "YYYY-MM-DD"},
+        "description": _STR,
+        "event_type": _STR,
+        "document_ref": {"type": "string", "description": "invoice number the event belongs to"},
+        "payment_ref": {"type": ["string", "null"], "description": "bank/payment transaction reference"},
+        "currency": _STR,
+        "lines": {"type": "array", "items": _LINE},
+        "evidence": {"type": "array", "items": _EVIDENCE},
+        "explanation": {"type": "string", "description": "brief rationale; informational remarks go here"},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+    }
+)
+_ISSUE = _obj(
+    {
+        "kind": {"type": "string", "enum": ["contradiction", "missing_info", "possible_duplicate", "other"]},
+        "description": _STR,
+        "doc_ids": {"type": "array", "items": _STR},
+        "entry_ids": {
+            "type": "array",
+            "items": _STR,
+            "description": (
+                "only entries whose own correctness is in doubt because of this issue; each listed entry is "
+                "held back from the ledger. Empty if the disputed transaction was omitted."
+            ),
+        },
+    }
+)
 _ISSUE_ARRAY = {
-    "type": "array", "items": _ISSUE,
+    "type": "array",
+    "items": _ISSUE,
     "description": (
         "unresolved problems that need human action (conflicting documents, information missing to record "
         "an event, possible duplicates). Not issues: normal open receivables/payables, correct partial "
         "payments, documents that need no entry."
     ),
 }
-_BANK = _obj({
-    "account": {"type": "string", "description": "exact code of the bank account (class bank); " + _CODE},
-    "date": {"type": "string", "description": "YYYY-MM-DD"},
-    "balance": {"type": "string", "description": "statement closing balance"},
-    "evidence": _EVIDENCE,
-})
+_BANK = _obj(
+    {
+        "account": {"type": "string", "description": "exact code of the bank account (class bank); " + _CODE},
+        "date": {"type": "string", "description": "YYYY-MM-DD"},
+        "balance": {"type": "string", "description": "statement closing balance"},
+        "evidence": _EVIDENCE,
+    }
+)
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -99,13 +109,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Submit the complete final proposal. It is validated deterministically; if rejected, "
             "fix the listed errors and resubmit the full proposal."
         ),
-        "input_schema": _obj({
-            "entries": {"type": "array", "items": _ENTRY},
-            "issues": _ISSUE_ARRAY,
-            "bank_balances": {"type": "array", "items": _BANK},
-            "summary": {"type": "string", "description": "brief; informational remarks (open balances, "
-                                                         "documents needing no entry) go here, not in issues"},
-        }),
+        "input_schema": _obj(
+            {
+                "entries": {"type": "array", "items": _ENTRY},
+                "issues": _ISSUE_ARRAY,
+                "bank_balances": {"type": "array", "items": _BANK},
+                "summary": {
+                    "type": "string",
+                    "description": "brief; informational remarks (open balances, "
+                    "documents needing no entry) go here, not in issues",
+                },
+            }
+        ),
         "strict": True,
     },
 ]
@@ -139,8 +154,7 @@ def get_accounting_context(context: AccountingContext) -> str:
         f"company: {c.company}; currency: {c.currency}; period: {c.period_start}..{c.period_end}",
         "accounts (code | name | class):",
         *(f"{a.code} | {a.name} | {a.account_class}" for a in c.accounts),
-        "opening balances (debit +, credit -): "
-        + "; ".join(f"{k} {v}" for k, v in c.opening_balances.items()),
+        "opening balances (debit +, credit -): " + "; ".join(f"{k} {v}" for k, v in c.opening_balances.items()),
         "event_types (kind: allowed debit classes / allowed credit classes):",
         *(f"{k} ({r.kind}): {','.join(r.debit)} / {','.join(r.credit)}" for k, r in c.posting_rules.items()),
         "policies:",
@@ -157,9 +171,7 @@ class SubmitResult:
     report: ValidationReport | None = None
 
 
-def submit_proposal(
-    context: AccountingContext, documents: list[SourceDocument], raw: dict[str, Any]
-) -> SubmitResult:
+def submit_proposal(context: AccountingContext, documents: list[SourceDocument], raw: dict[str, Any]) -> SubmitResult:
     """Parse and validate. Rejected only for hard errors; review flags are acceptable."""
     try:
         proposal = Proposal.model_validate(raw)

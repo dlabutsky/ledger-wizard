@@ -49,7 +49,7 @@ def test_real_tokenizer_chunks_keep_exact_text(env):
     doc = load_scenario("fb_cov_pro_q1_0080").documents[0]
     chunks = chunk_text(doc.text, e, ChunkingConfig(chunk_size=64, overlap=16))
     assert len(chunks) > 1
-    assert all(doc.text[c.start:c.end] == c.text and c.token_count <= 512 for c in chunks)
+    assert all(doc.text[c.start : c.end] == c.text and c.token_count <= 512 for c in chunks)
 
 
 def test_index_search_isolation_idempotency_and_reindex(env):
@@ -59,12 +59,33 @@ def test_index_search_isolation_idempotency_and_reindex(env):
     assert total == sum(r.chunks for r in reports.values())
 
     # paraphrased queries with an identifiable source document
-    assert search_documents(client, e, load_scenario("b_duplicate"), "confirmation that the bank carried out the transfer "
-                            "to the consultant", top_k=3, collection=col)[0].doc_id == "D002"
-    assert search_documents(client, e, load_scenario("fb_cov_pro_q1_0080"), "reminder about record keeping before the files "
-                            "are archived", collection=col)[0].doc_id == "D007"
-    assert search_documents(client, e, load_scenario("a_normal"), "price offer for office furniture that is not a bill",
-                            collection=col)[0].doc_id == "D005"
+    assert (
+        search_documents(
+            client,
+            e,
+            load_scenario("b_duplicate"),
+            "confirmation that the bank carried out the transfer to the consultant",
+            top_k=3,
+            collection=col,
+        )[0].doc_id
+        == "D002"
+    )
+    assert (
+        search_documents(
+            client,
+            e,
+            load_scenario("fb_cov_pro_q1_0080"),
+            "reminder about record keeping before the files are archived",
+            collection=col,
+        )[0].doc_id
+        == "D007"
+    )
+    assert (
+        search_documents(
+            client, e, load_scenario("a_normal"), "price offer for office furniture that is not a bill", collection=col
+        )[0].doc_id
+        == "D005"
+    )
 
     # repeated doc IDs (D001..D003) never leak across scenarios
     for n in SCENARIOS:
@@ -94,6 +115,7 @@ def test_index_search_isolation_idempotency_and_reindex(env):
 @pytest.fixture(scope="module")
 def reranker():
     from ledger_wizard.retrieval.rerank import CrossEncoderReranker, is_reranker_cached
+
     if not is_reranker_cached():
         pytest.skip("reranker not in the local cache; run `uv run ledger-wizard-retrieval eval` once to download it")
     return CrossEncoderReranker()
@@ -101,8 +123,10 @@ def reranker():
 
 def test_real_reranker_orders_relevant_passages_first(reranker):
     q = "partial payment received from the customer"
-    passages = ["Quotation total: EUR 900.00. This is not an invoice.",
-                "we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042"]
+    passages = [
+        "Quotation total: EUR 900.00. This is not an invoice.",
+        "we have today transferred EUR 1,200.00 as a partial payment of invoice SI-0042",
+    ]
     scores = reranker.score(q, passages)
     assert scores[1] > scores[0] and all(abs(s) < 100 for s in scores)  # logits, not probabilities
     assert reranker.pair_tokens(q, passages[1]) < 512
@@ -110,6 +134,7 @@ def test_real_reranker_orders_relevant_passages_first(reranker):
 
 def test_all_six_configurations_on_the_server(env, reranker):
     from ledger_wizard.retrieval.search import MODES, retrieve
+
     client, e, col = env
     a = load_scenario("a_normal")
     index_scenario(client, e, a, collection=col)
@@ -162,8 +187,16 @@ def test_agentic_rag_with_real_retrieval_and_mock_generation(env, reranker, monk
     a = load_scenario("a_normal")
     index_scenario(client, e, a, collection=col)
     for top_k in (5, 1):
-        r = ask_agentic(client, e, a, "What is the total due on invoice NW-118?", reranker=reranker, top_k=top_k,
-                        collection=col, settings=Settings())
+        r = ask_agentic(
+            client,
+            e,
+            a,
+            "What is the total due on invoice NW-118?",
+            reranker=reranker,
+            top_k=top_k,
+            collection=col,
+            settings=Settings(),
+        )
         assert (r.outcome, r.termination, r.generation.mode) == ("answered", "submitted", "mock") and r.verified
         assert [s.status for s in r.searches] == ["retrieved", "retrieved"] and r.llm_calls == 3
         assert {h.hit.scenario_id for h in r.retrieval.hits} == {"a_normal"} and r.retrieval.reranked
@@ -218,8 +251,9 @@ def test_mcp_server_with_real_models_matches_local_retrieval(reranker, monkeypat
         remote = backend.search("Cedar Plaza rent roll", "rent_roll")
         here = retrieve(client, embedder, s, "Cedar Plaza rent roll", "hybrid", 1, 20, "rent_roll", reranker)
         assert [(h.hit, h.rank, h.score) for h in remote.hits] == [(h.hit, h.rank, h.score) for h in here.hits]
-        via_mcp = ask_langgraph(None, None, s, question, top_k=1, reranker=reranker, settings=Settings(),
-                                retrieval_backend=backend)
+        via_mcp = ask_langgraph(
+            None, None, s, question, top_k=1, reranker=reranker, settings=Settings(), retrieval_backend=backend
+        )
     local = ask_langgraph(client, embedder, s, question, top_k=1, reranker=reranker, settings=Settings())
     assert _behaviour(result_json(via_mcp)) == _behaviour(result_json(local)) and via_mcp.verified
 
@@ -238,17 +272,47 @@ def test_stateful_thread_with_review_over_real_retrieval_and_sqlite(env, reranke
     index_scenario(client, e, a, collection=col)
     config, db, tid = ThreadConfig(reranker=reranker.model_name, collection=col), tmp_path / "c.sqlite", new_thread_id()
     with open_store(db) as saver:
-        first = ask_in_thread(saver, tid, client, e, a, "What is the total of invoice SI-0042?", config, new=True,
-                              reranker=reranker, settings=Settings())
+        first = ask_in_thread(
+            saver,
+            tid,
+            client,
+            e,
+            a,
+            "What is the total of invoice SI-0042?",
+            config,
+            new=True,
+            reranker=reranker,
+            settings=Settings(),
+        )
     with open_store(db) as saver:
-        paused = ask_in_thread(saver, tid, client, e, a, "How much has been paid?", config, review=True,
-                               checkpoint_id=first.checkpoint_id, reranker=reranker, settings=Settings())
+        paused = ask_in_thread(
+            saver,
+            tid,
+            client,
+            e,
+            a,
+            "How much has been paid?",
+            config,
+            review=True,
+            checkpoint_id=first.checkpoint_id,
+            reranker=reranker,
+            settings=Settings(),
+        )
     assert (first.status, first.result.citation_state, paused.status, paused.turn) == (
-        "completed", "verified", "paused", 2)
+        "completed",
+        "verified",
+        "paused",
+        2,
+    )
     with open_store(db) as saver:
-        done = decide_review(saver, tid, a, {"thread_id": tid, "turn": 2, "decision": "approve",
-                                             "review_id": paused.review["review_id"]},
-                             checkpoint_id=paused.checkpoint_id, settings=Settings())
+        done = decide_review(
+            saver,
+            tid,
+            a,
+            {"thread_id": tid, "turn": 2, "decision": "approve", "review_id": paused.review["review_id"]},
+            checkpoint_id=paused.checkpoint_id,
+            settings=Settings(),
+        )
     assert (done.status, done.published, [h["turn"] for h in done.history]) == ("approved", True, [1, 2])
     assert done.result == paused.result and done.result.retrieval.reranked  # the recorded candidate, restored
 

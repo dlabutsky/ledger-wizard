@@ -41,13 +41,23 @@ def span_rows(spans: list[dict[str, Any]], trace_id: str) -> list[dict[str, Any]
     rows: list[dict[str, Any]] = []
 
     def walk(parent: str | None, depth: int) -> None:
-        for s in sorted((x for x in members if x["parent_id"] == parent or (parent is None and x["parent_id"]
-                                                                              not in ids)),
-                        key=lambda x: x["start_ns"]):
-            rows.append({"depth": depth, "name": s["name"], "start_ms": round((s["start_ns"] - start) / 1e6, 3),
-                         "duration_ms": s["duration_ms"], "status": s["status"],
-                         "error_type": s["attributes"].get("error.type"), "attributes": s["attributes"],
-                         "links": len(s.get("links", [])), "span_id": s["span_id"]})
+        for s in sorted(
+            (x for x in members if x["parent_id"] == parent or (parent is None and x["parent_id"] not in ids)),
+            key=lambda x: x["start_ns"],
+        ):
+            rows.append(
+                {
+                    "depth": depth,
+                    "name": s["name"],
+                    "start_ms": round((s["start_ns"] - start) / 1e6, 3),
+                    "duration_ms": s["duration_ms"],
+                    "status": s["status"],
+                    "error_type": s["attributes"].get("error.type"),
+                    "attributes": s["attributes"],
+                    "links": len(s.get("links", [])),
+                    "span_id": s["span_id"],
+                }
+            )
             walk(s["span_id"], depth + 1)
 
     walk(None, 0)
@@ -57,9 +67,17 @@ def span_rows(spans: list[dict[str, Any]], trace_id: str) -> list[dict[str, Any]
 def traces(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per trace: its root span name, start and duration, in time order."""
     roots = [s for s in spans if s["parent_id"] is None]
-    return [{"trace_id": s["trace_id"], "name": s["name"], "start_ns": s["start_ns"], "duration_ms": s["duration_ms"],
-             "spans": sum(x["trace_id"] == s["trace_id"] for x in spans), "status": s["status"]}
-            for s in sorted(roots, key=lambda x: x["start_ns"])]
+    return [
+        {
+            "trace_id": s["trace_id"],
+            "name": s["name"],
+            "start_ns": s["start_ns"],
+            "duration_ms": s["duration_ms"],
+            "spans": sum(x["trace_id"] == s["trace_id"] for x in spans),
+            "status": s["status"],
+        }
+        for s in sorted(roots, key=lambda x: x["start_ns"])
+    ]
 
 
 def review_phases(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -71,12 +89,18 @@ def review_phases(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         a = s["attributes"]
         linked = {lk["span_id"] for lk in s.get("links", [])}
-        out.append({"conversation": a.get("gen_ai.conversation.id"), "decision": a.get("ledgerwizard.review.decision"),
-                    "original_execution_ms": a.get("ledgerwizard.original.total_ms"),
-                    "original_generation_ms": a.get("ledgerwizard.original.generation_ms"),
-                    "human_waiting_ms": a.get("ledgerwizard.review.waiting_ms"),
-                    "review_execution_ms": s["duration_ms"], "linked_to_turn": bool(linked),
-                    "status": a.get("ledgerwizard.turn_status")})
+        out.append(
+            {
+                "conversation": a.get("gen_ai.conversation.id"),
+                "decision": a.get("ledgerwizard.review.decision"),
+                "original_execution_ms": a.get("ledgerwizard.original.total_ms"),
+                "original_generation_ms": a.get("ledgerwizard.original.generation_ms"),
+                "human_waiting_ms": a.get("ledgerwizard.review.waiting_ms"),
+                "review_execution_ms": s["duration_ms"],
+                "linked_to_turn": bool(linked),
+                "status": a.get("ledgerwizard.turn_status"),
+            }
+        )
     return out
 
 
@@ -112,23 +136,46 @@ def run_demo(out_dir: Path, client: Any, embedder: Any, reranker: Any = None, mc
         db = Path(tempfile.mkdtemp()) / "conversations.sqlite"  # a throwaway database for the demo
         tid = cv.new_thread_id()
         with cv.open_store(db) as saver:
-            paused = cv.ask_in_thread(saver, tid, client, embedder, scenario, QUESTION, cv.ThreadConfig(
-                candidates=10, reranker=getattr(reranker, "model_name", None)), new=True, review=True,
-                settings=settings, reranker=reranker)
+            paused = cv.ask_in_thread(
+                saver,
+                tid,
+                client,
+                embedder,
+                scenario,
+                QUESTION,
+                cv.ThreadConfig(candidates=10, reranker=getattr(reranker, "model_name", None)),
+                new=True,
+                review=True,
+                settings=settings,
+                reranker=reranker,
+            )
         with cv.open_store(db) as saver:
-            decided = cv.decide_review(saver, tid, scenario, {"thread_id": tid, "turn": paused.turn,
-                                                              "review_id": paused.review["review_id"],
-                                                              "decision": "approve"},
-                                       checkpoint_id=paused.checkpoint_id, settings=settings)
+            decided = cv.decide_review(
+                saver,
+                tid,
+                scenario,
+                {"thread_id": tid, "turn": paused.turn, "review_id": paused.review["review_id"], "decision": "approve"},
+                checkpoint_id=paused.checkpoint_id,
+                settings=settings,
+            )
     finally:
         telemetry.shutdown()
     spans = telemetry.load_spans(path)
-    return {"spans_file": str(path), "spans": len(spans), "traces": traces(spans),
-            "review_phases": review_phases(spans),
-            "outcomes": {"accounting": accounting.ledger_status, "standard": standard.outcome,
-                         "agentic": native.outcome, "langgraph": graph.outcome,
-                         "langgraph_mcp": via_mcp.outcome if via_mcp else None, "turn": paused.status,
-                         "decision": decided.status}}
+    return {
+        "spans_file": str(path),
+        "spans": len(spans),
+        "traces": traces(spans),
+        "review_phases": review_phases(spans),
+        "outcomes": {
+            "accounting": accounting.ledger_status,
+            "standard": standard.outcome,
+            "agentic": native.outcome,
+            "langgraph": graph.outcome,
+            "langgraph_mcp": via_mcp.outcome if via_mcp else None,
+            "turn": paused.status,
+            "decision": decided.status,
+        },
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     for t in traces(spans):
         print(f"trace {t['trace_id'][:8]} {t['name']} ({t['duration_ms']} ms)")
         for r in span_rows(spans, t["trace_id"]):
-            print(f"  {'  ' * r['depth']}{r['name']} [{r['duration_ms']} ms] {r['status']}"
-                  + (f" error={r['error_type']}" if r["error_type"] else ""))
+            print(
+                f"  {'  ' * r['depth']}{r['name']} [{r['duration_ms']} ms] {r['status']}"
+                + (f" error={r['error_type']}" if r["error_type"] else "")
+            )
     return 0

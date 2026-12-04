@@ -29,7 +29,8 @@ class CorruptingResearcher(MockResearcher):
                 for c in b["input"]["citations"]:
                     c["quote"] = "paraphrased: " + c["quote"]
         return ScriptedClient([{"content": blocks, "stop_reason": response.stop_reason}], model=self.model).create(
-            system=system, messages=messages, tools=tools)
+            system=system, messages=messages, tools=tools
+        )
 
 
 class QuotingResearcher(MockResearcher):
@@ -42,20 +43,36 @@ class QuotingResearcher(MockResearcher):
         self.marker = marker
 
     def create(self, *, system: str, messages: list, tools: list) -> Any:
-        excerpts = [e for m in messages if isinstance(m["content"], list) for b in m["content"]
-                    if b["type"] == "tool_result" for e in (parse_search_result(str(b["content"])) or {}).get(
-                        "excerpts", [])]
-        found = next(((e["chunk_id"], line.strip()) for e in excerpts for line in e["text"].splitlines()
-                      if line.strip().startswith(self.marker)), None)
+        excerpts = [
+            e
+            for m in messages
+            if isinstance(m["content"], list)
+            for b in m["content"]
+            if b["type"] == "tool_result"
+            for e in (parse_search_result(str(b["content"])) or {}).get("excerpts", [])
+        ]
+        found = next(
+            (
+                (e["chunk_id"], line.strip())
+                for e in excerpts
+                for line in e["text"].splitlines()
+                if line.strip().startswith(self.marker)
+            ),
+            None,
+        )
         if found is None:
             return super().create(system=system, messages=messages, tools=tools)
         chunk_id, line = found
         value = line.removeprefix(self.marker).strip()
-        answer = {"status": "answered", "answer": f"{value} (scripted answer: the value of the quoted line '{line}')",
-                  "citations": [{"chunk_id": chunk_id, "quote": line}]}
-        return ScriptedClient([{"content": [{"type": "tool_use", "id": "scripted_answer", "name": TOOL_NAME,
-                                             "input": answer}]}], model=self.model).create(
-            system=system, messages=messages, tools=tools)
+        answer = {
+            "status": "answered",
+            "answer": f"{value} (scripted answer: the value of the quoted line '{line}')",
+            "citations": [{"chunk_id": chunk_id, "quote": line}],
+        }
+        return ScriptedClient(
+            [{"content": [{"type": "tool_use", "id": "scripted_answer", "name": TOOL_NAME, "input": answer}]}],
+            model=self.model,
+        ).create(system=system, messages=messages, tools=tools)
 
 
 MALFORMED = {"content": [{"type": "text", "text": "Looks fine to me."}], "stop_reason": "end_turn"}
@@ -75,33 +92,86 @@ class Demo:
     limits: MultiAgentLimits = field(default_factory=MultiAgentLimits)
 
     def client(self) -> RoleClient:
-        researcher = (CorruptingResearcher() if self.corrupt_citations else
-                      QuotingResearcher(self.quote_line) if self.quote_line else MockResearcher())
-        return RoleClient(researcher, ScriptedClient(list(self.reviews), model="scripted-reviewer"),
-                          model="scripted-demo")
+        researcher = (
+            CorruptingResearcher()
+            if self.corrupt_citations
+            else QuotingResearcher(self.quote_line)
+            if self.quote_line
+            else MockResearcher()
+        )
+        return RoleClient(
+            researcher, ScriptedClient(list(self.reviews), model="scripted-reviewer"), model="scripted-demo"
+        )
 
 
 DEMOS = [
-    Demo("accept", "Accepted without revision", "a_normal", NW118,
-         [review_response("accept", "Scripted: the total due is quoted from the invoice.")], "accepted",
-         quote_line="Total due:"),
-    Demo("revise_then_accept", "Missing evidence found by the reviewer, then a successful revision", "a_normal",
-         SI0042, [review_response("revise", "Scripted: the bank statement line for the payment is missing.",
-                                  missing=["bank statement SI-0042 payment received"],
-                                  feedback="Find the bank statement line for the SI-0042 payment."),
-                  review_response("accept", "Scripted: the revision adds the bank statement evidence.")],
-         "accepted_after_revision", top_k=1),
-    Demo("hold_after_revision", "Still not acceptable after the one permitted revision", "c_inconsistent", BM552,
-         [review_response("revise", "Scripted: the answer does not state both amounts.",
-                          missing=["Brightline BM-552 bank transfer amount"], feedback="State both amounts."),
-          review_response("revise", "Scripted: still incomplete.", feedback="State both amounts.")],
-         "revision_limit_reached"),
-    Demo("invalid_citations", "Invalid citations: the reviewer accepts, the deterministic check does not", "a_normal",
-         NW118, [review_response("accept", "Scripted: accepted."), review_response("accept", "Scripted: accepted.")],
-         "citation_check_failed", corrupt_citations=True),
+    Demo(
+        "accept",
+        "Accepted without revision",
+        "a_normal",
+        NW118,
+        [review_response("accept", "Scripted: the total due is quoted from the invoice.")],
+        "accepted",
+        quote_line="Total due:",
+    ),
+    Demo(
+        "revise_then_accept",
+        "Missing evidence found by the reviewer, then a successful revision",
+        "a_normal",
+        SI0042,
+        [
+            review_response(
+                "revise",
+                "Scripted: the bank statement line for the payment is missing.",
+                missing=["bank statement SI-0042 payment received"],
+                feedback="Find the bank statement line for the SI-0042 payment.",
+            ),
+            review_response("accept", "Scripted: the revision adds the bank statement evidence."),
+        ],
+        "accepted_after_revision",
+        top_k=1,
+    ),
+    Demo(
+        "hold_after_revision",
+        "Still not acceptable after the one permitted revision",
+        "c_inconsistent",
+        BM552,
+        [
+            review_response(
+                "revise",
+                "Scripted: the answer does not state both amounts.",
+                missing=["Brightline BM-552 bank transfer amount"],
+                feedback="State both amounts.",
+            ),
+            review_response("revise", "Scripted: still incomplete.", feedback="State both amounts."),
+        ],
+        "revision_limit_reached",
+    ),
+    Demo(
+        "invalid_citations",
+        "Invalid citations: the reviewer accepts, the deterministic check does not",
+        "a_normal",
+        NW118,
+        [review_response("accept", "Scripted: accepted."), review_response("accept", "Scripted: accepted.")],
+        "citation_check_failed",
+        corrupt_citations=True,
+    ),
     Demo("malformed_review", "Malformed reviewer response", "a_normal", NW118, [MALFORMED], "reviewer_invalid"),
-    Demo("budget", "Shared budget exhausted before the revision", "a_normal", SI0042,
-         [review_response("revise", "Scripted: the bank statement line is missing.",
-                          missing=["bank statement SI-0042"], feedback="Find the bank statement line.")],
-         "budget_exhausted", top_k=1, limits=MultiAgentLimits(max_model_calls=5)),
+    Demo(
+        "budget",
+        "Shared budget exhausted before the revision",
+        "a_normal",
+        SI0042,
+        [
+            review_response(
+                "revise",
+                "Scripted: the bank statement line is missing.",
+                missing=["bank statement SI-0042"],
+                feedback="Find the bank statement line.",
+            )
+        ],
+        "budget_exhausted",
+        top_k=1,
+        limits=MultiAgentLimits(max_model_calls=5),
+    ),
 ]

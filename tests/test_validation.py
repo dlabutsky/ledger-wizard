@@ -12,8 +12,11 @@ BANK_QUOTE = {"doc_id": "D003", "quote": "2026-02-25 TRX-40877 SEPA transfer Kel
 
 def invoice(**kw):
     e = {
-        "entry_id": "E1", "date": "2026-02-10", "description": "Keller invoice",
-        "event_type": "supplier_invoice", "document_ref": "KC-2026-031",
+        "entry_id": "E1",
+        "date": "2026-02-10",
+        "description": "Keller invoice",
+        "event_type": "supplier_invoice",
+        "document_ref": "KC-2026-031",
         "lines": [
             {"account": "6100", "side": "debit", "amount": "1000.00"},
             {"account": "2000", "side": "credit", "amount": "1000.00", "counterparty": "Keller Consulting"},
@@ -25,8 +28,11 @@ def invoice(**kw):
 
 def payment(amount="1000.00", **kw):
     e = {
-        "entry_id": "E2", "date": "2026-02-25", "description": "Keller payment",
-        "event_type": "supplier_payment", "document_ref": "KC-2026-031",
+        "entry_id": "E2",
+        "date": "2026-02-25",
+        "description": "Keller payment",
+        "event_type": "supplier_payment",
+        "document_ref": "KC-2026-031",
         "lines": [
             {"account": "2000", "side": "debit", "amount": amount, "counterparty": "Keller Consulting"},
             {"account": "1000", "side": "credit", "amount": amount},
@@ -163,9 +169,16 @@ def test_same_bank_line_twice_needs_review(books):
 
 
 def test_same_payment_ref_needs_review(books):
-    p1 = payment(amount="500.00", payment_ref="PO-88213", evidence=[{"doc_id": "D002", "quote": "Payment order: PO-88213"}])
-    p2 = payment(amount="500.00", entry_id="E3", payment_ref="PO-88213", date="2026-02-26",
-                 evidence=[{"doc_id": "D002", "quote": "Remittance info: Invoice KC-2026-031"}])
+    p1 = payment(
+        amount="500.00", payment_ref="PO-88213", evidence=[{"doc_id": "D002", "quote": "Payment order: PO-88213"}]
+    )
+    p2 = payment(
+        amount="500.00",
+        entry_id="E3",
+        payment_ref="PO-88213",
+        date="2026-02-26",
+        evidence=[{"doc_id": "D002", "quote": "Remittance info: Invoice KC-2026-031"}],
+    )
     _, a = check(books, invoice(), p1, p2)
     assert "duplicate" in categories(a["E2"]) and "duplicate" in categories(a["E3"])
 
@@ -179,10 +192,19 @@ PARTIALS_STATEMENT = """BANK STATEMENT
 
 def test_partial_payments_from_one_statement_are_fine(books):
     docs = books.documents + [SourceDocument(doc_id="D010", filename="x.txt", text=PARTIALS_STATEMENT)]
-    p1 = payment(amount="400.00", date="2026-02-20", payment_ref="TRX-1",
-                 evidence=[{"doc_id": "D010", "quote": "TRX-1 Keller Consulting KC-2026-031 partial -400.00"}])
-    p2 = payment(amount="600.00", entry_id="E3", date="2026-02-27", payment_ref="TRX-2",
-                 evidence=[{"doc_id": "D010", "quote": "TRX-2 Keller Consulting KC-2026-031 balance -600.00"}])
+    p1 = payment(
+        amount="400.00",
+        date="2026-02-20",
+        payment_ref="TRX-1",
+        evidence=[{"doc_id": "D010", "quote": "TRX-1 Keller Consulting KC-2026-031 partial -400.00"}],
+    )
+    p2 = payment(
+        amount="600.00",
+        entry_id="E3",
+        date="2026-02-27",
+        payment_ref="TRX-2",
+        evidence=[{"doc_id": "D010", "quote": "TRX-2 Keller Consulting KC-2026-031 balance -600.00"}],
+    )
     _, a = check(books, invoice(), p1, p2, docs=docs)
     assert [a[k].status for k in ("E1", "E2", "E3")] == ["validated"] * 3
 
@@ -192,16 +214,40 @@ def test_overpayment_and_unknown_open_item_need_review(books):
         SourceDocument(doc_id="D010", filename="x.txt", text=PARTIALS_STATEMENT),
         SourceDocument(doc_id="D011", filename="y.txt", text="Invoice KC-2026-031. Total due: EUR 900.00"),
     ]
-    p1 = payment(amount="400.00", date="2026-02-20", payment_ref="TRX-1",
-                 evidence=[{"doc_id": "D010", "quote": "TRX-1 Keller Consulting KC-2026-031 partial -400.00"}])
-    p2 = payment(amount="600.00", entry_id="E3", date="2026-02-27", payment_ref="TRX-2",
-                 evidence=[{"doc_id": "D010", "quote": "TRX-2 Keller Consulting KC-2026-031 balance -600.00"}])
-    p3 = payment(amount="45.00", entry_id="E4", date="2026-02-27", payment_ref="TRX-3",
-                 evidence=[{"doc_id": "D010", "quote": "TRX-3 Card payment office supplies -45.00"}])
-    _, a = check(books, invoice(lines=[
-        {"account": "6100", "side": "debit", "amount": "900.00"},
-        {"account": "2000", "side": "credit", "amount": "900.00", "counterparty": "Keller Consulting"},
-    ], evidence=[{"doc_id": "D011", "quote": "Total due: EUR 900.00"}]), p1, p2, p3, docs=docs)
+    p1 = payment(
+        amount="400.00",
+        date="2026-02-20",
+        payment_ref="TRX-1",
+        evidence=[{"doc_id": "D010", "quote": "TRX-1 Keller Consulting KC-2026-031 partial -400.00"}],
+    )
+    p2 = payment(
+        amount="600.00",
+        entry_id="E3",
+        date="2026-02-27",
+        payment_ref="TRX-2",
+        evidence=[{"doc_id": "D010", "quote": "TRX-2 Keller Consulting KC-2026-031 balance -600.00"}],
+    )
+    p3 = payment(
+        amount="45.00",
+        entry_id="E4",
+        date="2026-02-27",
+        payment_ref="TRX-3",
+        evidence=[{"doc_id": "D010", "quote": "TRX-3 Card payment office supplies -45.00"}],
+    )
+    _, a = check(
+        books,
+        invoice(
+            lines=[
+                {"account": "6100", "side": "debit", "amount": "900.00"},
+                {"account": "2000", "side": "credit", "amount": "900.00", "counterparty": "Keller Consulting"},
+            ],
+            evidence=[{"doc_id": "D011", "quote": "Total due: EUR 900.00"}],
+        ),
+        p1,
+        p2,
+        p3,
+        docs=docs,
+    )
     assert a["E1"].status == "validated"
     assert a["E2"].status == "validated"
     assert "open_item" in categories(a["E3"])  # 600 > remaining 500
@@ -224,8 +270,12 @@ def test_doc_level_issue_does_not_downgrade_entries(books):
 
 
 def bank_claim_proposal(account):
-    claim = {"account": account, "date": "2026-02-28", "balance": "4000.00",
-             "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"}}
+    claim = {
+        "account": account,
+        "date": "2026-02-28",
+        "balance": "4000.00",
+        "evidence": {"doc_id": "D003", "quote": "Closing balance 2026-02-28: 4,000.00"},
+    }
     return Proposal.model_validate({"entries": [invoice()], "bank_balances": [claim]})
 
 
@@ -256,5 +306,6 @@ def test_eligible_entries_excludes_review_unless_human_approved(books):
     report = validate(proposal, books.context, books.documents)
     assert [e.entry_id for e in eligible_entries(proposal, report)] == ["E1"]
     assert [e.entry_id for e in eligible_entries(proposal, report, frozenset({"E2"}))] == ["E1", "E2"]
+
 
 pytestmark = pytest.mark.unit

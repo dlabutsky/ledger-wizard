@@ -85,8 +85,18 @@ def test_an_unusable_destination_is_refused_before_any_model_invocation(tmp_path
     blocker = tmp_path / "file"
     blocker.write_text("not a folder", encoding="utf-8")
     with pytest.raises(PersistenceError, match="is not writable.*no model was called"):
-        run_evaluation("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset),
-                       RunConfig(generation="live", max_calls=6), Settings(), Counting, dataset, blocker / "out")
+        run_evaluation(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(generation="live", max_calls=6),
+            Settings(),
+            Counting,
+            dataset,
+            blocker / "out",
+        )
     assert Counting.made == 0
 
 
@@ -111,8 +121,9 @@ def test_a_failing_write_stops_before_the_next_invocation(tmp_path, dataset, stu
 def test_reports_are_written_incrementally_and_never_overwrite(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
     seen = []
     real = evaluation.write_json_atomic
-    monkeypatch.setattr(evaluation, "write_json_atomic",
-                        lambda path, data: seen.append(len(data["questions"])) or real(path, data))
+    monkeypatch.setattr(
+        evaluation, "write_json_atomic", lambda path, data: seen.append(len(data["questions"])) or real(path, data)
+    )
     report, path = run(tmp_path, dataset)
     assert seen == [0, 1, 2, 2] and report["status"] == "complete" and report["not_run"] == []
     assert not list(path.parent.glob("*.tmp"))
@@ -147,21 +158,45 @@ def test_a_comparison_summary_survives_an_interruption(tmp_path, dataset, stubbe
         return ExtractiveMockClient()
 
     with pytest.raises(KeyboardInterrupt):
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
-                       factory, dataset, tmp_path / "out")
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(),
+            Settings(),
+            factory,
+            dataset,
+            tmp_path / "out",
+        )
     (summary_path,) = (tmp_path / "out").glob("*_rag_compare.json")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["status"] == "interrupted" and summary["stopped"].startswith("interrupted: KeyboardInterrupt")
-    assert [r.get("not_run", "ran")[:11] for r in summary["runs"]] == ["ran", "interrupted", "interrupted",
-                                                                       "interrupted"]
+    assert [r.get("not_run", "ran")[:11] for r in summary["runs"]] == [
+        "ran",
+        "interrupted",
+        "interrupted",
+        "interrupted",
+    ]
 
 
 def test_comparison_persistence_failures(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
     blocker = tmp_path / "file"
     blocker.write_text("x", encoding="utf-8")
     with pytest.raises(PersistenceError):
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
-                       lambda p: ExtractiveMockClient(), dataset, blocker / "out")
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(),
+            Settings(),
+            lambda p: ExtractiveMockClient(),
+            dataset,
+            blocker / "out",
+        )
     real = evaluation.write_json_atomic
 
     def no_interrupted_summary(path, data):
@@ -171,8 +206,18 @@ def test_comparison_persistence_failures(tmp_path, dataset, stubbed, monkeypatch
 
     monkeypatch.setattr(evaluation, "write_json_atomic", no_interrupted_summary)
     with pytest.raises(KeyboardInterrupt):  # the original exception wins over the failed final write
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
-                       lambda p: (_ for _ in ()).throw(KeyboardInterrupt), dataset, tmp_path / "out2")
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(),
+            Settings(),
+            lambda p: (_ for _ in ()).throw(KeyboardInterrupt),
+            dataset,
+            tmp_path / "out2",
+        )
 
 
 # ------------------------------------------------------------------------------------------- F4: baseline references
@@ -191,32 +236,73 @@ class History:
 
 def test_a_baseline_is_graded_only_with_its_own_references(tmp_path, dataset, stubbed, monkeypatch):  # noqa: F811
     baseline, path = run(tmp_path, dataset)
-    summary, _ = run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset),
-                                RunConfig(max_calls=0), Settings(), lambda p: ExtractiveMockClient(), dataset,
-                                tmp_path / "cmp", baseline=path)
+    summary, _ = run_comparison(
+        "qdrant",
+        EMBEDDER,
+        RERANKER,
+        SCENARIOS,
+        load_questions(dataset),
+        RunConfig(max_calls=0),
+        Settings(),
+        lambda p: ExtractiveMockClient(),
+        dataset,
+        tmp_path / "cmp",
+        baseline=path,
+    )
     assert summary["baseline_references"]["status"] == "original" and summary["runs"][0]["references"] == "original"
     changed = tmp_path / "changed.json"
     data = json.loads(dataset.read_text(encoding="utf-8"))
     data["questions"][0]["acceptable_statuses"] = ["insufficient_evidence"]  # same ids and texts, other references
     changed.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="not compatible: dataset.sha256"):  # a recorded fingerprint refuses it
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(changed), RunConfig(max_calls=0),
-                       Settings(), lambda p: ExtractiveMockClient(), changed, tmp_path / "cmp2", baseline=path)
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(changed),
+            RunConfig(max_calls=0),
+            Settings(),
+            lambda p: ExtractiveMockClient(),
+            changed,
+            tmp_path / "cmp2",
+            baseline=path,
+        )
     # the reviewed case: a baseline without a fingerprint (like the 8.1 report) and a changed dataset
     legacy = {k: v for k, v in baseline.items() if k not in ("manifest", "dataset_sha256")} | {"git_commit": "c1"}
     old = tmp_path / "legacy_rag_eval.json"
     old.write_text(json.dumps(legacy), encoding="utf-8")
     original = dataset.read_text(encoding="utf-8")
     monkeypatch.setattr(evaluation, "GitHistory", lambda path: History(commits={"c1": original}))
-    recovered, _ = run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(changed),
-                                  RunConfig(max_calls=0), Settings(), lambda p: ExtractiveMockClient(), changed,
-                                  tmp_path / "cmp3", baseline=old)
+    recovered, _ = run_comparison(
+        "qdrant",
+        EMBEDDER,
+        RERANKER,
+        SCENARIOS,
+        load_questions(changed),
+        RunConfig(max_calls=0),
+        Settings(),
+        lambda p: ExtractiveMockClient(),
+        changed,
+        tmp_path / "cmp3",
+        baseline=old,
+    )
     assert recovered["baseline_references"]["status"] == "original_via_recorded_commit"
     assert recovered["runs"][0]["summary"]["status_acceptable"] == 2  # graded with its own references, not changed
     monkeypatch.setattr(evaluation, "GitHistory", lambda path: History())
-    unknown, _ = run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(changed),
-                                RunConfig(max_calls=0), Settings(), lambda p: ExtractiveMockClient(), changed,
-                                tmp_path / "cmp4", baseline=old)
+    unknown, _ = run_comparison(
+        "qdrant",
+        EMBEDDER,
+        RERANKER,
+        SCENARIOS,
+        load_questions(changed),
+        RunConfig(max_calls=0),
+        Settings(),
+        lambda p: ExtractiveMockClient(),
+        changed,
+        tmp_path / "cmp4",
+        baseline=old,
+    )
     assert unknown["runs"][0]["references"] == "unverifiable"  # labelled, never presented as the original
 
 
@@ -231,11 +317,22 @@ def test_an_in_flight_interruption_is_recorded_as_unknown_usage():
     with pytest.raises(KeyboardInterrupt):
         rec.create(system="s", messages=[], tools=[])
     assert rec.calls[0]["interrupted"] == "KeyboardInterrupt"
-    calls = [{"response": {"usage": {"input_tokens": 10, "output_tokens": 1}}}, rec.calls[0], {"error": "x"},
-             {"response": {"usage": None}}, {"request": {}}]
+    calls = [
+        {"response": {"usage": {"input_tokens": 10, "output_tokens": 1}}},
+        rec.calls[0],
+        {"error": "x"},
+        {"response": {"usage": None}},
+        {"request": {}},
+    ]
     u = question_usage({"model_calls": calls, "result": {}, "refused_invocations": 1}, PRICES, "live")
-    assert (u["provider_responses"], u["failed_requests"], u["interrupted_requests"], u["responses_without_usage"],
-            u["usage_unknown_requests"], u["refused_invocations"]) == (2, 1, 2, 1, 4, 1)
+    assert (
+        u["provider_responses"],
+        u["failed_requests"],
+        u["interrupted_requests"],
+        u["responses_without_usage"],
+        u["usage_unknown_requests"],
+        u["refused_invocations"],
+    ) == (2, 1, 2, 1, 4, 1)
     assert u["logical_invocations"] == u["provider_responses"] + u["failed_requests"] + u["interrupted_requests"]
 
 
@@ -252,8 +349,9 @@ def test_a_refused_invocation_is_not_a_conversion_failure():
 
 @pytest.mark.parametrize("config", [RunConfig(), RunConfig(pipeline="agentic")])
 def test_replay_reports_a_separate_trajectory_verdict(tmp_path, dataset, stubbed, config):  # noqa: F811
-    report, _ = run(tmp_path, dataset, config, agentic.AgenticMockClient if config.pipeline == "agentic"
-                    else ExtractiveMockClient)
+    report, _ = run(
+        tmp_path, dataset, config, agentic.AgenticMockClient if config.pipeline == "agentic" else ExtractiveMockClient
+    )
     plain = replay_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
     assert plain["trajectory_counts"] == {"identical": 2, "different": 0, "partially_comparable": 0}
     changed = copy.deepcopy(report)
@@ -279,15 +377,19 @@ def test_historical_trajectories_are_compared_only_on_recorded_fields(tmp_path, 
     fewer = copy.deepcopy(report)
     fewer["questions"][0]["result"]["searches"] = fewer["questions"][0]["result"]["searches"][:1]
     assert replay_report(fewer, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())["questions"][0][
-        "trajectory_differences"] == ["searches"]
+        "trajectory_differences"
+    ] == ["searches"]
 
 
 # ------------------------------------------------------------------------------------------- F7: snapshots
 
 
 def test_a_format_2_trace_without_its_snapshot_is_a_difference(trace_dir, capsys, monkeypatch):  # noqa: F811
-    live = workflow.run_scenario("unit", Settings(mode="live"), client=ScriptedClient(submit_script(
-        good_proposal_dict()), model="claude-haiku-5-5"))
+    live = workflow.run_scenario(
+        "unit",
+        Settings(mode="live"),
+        client=ScriptedClient(submit_script(good_proposal_dict()), model="claude-haiku-5-5"),
+    )
     trace = json.loads(Path(live.trace_path).read_text(encoding="utf-8"))
     trace["final_result"] = None
     Path(live.trace_path).write_text(json.dumps(trace), encoding="utf-8")
@@ -295,8 +397,10 @@ def test_a_format_2_trace_without_its_snapshot_is_a_difference(trace_dir, capsys
     rep = result.replay
     assert (rep.final_result, rep.status, rep.differences) == ("missing", "not_reproduced", [])
     assert rep.final_result_differences == ["final_result: missing from a format-2 trace"]
-    assert "manifest" in trace and trace["manifest"]["recorded"]["model"]["inference"][
-        "configured_sdk_max_retries"] == "sdk_default"
+    assert (
+        "manifest" in trace
+        and trace["manifest"]["recorded"]["model"]["inference"]["configured_sdk_max_retries"] == "sdk_default"
+    )
     st = fake_streamlit()
     monkeypatch.setattr(app, "st", st)
     app.render_trace_info(result)
@@ -316,11 +420,31 @@ def test_duplicate_question_ids_are_refused_everywhere(tmp_path, dataset, stubbe
         ds.load_references(dup)
     twice = load_questions(dataset) + load_questions(dataset)[:1]
     with pytest.raises(ValueError, match="duplicate question ids in the question set: q-total"):
-        run_evaluation("qdrant", EMBEDDER, RERANKER, SCENARIOS, twice, RunConfig(), Settings(), ExtractiveMockClient,
-                       dataset, tmp_path / "out")
+        run_evaluation(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            twice,
+            RunConfig(),
+            Settings(),
+            ExtractiveMockClient,
+            dataset,
+            tmp_path / "out",
+        )
     with pytest.raises(ValueError, match="duplicate question ids"):
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, twice, RunConfig(), Settings(),
-                       lambda p: ExtractiveMockClient(), dataset, tmp_path / "out")
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            twice,
+            RunConfig(),
+            Settings(),
+            lambda p: ExtractiveMockClient(),
+            dataset,
+            tmp_path / "out",
+        )
     with pytest.raises(ValueError, match="duplicate question ids in the graded entries: q1"):
         grade([entry(), entry()], {"q1": {"acceptable_statuses": [], "expected_sources": []}})
     assert not (tmp_path / "out").exists()  # refused before anything was written or asked
@@ -351,14 +475,26 @@ def test_malformed_files_are_named_and_skipped(view):
     (base / "b_live_rag_eval.json").write_text('{"questions": [', encoding="utf-8")  # truncated
     (base / "c_live_rag_eval.json").write_text('{"questions": []}', encoding="utf-8")  # no config / settings
     (base / "annotations" / "bad.json").write_text("{", encoding="utf-8")
-    (base / "annotations" / "ok.json").write_text(aset("assistant_review", ann("q1"), report="a_live_rag_eval.json")
-                                                  .model_dump_json(), encoding="utf-8")
+    (base / "annotations" / "ok.json").write_text(
+        aset("assistant_review", ann("q1"), report="a_live_rag_eval.json").model_dump_json(), encoding="utf-8"
+    )
     (base / "decisions" / "bad.json").write_text('{"decision": "maybe"}', encoding="utf-8")
     spans = view.root / "telemetry"
     spans.mkdir()
-    good = {"name": "invoke_workflow standard_rag", "trace_id": "t" * 32, "span_id": "a" * 16, "parent_id": None,
-            "kind": "internal", "start_ns": 0, "end_ns": 1_000_000, "duration_ms": 1.0, "status": "unset",
-            "attributes": {"ledgerwizard.recorded_usage.input_tokens": 5}, "events": [], "links": []}
+    good = {
+        "name": "invoke_workflow standard_rag",
+        "trace_id": "t" * 32,
+        "span_id": "a" * 16,
+        "parent_id": None,
+        "kind": "internal",
+        "start_ns": 0,
+        "end_ns": 1_000_000,
+        "duration_ms": 1.0,
+        "status": "unset",
+        "attributes": {"ledgerwizard.recorded_usage.input_tokens": 5},
+        "events": [],
+        "links": [],
+    }
     (spans / "s.jsonl").write_text(json.dumps(good) + '\n{"name": "cut', encoding="utf-8")
     app.render_evals()
     warnings = texts(view.st.warning)
@@ -380,9 +516,11 @@ def test_malformed_files_are_named_and_skipped(view):
 
 
 def test_new_but_undelivered_evidence_is_counted_apart():
-    searches = [{"status": "retrieved", "retrieval": None, "delivered": [], "undelivered": ["S1", "S2"]},
-                {"status": "retrieved", "retrieval": None, "delivered": [], "undelivered": []},
-                {"status": "repeated", "retrieval": None, "delivered": []}]
+    searches = [
+        {"status": "retrieved", "retrieval": None, "delivered": [], "undelivered": ["S1", "S2"]},
+        {"status": "retrieved", "retrieval": None, "delivered": [], "undelivered": []},
+        {"status": "repeated", "retrieval": None, "delivered": []},
+    ]
     g = grade([entry(searches=searches)], {"q1": {"acceptable_statuses": ["answered"], "expected_sources": []}})
     m = g["summary"]["metrics"]
     assert m["searches_with_undelivered_evidence"] == {"n": 1, "of": 2, "rate": 0.5}
@@ -434,15 +572,36 @@ def test_the_runner_accepts_another_retrieval_backend_for_langgraph(tmp_path, da
         opened.append(scenario.name)
         yield FakeBackend(stubbed.hits)
 
-    report, _ = run_evaluation("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset),
-                               RunConfig(pipeline="langgraph", retrieval="mcp"), Settings(),
-                               agentic.AgenticMockClient, dataset, tmp_path / "out", retrieval_backend=backend,
-                               extra={"telemetry": {"spans_file": "x.jsonl"}})
+    report, _ = run_evaluation(
+        "qdrant",
+        EMBEDDER,
+        RERANKER,
+        SCENARIOS,
+        load_questions(dataset),
+        RunConfig(pipeline="langgraph", retrieval="mcp"),
+        Settings(),
+        agentic.AgenticMockClient,
+        dataset,
+        tmp_path / "out",
+        retrieval_backend=backend,
+        extra={"telemetry": {"spans_file": "x.jsonl"}},
+    )
     assert opened == ["s1", "s1"] and report["questions"][0]["result"]["retrieval_backend"] == "fake (test)"
     assert report["manifest"]["recorded"]["retrieval"]["transport"] == "mcp" and report["telemetry"]
     with pytest.raises(ValueError, match="LangGraph pipeline only"):
-        run_evaluation("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(dataset), RunConfig(), Settings(),
-                       ExtractiveMockClient, dataset, tmp_path / "out", retrieval_backend=backend)
+        run_evaluation(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(dataset),
+            RunConfig(),
+            Settings(),
+            ExtractiveMockClient,
+            dataset,
+            tmp_path / "out",
+            retrieval_backend=backend,
+        )
 
 
 @pytest.fixture
@@ -456,11 +615,17 @@ def cli_paths(tmp_path, monkeypatch, dataset):  # noqa: F811
 def test_cli_mcp_retrieval_and_tracing(cli_paths, monkeypatch, stubbed, capsys):  # noqa: F811
     seen = {}
 
-    def fake_run(client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir,
-                 **kw):
+    def fake_run(
+        client, embedder, reranker, scenarios, questions, config, settings, make_client, dataset, out_dir, **kw
+    ):
         seen.update(kw, config=config, traced=telemetry.enabled())
-        return {"questions": [], "api_calls": 0, "total_estimated_cost_usd": 0.0, "stopped": "",
-                "grading": grade([], {})}, Path("r.json")
+        return {
+            "questions": [],
+            "api_calls": 0,
+            "total_estimated_cost_usd": 0.0,
+            "stopped": "",
+            "grading": grade([], {}),
+        }, Path("r.json")
 
     monkeypatch.setattr(cli, "run_evaluation", fake_run)
     args = ["run", "--pipeline", "langgraph", "--retrieval", "mcp", "--trace", "--dataset", str(cli_paths.dataset)]
@@ -481,8 +646,9 @@ def judge_inputs(tmp_path):
     sha = ds.sha256_text(data.read_text(encoding="utf-8"))
     no_answer = entry("q2", answer=None, decided_by="error", outcome="retrieval_failed", citations=[])
     one = saved_report(entry(), no_answer) | {"dataset_sha256": sha}
-    two = saved_report(entry(), entry("q2", answer={"status": "insufficient_evidence", "answer": "n/a"},
-                                      citations=[])) | {"dataset_sha256": sha}
+    two = saved_report(
+        entry(), entry("q2", answer={"status": "insufficient_evidence", "answer": "n/a"}, citations=[])
+    ) | {"dataset_sha256": sha}
     paths = []
     for name, rep in (("one.json", one), ("two.json", two)):
         (tmp_path / name).write_text(json.dumps(rep), encoding="utf-8")
@@ -507,16 +673,22 @@ class ScriptedJudge:
 
 
 def live_config(**kw):
-    return JudgeConfig(**({"model": "claude-haiku-5-5", "generation": "live", "max_calls": 10,
-                           "max_cost_usd": 1.0} | kw))
+    return JudgeConfig(
+        **({"model": "claude-haiku-5-5", "generation": "live", "max_calls": 10, "max_cost_usd": 1.0} | kw)
+    )
 
 
 def test_the_mock_judge_runs_every_eligible_candidate_and_skips_the_rest(tmp_path):
     data, paths = judge_inputs(tmp_path)
     report, path = run_judge(paths, data, JudgeConfig(), Settings(), MockJudgeClient, tmp_path / "out")
     assert [r["status"] for r in report["results"]] == ["verdict"] * 3 and report["status"] == "complete"
-    assert report["skipped"] == [{"report": "one.json", "id": "q2", "reason": "no recorded model answer (outcome "
-                                                                         "retrieval_failed, decided by error)"}]
+    assert report["skipped"] == [
+        {
+            "report": "one.json",
+            "id": "q2",
+            "reason": "no recorded model answer (outcome retrieval_failed, decided by error)",
+        }
+    ]
     assert report["judge"]["rubric_version"] == "judge-v3" and report["inputs"][0]["references"]["status"] == "original"
     assert report["usage"]["est_cost_usd"] == 0.0 and report["manifest"]["report"]["kind"] == "judge_run"
     sets = [annotations.AnnotationSet.model_validate(s) for s in report["annotation_sets"]]
@@ -563,18 +735,22 @@ def test_judge_failures_are_recorded_and_classified(tmp_path):
     script = [verdict(correctness="mostly"), CASES["correct"], verdict(), TimeoutError("judge timed out")]
     report, _ = run_judge(paths, data, live_config(), Settings(), lambda: ScriptedJudge(script), tmp_path / "out")
     statuses = [(r["status"], r["error_category"]) for r in report["results"]]
-    assert statuses == [("invalid_response", "invalid_response"), ("verdict", None),
-                        ("invalid_response", "invalid_response")]  # an inconsistent verdict is invalid too
-    assert report["results"][2]["error"] == ("inconsistent verdict: no abstention judgement for a "
-                                             "insufficient_evidence candidate")
+    assert statuses == [
+        ("invalid_response", "invalid_response"),
+        ("verdict", None),
+        ("invalid_response", "invalid_response"),
+    ]  # an inconsistent verdict is invalid too
+    assert report["results"][2]["error"] == (
+        "inconsistent verdict: no abstention judgement for a insufficient_evidence candidate"
+    )
     assert report["results"][0]["usage"]["input_tokens"] == 1200  # usage of an invalid response is kept
     assert report["stopped"] == "" and report["status"] == "complete"
     failing = [CASES["correct"], TimeoutError("judge timed out")]
-    stopped, _ = run_judge(paths, data, live_config(), Settings(), lambda: ScriptedJudge(failing),
-                           tmp_path / "out2")
+    stopped, _ = run_judge(paths, data, live_config(), Settings(), lambda: ScriptedJudge(failing), tmp_path / "out2")
     assert stopped["fatal"] and stopped["stopped"].startswith("provider failure on two.json#q1")
-    assert stopped["results"][-1]["usage"]["failed_requests"] == 1 and stopped["results"][-1]["usage"][
-        "input_tokens"] == 0  # unknown, not invented
+    assert (
+        stopped["results"][-1]["usage"]["failed_requests"] == 1 and stopped["results"][-1]["usage"]["input_tokens"] == 0
+    )  # unknown, not invented
 
 
 def test_an_interrupted_judge_run_keeps_its_verdicts_and_the_running_exchange(tmp_path):
@@ -643,8 +819,13 @@ def test_verdicts_must_fit_the_candidate_status():
     v = annotations.Annotation  # noqa: F841  (the verdict model is the judge's own)
     from ledger_wizard.rag.evals.judge import JudgeVerdict
 
-    answered_abstention = JudgeVerdict(correctness="correct", completeness="complete", evidence_support="supported",
-                                       abstention="appropriate", explanation="x")
+    answered_abstention = JudgeVerdict(
+        correctness="correct",
+        completeness="complete",
+        evidence_support="supported",
+        abstention="appropriate",
+        explanation="x",
+    )
     assert verdict_inconsistency(answered_abstention, "answered").startswith("inconsistent verdict: abstention")
     silent = answered_abstention.model_copy(update={"abstention": "not_applicable"})
     assert verdict_inconsistency(silent, "conflicting_evidence").endswith("for a conflicting_evidence candidate")
@@ -688,12 +869,26 @@ def test_defence_in_depth_for_baselines_and_partial_records(tmp_path, dataset, s
     path.write_text(json.dumps(odd), encoding="utf-8")
     monkeypatch.setattr(evaluation, "GitHistory", lambda p: History())
     with pytest.raises(ValueError, match="not compatible: the reference dataset changed"):
-        run_comparison("qdrant", EMBEDDER, RERANKER, SCENARIOS, load_questions(changed), RunConfig(max_calls=0),
-                       Settings(), lambda p: ExtractiveMockClient(), changed, tmp_path / "cmp", baseline=path)
+        run_comparison(
+            "qdrant",
+            EMBEDDER,
+            RERANKER,
+            SCENARIOS,
+            load_questions(changed),
+            RunConfig(max_calls=0),
+            Settings(),
+            lambda p: ExtractiveMockClient(),
+            changed,
+            tmp_path / "cmp",
+            baseline=path,
+        )
     bare = {"outcome": "answered", "termination": "submitted"}  # a record without retrieval or context fields
     out = evaluation.compare_trajectories(bare, bare | {"retrieval": None, "context": None})
-    assert out == {"trajectory": "partially_comparable", "trajectory_differences": [],
-                   "trajectory_not_recorded": ["retrieval_hits", "context"]}
+    assert out == {
+        "trajectory": "partially_comparable",
+        "trajectory_differences": [],
+        "trajectory_not_recorded": ["retrieval_hits", "context"],
+    }
     spans = tmp_path / "s.jsonl"
     spans.write_text('{"name": "a"}\n\n{"name": "b"}\n', encoding="utf-8")
     assert [s["name"] for s in telemetry.load_spans(spans, [])] == ["a", "b"]

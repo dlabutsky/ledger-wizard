@@ -62,9 +62,7 @@ class AgentRun(BaseModel):
 def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: str) -> AgentRun:
     run = AgentRun(mode=mode, model=client.model, started_at=dt.datetime.now(dt.UTC).isoformat())
     run_start = time.perf_counter()
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": task_message(toolbox.context, toolbox.documents)}
-    ]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": task_message(toolbox.context, toolbox.documents)}]
     nudged = False
 
     while True:
@@ -79,17 +77,21 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
         run.iterations += 1
         call_start = time.perf_counter()
         try:
-            response = telemetry.traced_client(client, mode).create(system=SYSTEM_PROMPT, messages=messages,
-                                                                    tools=TOOL_SCHEMAS)
+            response = telemetry.traced_client(client, mode).create(
+                system=SYSTEM_PROMPT, messages=messages, tools=TOOL_SCHEMAS
+            )
         except Exception as exc:  # SDK already retries transient errors
             run.termination = "api_error"
             run.error = f"{type(exc).__name__}: {exc}"
             break
 
-        run.model_calls.append(ModelCallRecord(
-            iteration=run.iterations, latency_ms=_ms_since(call_start),
-            response=response.model_dump(mode="json", exclude_none=True),
-        ))
+        run.model_calls.append(
+            ModelCallRecord(
+                iteration=run.iterations,
+                latency_ms=_ms_since(call_start),
+                response=response.model_dump(mode="json", exclude_none=True),
+            )
+        )
         run.api_calls += 1
         run.input_tokens += response.usage.input_tokens
         run.output_tokens += response.usage.output_tokens
@@ -101,13 +103,22 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
             results, accepted = [], False
             for block in (b for b in response.content if b.type == "tool_use"):
                 if accepted:  # final proposal already accepted: later calls are not executed
-                    run.tool_calls.append(ToolCallRecord(
-                        iteration=run.iterations, name=block.name, input=block.input,
-                        output="not executed: a proposal was already accepted", is_error=True,
-                    ))
+                    run.tool_calls.append(
+                        ToolCallRecord(
+                            iteration=run.iterations,
+                            name=block.name,
+                            input=block.input,
+                            output="not executed: a proposal was already accepted",
+                            is_error=True,
+                        )
+                    )
                     continue
-                with telemetry.span(f"execute_tool {block.name}", gen_ai__operation__name="execute_tool",
-                                    gen_ai__tool__name=block.name, gen_ai__tool__call__id=block.id) as tool_span:
+                with telemetry.span(
+                    f"execute_tool {block.name}",
+                    gen_ai__operation__name="execute_tool",
+                    gen_ai__tool__name=block.name,
+                    gen_ai__tool__call__id=block.id,
+                ) as tool_span:
                     outcome = toolbox.execute(block.name, block.input)
                     telemetry.set_attributes(tool_span, ledgerwizard__tool__is_error=outcome.is_error)
                 run.tool_calls.append(
@@ -119,12 +130,14 @@ def run_agent(client: ModelClient, toolbox: Toolbox, settings: Settings, mode: s
                         is_error=outcome.is_error,
                     )
                 )
-                results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": outcome.content,
-                    "is_error": outcome.is_error,
-                })
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": outcome.content,
+                        "is_error": outcome.is_error,
+                    }
+                )
                 if block.name == "submit_proposal":
                     accepted = accepted or outcome.accepted
                     run.submit_rejections += 0 if outcome.accepted else 1

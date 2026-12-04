@@ -85,34 +85,54 @@ def test_a_standard_rag_failure_after_the_response_keeps_the_exchange_and_its_us
     (q,) = report["questions"]  # the failing question is in the report: nothing was discarded
     failure = q["result"]["failure"]
     assert (failure["category"], failure["stage"], failure["error_type"]) == (
-        "model_integration", "after_provider_response", "AttributeError")
+        "model_integration",
+        "after_provider_response",
+        "AttributeError",
+    )
     assert q["result"]["outcome"] == "generation_failed" and len(q["model_calls"]) == 1
     assert report["fatal"] and report["stopped"].startswith("model_integration failure on q-total: ")
     u = report["grading"]["per_question"]["q-total"]["usage"]
     assert (u["provider_responses"], u["conversion_failures"], u["input_tokens"], u["output_tokens"]) == (
-        1, 1, 1200, 80)
+        1,
+        1,
+        1200,
+        80,
+    )
     assert report["usage"]["input_tokens"] == 1200 and report["total_estimated_cost_usd"] == u["est_cost_usd"] > 0
     assert report["invocation_budget"] == {"limit": 6, "used": 1, "remaining": 5}
     assert (u["derived_transport_attempts"], u["transport_basis"]) == (
-        1, "derived (upper bound): SDK retries 0 observed on the client")
+        1,
+        "derived (upper bound): SDK retries 0 observed on the client",
+    )
     assert u["observed_http_attempts"] is None and report["status"] == "stopped" and report["not_run"] == ["q-none"]
     assert json.loads(path.read_text(encoding="utf-8"))["questions"][0]["result"]["failure"] == failure
 
 
 def test_a_post_response_failure_stops_the_whole_comparison(tmp_path, dataset, stubbed):  # noqa: F811
     summary, _ = evaluation.run_comparison(
-        "qdrant", EMBEDDER, RERANKER, SCENARIOS, ds.load_questions(dataset),
-        RunConfig(generation="live", max_calls=20, max_cost_usd=1.0), Settings(), lambda p: Unconvertible(),
-        dataset, tmp_path / "out")
+        "qdrant",
+        EMBEDDER,
+        RERANKER,
+        SCENARIOS,
+        ds.load_questions(dataset),
+        RunConfig(generation="live", max_calls=20, max_cost_usd=1.0),
+        Settings(),
+        lambda p: Unconvertible(),
+        dataset,
+        tmp_path / "out",
+    )
     assert summary["runs"][0]["stopped"].startswith("model_integration failure")
     assert all(r.get("not_run", "").startswith("comparison stopped") for r in summary["runs"][1:])
 
 
-@pytest.mark.parametrize("scenario, category, stage", [
-    ("before_any_call", "unexpected", "before_provider_response"),
-    ("api_raised", "api", "before_provider_response"),
-    ("limit", "invocation_limit", "before_provider_response"),
-])
+@pytest.mark.parametrize(
+    "scenario, category, stage",
+    [
+        ("before_any_call", "unexpected", "before_provider_response"),
+        ("api_raised", "api", "before_provider_response"),
+        ("limit", "invocation_limit", "before_provider_response"),
+    ],
+)
 def test_failure_categories_are_preserved(tmp_path, dataset, stubbed, monkeypatch, scenario, category, stage):  # noqa: F811
     def fake_ask(client, embedder, reranker, sc, question, config, settings, recorder, generation, backend=None):
         if scenario == "api_raised":
@@ -151,18 +171,25 @@ def test_live_evaluation_refuses_sdk_retries_and_reports_what_is_observable(tmp_
     saved = json.loads(next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8"))
     assert saved["questions"] == [] and saved["api_calls"] == 0  # refused before any call
     ok, _ = run(tmp_path / "ok", dataset, RunConfig(generation="live", max_calls=6), NoRetries)
-    assert ok["transport"] == {"sdk_max_retries": 0, "configured_sdk_max_retries": 0,
-                               "basis": "observed on the SDK client"}
+    assert ok["transport"] == {
+        "sdk_max_retries": 0,
+        "configured_sdk_max_retries": 0,
+        "basis": "observed on the SDK client",
+    }
     assert ok["usage"]["derived_transport_attempts"] == ok["usage"]["logical_invocations"] == 2
     assert ok["manifest"]["recorded"]["model"]["inference"]["observed_sdk_max_retries"] == 0
     unobservable, _ = run(tmp_path / "u", dataset, RunConfig(generation="live", max_calls=6), FakeLiveClient)
     assert unobservable["transport"]["basis"] == "not observable on this client"
     # not observable on the client: derived only from the configured value, and labelled so
     assert unobservable["grading"]["per_question"]["q-total"]["usage"]["transport_basis"] == (
-        "derived (upper bound): SDK retries 0 configured; not observed on the client")
+        "derived (upper bound): SDK retries 0 configured; not observed on the client"
+    )
     assert unobservable["manifest"]["recorded"]["model"]["inference"]["observed_sdk_max_retries"] is None
     mock, _ = run(tmp_path / "m", dataset)
-    assert mock["usage"]["derived_transport_attempts"] == 0 and mock["transport"]["basis"] == "no transport: stand-in model"
+    assert (
+        mock["usage"]["derived_transport_attempts"] == 0
+        and mock["transport"]["basis"] == "no transport: stand-in model"
+    )
 
 
 def test_the_live_client_exposes_the_sdks_retry_setting(monkeypatch):
@@ -176,13 +203,14 @@ def test_the_live_client_exposes_the_sdks_retry_setting(monkeypatch):
 def test_recorded_transport_of_older_reports_and_derived_attempts():
     assert recorded_transport({"transport": {"sdk_max_retries": 0, "basis": "x"}})["basis"] == "x"
     assert recorded_transport({"config": {"generation": "mock"}})["basis"] == "no transport: stand-in model"
-    assert recorded_transport({"config": {"generation": "live"}}) == {"sdk_max_retries": None,
-                                                                      "basis": "not recorded"}
+    assert recorded_transport({"config": {"generation": "live"}}) == {"sdk_max_retries": None, "basis": "not recorded"}
     configured = recorded_transport({"config": {"generation": "live", "sdk_max_retries": 0}})
     assert configured["basis"].startswith("configured in the report") and configured["sdk_max_retries"] is None
     assert configured["configured_sdk_max_retries"] == 0  # configured, never presented as observed
     assert transport_attempts(3, "replay", configured) == (
-        3, "derived (upper bound): SDK retries 0 configured; not observed on the client")
+        3,
+        "derived (upper bound): SDK retries 0 configured; not observed on the client",
+    )
     assert transport_attempts(3, "live", {"sdk_max_retries": 2}) == (None, "unknown: SDK retries = 2")
     assert transport_attempts(3, "live", None) == (None, "unknown: SDK retries not recorded")
 
@@ -211,8 +239,11 @@ def test_failure_records_replay_honestly(tmp_path, dataset, stubbed, monkeypatch
 
 
 def test_post_response_failure_records_count_as_conversion_failures():
-    e = entry(calls=[{"request": {}, "response": {"usage": {"input_tokens": 10, "output_tokens": 1}}}],
-              outcome="generation_failed", failure={"stage": "after_provider_response"})
+    e = entry(
+        calls=[{"request": {}, "response": {"usage": {"input_tokens": 10, "output_tokens": 1}}}],
+        outcome="generation_failed",
+        failure={"stage": "after_provider_response"},
+    )
     assert question_usage(e, PRICES, "live")["conversion_failures"] == 1
 
 
@@ -249,8 +280,16 @@ def test_legacy_manifests_keep_unknown_facts_unknown(tmp_path, dataset, stubbed)
 
 
 def report_for(tmp_path, data, **extra):
-    r = saved_report(entry(), entry("q2", answer={"status": "insufficient_evidence", "answer": "n/a"},
-                                    citations=[], citation_state="no_citations", outcome="insufficient_evidence"))
+    r = saved_report(
+        entry(),
+        entry(
+            "q2",
+            answer={"status": "insufficient_evidence", "answer": "n/a"},
+            citations=[],
+            citation_state="no_citations",
+            outcome="insufficient_evidence",
+        ),
+    )
     return r | {"dataset_sha256": ds.sha256_text(Path(data).read_text(encoding="utf-8"))} | extra
 
 
@@ -276,8 +315,9 @@ def test_references_must_be_the_ones_the_report_was_graded_with(tmp_path):
         ds.resolve_references(report, changed)
     regraded = ds.resolve_references(report, changed, regrade=True)
     assert regraded["status"] == "regraded" and regraded["references"]["q1"]["expected_answer"] == "EUR 900"
-    from_git = ds.resolve_references(report, changed, history=History(
-        {report["dataset_sha256"]: ("c0ffee", original_text)}))
+    from_git = ds.resolve_references(
+        report, changed, history=History({report["dataset_sha256"]: ("c0ffee", original_text)})
+    )
     assert (from_git["status"], from_git["version"]) == ("original_from_git", "c0ffee")
     assert from_git["references"]["q1"]["expected_answer"] == "EUR 800"
 
@@ -287,8 +327,10 @@ def test_question_identity_is_checked_not_just_the_id(tmp_path):
     report = report_for(tmp_path, data)
     report["questions"].append(entry("q9"))
     out = ds.resolve_references(report, data)
-    assert out["excluded"] == [{"id": "q1", "reason": "question id reused for a different question"},
-                               {"id": "q9", "reason": "unknown question id in the reference version"}]
+    assert out["excluded"] == [
+        {"id": "q1", "reason": "question id reused for a different question"},
+        {"id": "q9", "reason": "unknown question id in the reference version"},
+    ]
     assert list(out["references"]) == ["q2"]
     graded = analysis.analyze_report(report, out, "r", report_name="r.json")
     assert graded["metrics"]["questions"] == 1 and graded["usage"]["logical_invocations"] == 3
@@ -299,8 +341,9 @@ def test_reports_without_a_dataset_fingerprint(tmp_path):
     old = report_for(tmp_path, data)
     del old["dataset_sha256"]
     assert ds.resolve_references(old, data)["status"] == "unverifiable"
-    via = ds.resolve_references(old | {"git_commit": "d2c6dca"}, data,
-                                history=History(commits={"d2c6dca": data.read_text(encoding="utf-8")}))
+    via = ds.resolve_references(
+        old | {"git_commit": "d2c6dca"}, data, history=History(commits={"d2c6dca": data.read_text(encoding="utf-8")})
+    )
     assert (via["status"], via["version"]) == ("original_via_recorded_commit", "d2c6dca")
     dirty = ds.resolve_references(old | {"git_commit": "d2c6dca-dirty"}, data, history=History())
     assert dirty["status"] == "unverifiable"  # a dirty tree's dataset is not the committed one
@@ -311,8 +354,15 @@ def test_reports_without_a_dataset_fingerprint(tmp_path):
 
 def test_a_dataset_repeating_an_id_is_refused(tmp_path):
     data = tmp_path / "dup.json"
-    q = {"id": "q1", "scenario": "s", "category": "c", "question": "What is due?", "acceptable_statuses": [],
-         "expected_answer": "", "expected_sources": []}
+    q = {
+        "id": "q1",
+        "scenario": "s",
+        "category": "c",
+        "question": "What is due?",
+        "acceptable_statuses": [],
+        "expected_answer": "",
+        "expected_sources": [],
+    }
     data.write_text(json.dumps({"questions": [q, q]}), encoding="utf-8")
     with pytest.raises(ds.ReferenceMismatch, match="repeats a question id"):
         ds.resolve_references(report_for(tmp_path, data), data)
@@ -361,10 +411,14 @@ def test_cli_analyze_refuses_changed_references_unless_regrading(tmp_path, datas
 
 def fingerprinted(kind, report, report_sha=None, evaluator=None, **labels):
     cands = report_candidates(report)
-    return AnnotationSet(report="r.json", run_label="run", source="test", report_sha256=report_sha,
-                         evaluator={"type": kind, "id": evaluator or kind},
-                         annotations=[ann(q, labels.get(q, "correct")).model_copy(update={"candidate_sha256": cands[q]})
-                                      for q in cands])
+    return AnnotationSet(
+        report="r.json",
+        run_label="run",
+        source="test",
+        report_sha256=report_sha,
+        evaluator={"type": kind, "id": evaluator or kind},
+        annotations=[ann(q, labels.get(q, "correct")).model_copy(update={"candidate_sha256": cands[q]}) for q in cands],
+    )
 
 
 def test_duplicate_annotations_are_rejected():
@@ -407,8 +461,9 @@ def test_agreement_refuses_annotations_of_different_candidates(tmp_path):
     changed["questions"][0]["result"]["answer"]["answer"] = "EUR 9"
     with pytest.raises(ValueError, match="q1: the two sets grade different candidate answers"):
         agreement(fingerprinted("human", changed, "a" * 64), judge)
-    unknown = agreement(aset("human", ann("q1"), ann("zz")), aset("llm_judge", ann("q1"), ann("zz")),
-                        question_ids=["q1"])
+    unknown = agreement(
+        aset("human", ann("q1"), ann("zz")), aset("llm_judge", ann("q1"), ann("zz")), question_ids=["q1"]
+    )
     assert unknown["shared_questions"] == 1
 
 
@@ -421,13 +476,20 @@ def test_analysis_keeps_assistant_evaluators_apart_and_drops_contradicting_sets(
     chatgpt = aset("assistant_review", ann("q1"), ann("q2", "partially_correct"))
     chatgpt.evaluator.id = "chatgpt"
     stale = fingerprinted("llm_judge", report, "0" * 64)
-    refs = {"status": "original", "references": {"q1": {"acceptable_statuses": ["answered"], "expected_sources": []},
-                                                 "q2": {"acceptable_statuses": ["answered"], "expected_sources": []}},
-            "excluded": []}
+    refs = {
+        "status": "original",
+        "references": {
+            "q1": {"acceptable_statuses": ["answered"], "expected_sources": []},
+            "q2": {"acceptable_statuses": ["answered"], "expected_sources": []},
+        },
+        "excluded": [],
+    }
     out = analysis.analyze_report(report, refs, "r", [claude, chatgpt, stale], "r.json", report_fingerprint(path))
-    (_, rows), = out["annotations"].items()
+    ((_, rows),) = out["annotations"].items()
     assert [(s["evaluator"]["id"], s["correct"]["n"], s["identity"]) for s in rows] == [
-        ("claude-code", 1, "partially_verifiable"), ("chatgpt", 1, "partially_verifiable")]
+        ("claude-code", 1, "partially_verifiable"),
+        ("chatgpt", 1, "partially_verifiable"),
+    ]
     assert out["rejected_annotations"][0]["evaluator"]["type"] == "llm_judge"
 
 
@@ -442,11 +504,14 @@ class Broken(SpanExporter):
         pass
 
 
-@pytest.mark.parametrize("config, factory", [(RunConfig(generation="live", max_calls=6), NoRetries),
-                                             (RunConfig(pipeline="agentic", generation="live", max_calls=12),
-                                              agentic.AgenticMockClient),
-                                             (RunConfig(pipeline="langgraph", generation="live", max_calls=12),
-                                              agentic.AgenticMockClient)])
+@pytest.mark.parametrize(
+    "config, factory",
+    [
+        (RunConfig(generation="live", max_calls=6), NoRetries),
+        (RunConfig(pipeline="agentic", generation="live", max_calls=12), agentic.AgenticMockClient),
+        (RunConfig(pipeline="langgraph", generation="live", max_calls=12), agentic.AgenticMockClient),
+    ],
+)
 def test_replay_spans_claim_no_provider_request_and_no_new_usage(tmp_path, dataset, stubbed, config, factory):  # noqa: F811
     report, _ = run(tmp_path, dataset, config, factory)
     plain = replay_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())
@@ -464,11 +529,16 @@ def test_replay_spans_claim_no_provider_request_and_no_new_usage(tmp_path, datas
         attrs = s["attributes"]
         assert attrs["ledgerwizard.execution"] == "replay" and attrs["ledgerwizard.recorded_generation"] == "live"
         assert not any(k.startswith("gen_ai.usage") for k in attrs) and attrs.get("gen_ai.provider.name") in (
-            None, "ledgerwizard.replay")
+            None,
+            "ledgerwizard.replay",
+        )
         assert "What is the total due?" not in str(attrs) and "SECRET-REFERENCE" not in str(attrs)
     roots = [s for s in spans if s["parent_id"] is None]
-    assert any("ledgerwizard.recorded_usage.input_tokens" in s["attributes"] or "ledgerwizard.recorded_est_cost_usd"
-               in s["attributes"] for s in roots + chats)
+    assert any(
+        "ledgerwizard.recorded_usage.input_tokens" in s["attributes"]
+        or "ledgerwizard.recorded_est_cost_usd" in s["attributes"]
+        for s in roots + chats
+    )
     telemetry.configure(Broken())  # an exporter failure must not change the replay verdicts
     try:
         assert replay_report(report, "qdrant", EMBEDDER, RERANKER, SCENARIOS, Settings())["counts"] == plain["counts"]
@@ -510,9 +580,18 @@ def test_the_judge_accepts_only_one_complete_verdict_call():
     assert judge([other]).status == "invalid_response"
     negative = judge([CASES["wrong"]], {"status": "answered", "answer": "x"})
     assert (negative.status, negative.verdict.correctness, negative.candidate_status) == (
-        "verdict", "incorrect", "answered")  # a valid negative verdict is a verdict, not a failure
-    no_usage = judge_answer(SimpleNamespace(create=lambda **r: SimpleNamespace(
-        stop_reason="end_turn", content=[], usage=None)), "q", "Q?", None, [], None)
+        "verdict",
+        "incorrect",
+        "answered",
+    )  # a valid negative verdict is a verdict, not a failure
+    no_usage = judge_answer(
+        SimpleNamespace(create=lambda **r: SimpleNamespace(stop_reason="end_turn", content=[], usage=None)),
+        "q",
+        "Q?",
+        None,
+        [],
+        None,
+    )
     assert (no_usage.status, no_usage.usage) == ("invalid_response", None)
 
 
@@ -537,9 +616,14 @@ def test_the_rubric_separates_correctness_grounding_and_conflict():
 
 
 def test_a_human_approval_is_a_workflow_decision_not_a_grade(tmp_path):
-    decision = WorkflowDecision(report="r.json", question_id="turn-3", decision="approve",
-                                submitted_by="project owner", basis="assistant review (chatgpt) forwarded by the user",
-                                reason="supported by the invoice")
+    decision = WorkflowDecision(
+        report="r.json",
+        question_id="turn-3",
+        decision="approve",
+        submitted_by="project owner",
+        basis="assistant review (chatgpt) forwarded by the user",
+        reason="supported by the invoice",
+    )
     folder = tmp_path / "decisions"
     folder.mkdir()
     (folder / "d.json").write_text(decision.model_dump_json(), encoding="utf-8")

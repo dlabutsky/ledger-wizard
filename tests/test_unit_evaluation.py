@@ -22,8 +22,10 @@ pytestmark = pytest.mark.unit
 
 
 def result(*docs, mode="dense", doc_type="memo", scores=None, total=10.0, rerank=None):
-    hits = [RankedHit(SearchHit(0.0, "s", d, doc_type, c, 0, 1, "t", 1), rank=i, score=(scores or [1.0] * 9)[i - 1])
-            for i, (d, c) in enumerate(docs, 1)]
+    hits = [
+        RankedHit(SearchHit(0.0, "s", d, doc_type, c, 0, 1, "t", 1), rank=i, score=(scores or [1.0] * 9)[i - 1])
+        for i, (d, c) in enumerate(docs, 1)
+    ]
     timings = {"retrieval": total if rerank is None else total - rerank, "total": total}
     if rerank is not None:
         timings["rerank"] = rerank
@@ -57,12 +59,28 @@ def test_percentile_and_mean_helpers():
 
 def test_load_queries(tmp_path):
     path = tmp_path / "q.json"
-    path.write_text(json.dumps({"queries": [
-        {"id": "a", "scenario": "s", "category": "name", "query": "Keller", "relevant": ["D1"]},
-        {"id": "b", "scenario": "s", "category": "filtered", "query": "x", "relevant": [], "doc_type": "memo"}]}),
-        encoding="utf-8")
-    assert load_queries(path) == [EvalQuery("a", "s", "name", "Keller", ("D1",)),
-                                  EvalQuery("b", "s", "filtered", "x", (), "memo")]
+    path.write_text(
+        json.dumps(
+            {
+                "queries": [
+                    {"id": "a", "scenario": "s", "category": "name", "query": "Keller", "relevant": ["D1"]},
+                    {
+                        "id": "b",
+                        "scenario": "s",
+                        "category": "filtered",
+                        "query": "x",
+                        "relevant": [],
+                        "doc_type": "memo",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert load_queries(path) == [
+        EvalQuery("a", "s", "name", "Keller", ("D1",)),
+        EvalQuery("b", "s", "filtered", "x", (), "memo"),
+    ]
 
 
 def test_load_queries_rejects_duplicate_ids(tmp_path):
@@ -93,7 +111,9 @@ QUERIES = [
 def stub(monkeypatch):
     calls = []
     answers = {
-        "keller": lambda m, r: result(("D1", 0), ("D2", 0), total=4.0 if not r else 30.0, rerank=None if not r else 25.0),
+        "keller": lambda m, r: result(
+            ("D1", 0), ("D2", 0), total=4.0 if not r else 30.0, rerank=None if not r else 25.0
+        ),
         "bank transfer": lambda m, r: result(("D1", 0), ("D3", 0), ("D2", 0), total=6.0),
         "memo only": lambda m, r: result(("D2", 0), doc_type="bank_statement" if m == "bm25" else "memo", total=2.0),
         "payroll": lambda m, r: result() if m == "bm25" else result(("D3", 0), scores=[0.2], total=8.0),
@@ -108,8 +128,9 @@ def stub(monkeypatch):
 
 
 def test_evaluate_reports_every_configuration(stub):
-    reports = evaluation.evaluate("client", "embedder", "RERANKER", QUERIES, SCENARIOS, top_k=3, candidates=7,
-                                  rrf_k=11, repeats=2)
+    reports = evaluation.evaluate(
+        "client", "embedder", "RERANKER", QUERIES, SCENARIOS, top_k=3, candidates=7, rrf_k=11, repeats=2
+    )
     assert [r.name for r in reports] == ["dense", "dense+rerank", "bm25", "bm25+rerank", "hybrid", "hybrid+rerank"]
     dense = reports[0]
     assert dense.ranked_queries == 3  # the no-relevant query is not in the ranking metrics
@@ -151,10 +172,34 @@ def test_evaluate_rejects_unknown_relevant_documents(stub):
 
 
 def test_format_report_is_ascii_and_separates_no_relevant_behaviour():
-    good = ConfigReport("dense", 3, {1: 0.5, 3: 0.75, 5: 1.0}, 0.8, {"name": 1.0}, ["q2"], 0, 2, 1, 0.31, 0.62,
-                        {"median_total": 5.0, "p95_total": 9.0, "mean_retrieval": 5.0, "mean_rerank": 0.0})
-    empty = ConfigReport("bm25", 3, {1: 0.5, 3: 0.5, 5: 0.5}, 0.5, {"name": 0.5}, [], 1, 2, 0, None, None,
-                         {"median_total": 1.0, "p95_total": 2.0, "mean_retrieval": 1.0, "mean_rerank": 0.0})
+    good = ConfigReport(
+        "dense",
+        3,
+        {1: 0.5, 3: 0.75, 5: 1.0},
+        0.8,
+        {"name": 1.0},
+        ["q2"],
+        0,
+        2,
+        1,
+        0.31,
+        0.62,
+        {"median_total": 5.0, "p95_total": 9.0, "mean_retrieval": 5.0, "mean_rerank": 0.0},
+    )
+    empty = ConfigReport(
+        "bm25",
+        3,
+        {1: 0.5, 3: 0.5, 5: 0.5},
+        0.5,
+        {"name": 0.5},
+        [],
+        1,
+        2,
+        0,
+        None,
+        None,
+        {"median_total": 1.0, "p95_total": 2.0, "mean_retrieval": 1.0, "mean_rerank": 0.0},
+    )
     text = format_report([good, empty], top_k=5, candidates=20)
     assert text.isascii()
     assert "Ranked queries: 3 | top-k 5 | candidates 20" in text

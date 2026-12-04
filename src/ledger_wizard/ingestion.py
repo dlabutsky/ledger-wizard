@@ -79,6 +79,5 @@ def load_scenario(name_or_path: str | Path) -> Scenario:
 
 def list_scenarios() -> list[str]:
     return sorted(
-        p.name for p in SCENARIOS_DIR.iterdir()
-        if (p / "context.toml").exists() or (p / FINBALANCE_INPUT).exists()
+        p.name for p in SCENARIOS_DIR.iterdir() if (p / "context.toml").exists() or (p / FINBALANCE_INPUT).exists()
     )

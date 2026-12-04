@@ -87,20 +87,28 @@ def make_client(scenario_name: str, settings: Settings) -> ModelClient:
 
 def _run_attributes(result: RunResult, *args: Any, **kwargs: Any) -> dict[str, Any]:
     run = result.run
-    return {"ledgerwizard__mode": run.mode, "gen_ai__request__model": run.model,
-            "ledgerwizard__termination": run.termination, "ledgerwizard__ledger_status": result.ledger_status,
-            "ledgerwizard__model_calls": run.api_calls, "ledgerwizard__tool_calls": len(run.tool_calls),
-            "gen_ai__usage__input_tokens": run.input_tokens, "gen_ai__usage__output_tokens": run.output_tokens,
-            "ledgerwizard__est_cost_usd": run.est_cost_usd, "ledgerwizard__posted_entries": len(result.posted_entry_ids),
-            "ledgerwizard__replay_status": result.replay.status if result.replay else None,
-            "error_type": run.termination if not run.accepted else None}
+    return {
+        "ledgerwizard__mode": run.mode,
+        "gen_ai__request__model": run.model,
+        "ledgerwizard__termination": run.termination,
+        "ledgerwizard__ledger_status": result.ledger_status,
+        "ledgerwizard__model_calls": run.api_calls,
+        "ledgerwizard__tool_calls": len(run.tool_calls),
+        "gen_ai__usage__input_tokens": run.input_tokens,
+        "gen_ai__usage__output_tokens": run.output_tokens,
+        "ledgerwizard__est_cost_usd": run.est_cost_usd,
+        "ledgerwizard__posted_entries": len(result.posted_entry_ids),
+        "ledgerwizard__replay_status": result.replay.status if result.replay else None,
+        "error_type": run.termination if not run.accepted else None,
+    }
 
 
-@telemetry.instrument("invoke_agent accounting", start=lambda *a, **k: {
-    "gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "ledgerwizard-accounting"}, end=_run_attributes)
-def run_scenario(
-    name: str, settings: Settings | None = None, client: ModelClient | None = None
-) -> RunResult:
+@telemetry.instrument(
+    "invoke_agent accounting",
+    start=lambda *a, **k: {"gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "ledgerwizard-accounting"},
+    end=_run_attributes,
+)
+def run_scenario(name: str, settings: Settings | None = None, client: ModelClient | None = None) -> RunResult:
     settings = settings or Settings.from_env()
     scenario = load_scenario(name)
     client = client or make_client(name, settings)
@@ -108,8 +116,13 @@ def run_scenario(
     result = build_result(scenario, run)
     if settings.mode == "live" and settings.record_traces:  # mock runs are already scripted
         try:
-            trace = build_trace(scenario, settings, run, final_result_snapshot(result),
-                                trace_manifest(scenario, settings, run.model, client))
+            trace = build_trace(
+                scenario,
+                settings,
+                run,
+                final_result_snapshot(result),
+                trace_manifest(scenario, settings, run.model, client),
+            )
             result.trace_path = str(save_trace(trace, default_trace_dir()))
         except OSError as exc:  # a failed recording must not lose the run result
             result.notes.append(f"Trace could not be saved: {exc}")
@@ -124,37 +137,70 @@ def replay_trace(path: Path) -> RunResult:
         return _replay(path, trace)
 
 
-@telemetry.instrument("invoke_agent accounting", start=lambda *a, **k: {
-    "gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "ledgerwizard-accounting"}, end=_run_attributes)
+@telemetry.instrument(
+    "invoke_agent accounting",
+    start=lambda *a, **k: {"gen_ai__operation__name": "invoke_agent", "gen_ai__agent__name": "ledgerwizard-accounting"},
+    end=_run_attributes,
+)
 def _replay(path: Path, trace: dict) -> RunResult:
     scenario = load_scenario(trace["scenario"])
-    run = run_agent(replay_client(trace), Toolbox(scenario.context, scenario.documents),
-                    replay_settings(trace), mode="replay")
+    run = run_agent(
+        replay_client(trace), Toolbox(scenario.context, scenario.documents), replay_settings(trace), mode="replay"
+    )
     result = build_result(scenario, run)
     recorded = trace["run"]
     snapshot = trace.get("final_result")  # None for format-1 traces: never rebuilt from current code
     required = trace.get("format", 1) >= 2  # format 2+ always records a snapshot: a missing one is a difference
-    final_diffs = (snapshot_differences(snapshot, final_result_snapshot(result)) if snapshot is not None
-                   else ["final_result: missing from a format-2 trace"] if required else [])
+    final_diffs = (
+        snapshot_differences(snapshot, final_result_snapshot(result))
+        if snapshot is not None
+        else ["final_result: missing from a format-2 trace"]
+        if required
+        else []
+    )
     result.replay = ReplayReport(
-        trace=str(path), recorded_at=recorded["started_at"], recorded_mode=recorded["mode"],
-        recorded_model=recorded["model"], compatibility=compatibility_issues(trace, scenario),
+        trace=str(path),
+        recorded_at=recorded["started_at"],
+        recorded_mode=recorded["mode"],
+        recorded_model=recorded["model"],
+        compatibility=compatibility_issues(trace, scenario),
         differences=compare_runs(recorded, run),
-        final_result=("missing" if required else "unavailable") if snapshot is None else (
-            "different" if final_diffs else "identical"),
+        final_result=("missing" if required else "unavailable")
+        if snapshot is None
+        else ("different" if final_diffs else "identical"),
         final_result_differences=final_diffs,
-        provenance=compare_manifests(recorded_trace_manifest(trace),
-                                     trace_manifest(scenario, replay_settings(trace), recorded["model"]),
-                                     fields=("prompt_sha256", "tools_sha256", "scenarios", "pipeline.name", "model.id",
-                                             "model.inference.thinking", "model.inference.effort",
-                                             "model.inference.max_tokens", "agent.max_iterations",
-                                             "agent.max_submit_retries", "agent.token_budget")),
+        provenance=compare_manifests(
+            recorded_trace_manifest(trace),
+            trace_manifest(scenario, replay_settings(trace), recorded["model"]),
+            fields=(
+                "prompt_sha256",
+                "tools_sha256",
+                "scenarios",
+                "pipeline.name",
+                "model.id",
+                "model.inference.thinking",
+                "model.inference.effort",
+                "model.inference.max_tokens",
+                "agent.max_iterations",
+                "agent.max_submit_retries",
+                "agent.token_budget",
+            ),
+        ),
     )
     return result
 
 
-SNAPSHOT_FIELDS = {"ledger_status", "report", "posted_entry_ids", "excluded", "balances", "trial_balance",
-                   "profit_and_loss", "balance_sheet", "bank_reconciliation"}
+SNAPSHOT_FIELDS = {
+    "ledger_status",
+    "report",
+    "posted_entry_ids",
+    "excluded",
+    "balances",
+    "trial_balance",
+    "profit_and_loss",
+    "balance_sheet",
+    "bank_reconciliation",
+}
 
 
 def final_result_snapshot(result: RunResult) -> dict[str, Any]:
@@ -163,8 +209,11 @@ def final_result_snapshot(result: RunResult) -> dict[str, Any]:
     bank reconciliation and ledger status. Excludes timings, token usage, trace paths, notes and the agent trace."""
     snapshot = json.loads(result.model_dump_json(include=SNAPSHOT_FIELDS))
     proposal = result.run.proposal
-    snapshot["posted_entries"] = [] if proposal is None else [
-        e.model_dump(mode="json") for e in proposal.entries if e.entry_id in set(result.posted_entry_ids)]
+    snapshot["posted_entries"] = (
+        []
+        if proposal is None
+        else [e.model_dump(mode="json") for e in proposal.entries if e.entry_id in set(result.posted_entry_ids)]
+    )
     return snapshot
 
 
@@ -176,9 +225,7 @@ def unreferenced_documents(proposal: Proposal, documents: list[SourceDocument]) 
     return [d.doc_id for d in documents if d.doc_id not in cited]
 
 
-def build_result(
-    scenario: Scenario, run: AgentRun, approved_ids: frozenset[str] = frozenset()
-) -> RunResult:
+def build_result(scenario: Scenario, run: AgentRun, approved_ids: frozenset[str] = frozenset()) -> RunResult:
     ctx, docs = scenario.context, scenario.documents
     notes: list[str] = []
     if not run.accepted:
@@ -193,15 +240,14 @@ def build_result(
     # Independent revalidation: never reuse the agent-time validation result.
     with telemetry.span("validate accounting", ledgerwizard__entries=len(run.proposal.entries)) as check:
         report = validate(run.proposal, ctx, docs)
-        telemetry.set_attributes(check, ledgerwizard__rejected=sum(a.status == EntryStatus.REJECTED
-                                                                   for a in report.assessments),
-                                 ledgerwizard__needs_review=sum(a.status == EntryStatus.NEEDS_REVIEW
-                                                                for a in report.assessments))
+        telemetry.set_attributes(
+            check,
+            ledgerwizard__rejected=sum(a.status == EntryStatus.REJECTED for a in report.assessments),
+            ledgerwizard__needs_review=sum(a.status == EntryStatus.NEEDS_REVIEW for a in report.assessments),
+        )
     posted = eligible_entries(run.proposal, report, approved_ids)
     posted_ids = {e.entry_id for e in posted}
-    excluded = {
-        a.entry_id: a.status.value for a in report.assessments if a.entry_id not in posted_ids
-    }
+    excluded = {a.entry_id: a.status.value for a in report.assessments if a.entry_id not in posted_ids}
     if excluded:
         notes.append(
             f"{len(excluded)} entr{'y' if len(excluded) == 1 else 'ies'} excluded from the provisional "

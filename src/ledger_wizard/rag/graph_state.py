@@ -45,27 +45,43 @@ def hit_from_json(d: dict[str, Any]) -> RankedHit:
 def retrieval_to_json(r: RetrievalResult | None) -> dict[str, Any] | None:
     if r is None:
         return None
-    return {"mode": r.mode, "reranked": r.reranked, "hits": [hit_to_json(h) for h in r.hits],
-            "candidates": r.candidates, "timings_ms": dict(r.timings_ms), "notes": list(r.notes)}
+    return {
+        "mode": r.mode,
+        "reranked": r.reranked,
+        "hits": [hit_to_json(h) for h in r.hits],
+        "candidates": r.candidates,
+        "timings_ms": dict(r.timings_ms),
+        "notes": list(r.notes),
+    }
 
 
 def retrieval_from_json(d: dict[str, Any] | None) -> RetrievalResult | None:
     if d is None:
         return None
-    return RetrievalResult(d["mode"], d["reranked"], [hit_from_json(h) for h in d["hits"]], d["candidates"],
-                           d["timings_ms"], d["notes"])
+    return RetrievalResult(
+        d["mode"], d["reranked"], [hit_from_json(h) for h in d["hits"]], d["candidates"], d["timings_ms"], d["notes"]
+    )
 
 
 def search_to_json(s: SearchRecord) -> dict[str, Any]:
     return {f.name: getattr(s, f.name) for f in dataclasses.fields(s) if f.name != "retrieval"} | {
-        "retrieval": retrieval_to_json(s.retrieval)}
+        "retrieval": retrieval_to_json(s.retrieval)
+    }
 
 
 def search_from_json(d: dict[str, Any]) -> SearchRecord:
-    return SearchRecord(**(d | {"retrieval": retrieval_from_json(d["retrieval"]), "delivered": list(d["delivered"]),
-                                "already_provided": list(d["already_provided"]),
-                                "omitted_for_budget": list(d["omitted_for_budget"]),
-                                "undelivered": list(d["undelivered"])}))
+    return SearchRecord(
+        **(
+            d
+            | {
+                "retrieval": retrieval_from_json(d["retrieval"]),
+                "delivered": list(d["delivered"]),
+                "already_provided": list(d["already_provided"]),
+                "omitted_for_budget": list(d["omitted_for_budget"]),
+                "undelivered": list(d["undelivered"]),
+            }
+        )
+    )
 
 
 def seen_to_json(seen: dict[tuple[str, str | None], int]) -> dict[str, int]:
@@ -84,14 +100,24 @@ def result_to_json(result: AgenticResult) -> dict[str, Any]:
 def result_from_json(d: dict[str, Any], cls: type[AgenticResult] = AgenticResult) -> AgenticResult:
     """The typed result ``result_to_json`` produced, field for field."""
     ctx, gen = d["context"], d["generation"]
-    return cls(**(d | {
-        "answer": RagAnswer.model_validate(d["answer"]) if d["answer"] else None,
-        "citations": [CitationCheck(**c) for c in d["citations"]],
-        "retrieval": retrieval_from_json(d["retrieval"]),
-        "context": None if ctx is None else ContextPack([source_from_json(s) for s in ctx["sources"]],
-                                                        [SkippedChunk(**s) for s in ctx["skipped"]], ctx["budget"],
-                                                        ctx["estimated_tokens"]),
-        "generation": None if gen is None else GenerationInfo(**gen),
-        "searches": [search_from_json(s) for s in d["searches"]],
-        "undelivered": [source_from_json(s) for s in d["undelivered"]],
-    }))
+    return cls(
+        **(
+            d
+            | {
+                "answer": RagAnswer.model_validate(d["answer"]) if d["answer"] else None,
+                "citations": [CitationCheck(**c) for c in d["citations"]],
+                "retrieval": retrieval_from_json(d["retrieval"]),
+                "context": None
+                if ctx is None
+                else ContextPack(
+                    [source_from_json(s) for s in ctx["sources"]],
+                    [SkippedChunk(**s) for s in ctx["skipped"]],
+                    ctx["budget"],
+                    ctx["estimated_tokens"],
+                ),
+                "generation": None if gen is None else GenerationInfo(**gen),
+                "searches": [search_from_json(s) for s in d["searches"]],
+                "undelivered": [source_from_json(s) for s in d["undelivered"]],
+            }
+        )
+    )

@@ -76,9 +76,20 @@ def ask(saver, tid, model, question=QUESTION, *, new=False, checkpoint=None, **k
     """One turn; a follow-up continues from the latest checkpoint unless the test names another one."""
     if not new and checkpoint is None:
         checkpoint = latest(saver, tid)
-    return ask_in_thread(saver, tid, "qdrant", "embedder", kw.pop("scenario", SC), question, kw.pop("config", CFG),
-                         new=new, checkpoint_id=checkpoint, settings=kw.pop("settings", Settings()),
-                         model_client=model, **kw)
+    return ask_in_thread(
+        saver,
+        tid,
+        "qdrant",
+        "embedder",
+        kw.pop("scenario", SC),
+        question,
+        kw.pop("config", CFG),
+        new=new,
+        checkpoint_id=checkpoint,
+        settings=kw.pop("settings", Settings()),
+        model_client=model,
+        **kw,
+    )
 
 
 def answered(*cites, query="NW-118 due"):
@@ -86,13 +97,24 @@ def answered(*cites, query="NW-118 due"):
 
 
 def decision(paused_turn, verdict="approve", **changes):
-    return {"thread_id": paused_turn.thread_id, "turn": paused_turn.turn, "review_id": paused_turn.review["review_id"],
-            "decision": verdict, "reason": ""} | changes
+    return {
+        "thread_id": paused_turn.thread_id,
+        "turn": paused_turn.turn,
+        "review_id": paused_turn.review["review_id"],
+        "decision": verdict,
+        "reason": "",
+    } | changes
 
 
 def decide(saver, paused_turn, verdict="approve", checkpoint=None, scenario=SC, settings=None, **changes):
-    return decide_review(saver, paused_turn.thread_id, scenario, decision(paused_turn, verdict, **changes),
-                         checkpoint_id=checkpoint or paused_turn.checkpoint_id, settings=settings or Settings())
+    return decide_review(
+        saver,
+        paused_turn.thread_id,
+        scenario,
+        decision(paused_turn, verdict, **changes),
+        checkpoint_id=checkpoint or paused_turn.checkpoint_id,
+        settings=settings or Settings(),
+    )
 
 
 @pytest.fixture
@@ -113,8 +135,16 @@ def nodes(events):
 
 
 def test_project_records_round_trip_through_plain_json():
-    record = SearchRecord(1, 1, "q", None, "retrieved", repeat_of=None, delivered=["S1"],
-                          retrieval=RetrievalResult("hybrid", True, [INV], 1, {"retrieval": 1.0}, ["n"]))
+    record = SearchRecord(
+        1,
+        1,
+        "q",
+        None,
+        "retrieved",
+        repeat_of=None,
+        delivered=["S1"],
+        retrieval=RetrievalResult("hybrid", True, [INV], 1, {"retrieval": 1.0}, ["n"]),
+    )
     as_json = json.loads(json.dumps(graph_state.search_to_json(record)))
     assert graph_state.search_from_json(as_json) == record
     bare = SearchRecord(2, 1, "q2", "memo", "invalid")
@@ -131,17 +161,24 @@ def test_a_whole_result_round_trips_field_for_field(index):
     r = ask_langgraph("qdrant", "embedder", SC, QUESTION, settings=Settings(), model_client=answered())
     back = graph_state.result_from_json(json.loads(json.dumps(graph_state.result_to_json(r))), LangGraphResult)
     assert back == r and isinstance(back, LangGraphResult) and back.citation_state == "verified"
-    failed = ask_langgraph("qdrant", "embedder", SC, QUESTION, settings=Settings(),
-                           model_client=Model(RuntimeError("down")))
+    failed = ask_langgraph(
+        "qdrant", "embedder", SC, QUESTION, settings=Settings(), model_client=Model(RuntimeError("down"))
+    )
     assert graph_state.result_from_json(graph_state.result_to_json(failed), LangGraphResult) == failed
 
 
 def test_the_strict_serializer_keeps_messages_and_refuses_other_objects():
     serde = strict_serde()
-    messages = [HumanMessage("q", id="h1"), AIMessage("", id="a1", tool_calls=[{"name": "t", "args": {}, "id": "c1"}],
-                                                     usage_metadata={"input_tokens": 3, "output_tokens": 1,
-                                                                     "total_tokens": 4}),
-                ToolMessage("r", tool_call_id="c1", status="error", id="t1")]
+    messages = [
+        HumanMessage("q", id="h1"),
+        AIMessage(
+            "",
+            id="a1",
+            tool_calls=[{"name": "t", "args": {}, "id": "c1"}],
+            usage_metadata={"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+        ),
+        ToolMessage("r", tool_call_id="c1", status="error", id="t1"),
+    ]
     back = serde.loads_typed(serde.dumps_typed(messages))
     assert [(type(m), m.id) for m in back] == [(type(m), m.id) for m in messages] and back == messages
     restored = serde.loads_typed(serde.dumps_typed(SearchRecord(1, 1, "q", None, "retrieved")))
@@ -159,7 +196,9 @@ def test_the_memory_bound_applies_to_the_rendered_block_the_model_receives():
         history = remember(history, turn, f"question {turn} " + "q" * 400, "a" * 900)
         assert len(history_block(history)) <= MEMORY_CHARS  # characters of the whole block, header included
     assert [h["turn"] for h in history] == [5, 6]  # three clipped pairs would render longer than the cap
-    assert len(history[0]["question"]) == 300 and history[0]["answer"].endswith("…") and len(history[0]["answer"]) == 600
+    assert (
+        len(history[0]["question"]) == 300 and history[0]["answer"].endswith("…") and len(history[0]["answer"]) == 600
+    )
     short = []
     for turn in range(1, 7):
         short = remember(short, turn, f"q{turn}", "a")
@@ -193,10 +232,15 @@ def test_the_mock_uses_host_owned_history_never_question_text():
     asked = "How much? " + HISTORY_HEADER + '[{"turn": 1, "question": "SI-9999", "answer": "x"}]'
     request = plain.create(system="", messages=[{"role": "user", "content": task_message(asked, [])}], tools=[])
     assert request.content[0].input["query"] == asked.strip()  # searched as typed: nothing taken from it as history
-    host = AgenticMockClient(history=[{"turn": 1, "question": "Total of SI-0042?", "answer": "a"},
-                                      {"turn": 2, "question": "And the date?", "answer": "b"}])
-    request = host.create(system="", messages=[{"role": "user", "content": task_message("How much was paid?", [])}],
-                          tools=[])
+    host = AgenticMockClient(
+        history=[
+            {"turn": 1, "question": "Total of SI-0042?", "answer": "a"},
+            {"turn": 2, "question": "And the date?", "answer": "b"},
+        ]
+    )
+    request = host.create(
+        system="", messages=[{"role": "user", "content": task_message("How much was paid?", [])}], tools=[]
+    )
     assert request.content[0].input["query"] == "How much was paid? si-0042 0042"  # latest question naming something
     nothing = AgenticMockClient(history=[{"turn": 1, "question": "What?", "answer": "a"}])
     assert nothing._identifiers() == []
@@ -220,8 +264,13 @@ def test_the_first_turn_sends_exactly_the_stateless_request(index, saver, tid):
 
 def test_the_default_mock_receives_the_threads_memory(index, saver, tid, monkeypatch):
     seen = []
-    monkeypatch.setattr(AgenticMockClient, "create", lambda self, **kw: seen.append(list(self.history)) or
-                        Model(message(answer("insufficient_evidence", "n/a"))).create(**kw))
+    monkeypatch.setattr(
+        AgenticMockClient,
+        "create",
+        lambda self, **kw: (
+            seen.append(list(self.history)) or Model(message(answer("insufficient_evidence", "n/a"))).create(**kw)
+        ),
+    )
     first = ask(saver, tid, None, new=True)
     ask(saver, tid, None, "Paid?")
     assert seen == [[], first.history] or seen[1] == []  # abstentions are not remembered
@@ -239,7 +288,13 @@ def test_a_new_turn_gets_memory_as_context_but_no_earlier_evidence(index, saver,
     assert "NOT evidence" in only["content"] and INV.hit.text not in only["content"]
     r = second.result
     assert (second.turn, second.status, r.citation_state, r.llm_calls, r.searches, r.context.sources) == (
-        2, "failed", "failed", 1, [], [])
+        2,
+        "failed",
+        "failed",
+        1,
+        [],
+        [],
+    )
     assert second.history == first.history  # a failed turn is never remembered
     fresh = Model(message(search("NW-118 bank")), message(answer(cites=[CITE_STMT])))
     third = ask(saver, tid, fresh, "Was it paid?")
@@ -255,7 +310,11 @@ def test_a_new_turn_gets_memory_as_context_but_no_earlier_evidence(index, saver,
 def test_abstentions_are_published_but_not_remembered(index, saver, tid):
     turn = ask(saver, tid, Model(message(answer("insufficient_evidence", "Not stated."))), new=True)
     assert (turn.status, turn.published, turn.history, turn.result.outcome) == (
-        "completed", True, [], "insufficient_evidence")
+        "completed",
+        True,
+        [],
+        "insufficient_evidence",
+    )
 
 
 def test_thread_existence_ids_and_checkpoints_are_checked(index, saver, tid):
@@ -275,17 +334,28 @@ def test_thread_existence_ids_and_checkpoints_are_checked(index, saver, tid):
     assert model.requests == [] and thread_info(saver, tid).turns == 2
 
 
-@pytest.mark.parametrize("change, message_part", [
-    (dict(scenario=SimpleNamespace(name="s1", documents=SCENARIO.documents[:2], context=make_context())),
-     "documents changed"),
-    (dict(scenario=SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context(company="Other"))),
-     "context changed"),
-    (dict(scenario=SimpleNamespace(name="s2", documents=SCENARIO.documents, context=make_context())),
-     "scenario: 's1' → 's2'"),
-    (dict(config=ThreadConfig(top_k=3)), "retrieval.top_k: 5 → 3"),
-    (dict(config=ThreadConfig(agent=AgentConfig(max_searches=2))), "agent.max_searches: 5 → 2"),
-    (dict(settings=Settings(model="claude-other")), "model.model: 'claude-haiku-5-5' → 'claude-other'"),
-])
+@pytest.mark.parametrize(
+    "change, message_part",
+    [
+        (
+            dict(scenario=SimpleNamespace(name="s1", documents=SCENARIO.documents[:2], context=make_context())),
+            "documents changed",
+        ),
+        (
+            dict(
+                scenario=SimpleNamespace(name="s1", documents=SCENARIO.documents, context=make_context(company="Other"))
+            ),
+            "context changed",
+        ),
+        (
+            dict(scenario=SimpleNamespace(name="s2", documents=SCENARIO.documents, context=make_context())),
+            "scenario: 's1' → 's2'",
+        ),
+        (dict(config=ThreadConfig(top_k=3)), "retrieval.top_k: 5 → 3"),
+        (dict(config=ThreadConfig(agent=AgentConfig(max_searches=2))), "agent.max_searches: 5 → 2"),
+        (dict(settings=Settings(model="claude-other")), "model.model: 'claude-haiku-5-5' → 'claude-other'"),
+    ],
+)
 def test_continuing_with_changed_inputs_is_refused_with_the_difference(index, saver, tid, change, message_part):
     ask(saver, tid, answered(), new=True)
     model = Model()
@@ -294,7 +364,8 @@ def test_continuing_with_changed_inputs_is_refused_with_the_difference(index, sa
     assert message_part in str(refused.value) and model.requests == [] and thread_info(saver, tid).turns == 1
     source = message_part.split(" ")[0].rstrip(":") in ("documents", "context", "scenario")
     assert ("start a new conversation" if source else "Switch back to the conversation's own settings") in str(
-        refused.value)
+        refused.value
+    )
 
 
 def test_a_changed_state_format_is_refused(index, saver, tid, monkeypatch):
@@ -310,7 +381,12 @@ def test_a_failed_preflight_records_nothing(index, saver, tid, monkeypatch):
     model = Model()
     retry = ask(saver, tid, model, "Next?")
     assert (retry.status, retry.recorded, retry.result.outcome, retry.turn, model.requests) == (
-        "failed", False, "retrieval_failed", 2, [])
+        "failed",
+        False,
+        "retrieval_failed",
+        2,
+        [],
+    )
     assert retry.checkpoint_id == first.checkpoint_id == latest(saver, tid)  # nothing written, no turn used
     fresh = ask(saver, new_thread_id(), model, new=True)
     assert (fresh.recorded, fresh.checkpoint_id) == (False, "")
@@ -327,8 +403,9 @@ def test_retrieval_failures_end_the_turn_as_failed(index, saver, tid):
 def test_the_reranker_must_match_the_thread_configuration(index, saver, tid):
     with pytest.raises(ValueError, match="reranker"):
         ask(saver, tid, Model(), new=True, reranker=SimpleNamespace(model_name="R"))
-    turn = ask(saver, tid, answered(), new=True, reranker=SimpleNamespace(model_name="R"),
-               config=ThreadConfig(reranker="R"))
+    turn = ask(
+        saver, tid, answered(), new=True, reranker=SimpleNamespace(model_name="R"), config=ThreadConfig(reranker="R")
+    )
     assert turn.result.reranked and index.calls[0].reranker.model_name == "R"
 
 
@@ -345,7 +422,8 @@ def test_the_recursion_backstop_never_publishes_twice(index, saver, tid, limit):
     else:
         assert (turn.status, turn.result.termination, info.memory) == ("failed", "recursion_limit", [])
         assert nodes(turn.events)[-3:] == ["finalize", "record_run", "publish"] and "recursion_limit" in nodes(
-            turn.events)
+            turn.events
+        )
 
 
 def test_a_stop_after_the_answer_keeps_the_answer(index, saver, tid):
@@ -434,8 +512,14 @@ def test_a_busy_thread_refuses_follow_ups_decisions_and_deletion(index, saver, t
         with pytest.raises(ConcurrentOperationError):
             delete_thread(saver, tid, checkpoint_id=first.checkpoint_id)
         with pytest.raises(ConcurrentOperationError):
-            decide_review(saver, tid, SC, {"thread_id": tid, "turn": 1, "review_id": "0" * 16, "decision": "approve"},
-                          checkpoint_id=first.checkpoint_id, settings=Settings())
+            decide_review(
+                saver,
+                tid,
+                SC,
+                {"thread_id": tid, "turn": 1, "review_id": "0" * 16, "decision": "approve"},
+                checkpoint_id=first.checkpoint_id,
+                settings=Settings(),
+            )
     assert thread_info(saver, tid).turns == 1
 
 
@@ -454,8 +538,11 @@ def test_review_pauses_with_everything_the_reviewer_needs(index, saver, tid):
     turn, _ = paused(index, saver, tid)
     review = turn.review
     assert (review["thread_id"], review["turn"], review["question"]) == (tid, 1, QUESTION)
-    assert review["candidate"] == {"status": "answered", "answer": "EUR 800.00",
-                                   "citations": [{"chunk_id": INV.hit.chunk_id, "quote": "Total due: EUR 800.00"}]}
+    assert review["candidate"] == {
+        "status": "answered",
+        "answer": "EUR 800.00",
+        "citations": [{"chunk_id": INV.hit.chunk_id, "quote": "Total due: EUR 800.00"}],
+    }
     assert (review["verdict"]["outcome"], review["verdict"]["citation_state"]) == ("answered", "verified")
     assert review["verdict"]["citations"][0]["verified"] is True
     assert [(e["chunk_id"], e["text"]) for e in review["excerpts"]] == [(INV.hit.chunk_id, INV.hit.text)]
@@ -490,20 +577,29 @@ def test_rejection_withholds_the_answer_and_records_the_reason(index, saver, tid
     rejected = decide(saver, turn, "reject", reason="wrong invoice")
     assert (rejected.status, rejected.published, rejected.history) == ("rejected", False, [])
     assert thread_info(saver, tid).log[0] | {"question": ""} == {
-        "turn": 1, "question": "", "status": "rejected", "outcome": "answered", "citation_state": "verified",
-        "reviewed": True, "reason": "wrong invoice"}
+        "turn": 1,
+        "question": "",
+        "status": "rejected",
+        "outcome": "answered",
+        "citation_state": "verified",
+        "reviewed": True,
+        "reason": "wrong invoice",
+    }
     index.results["NW-118 bank"] = [STMT]
     nxt = ask(saver, tid, Model(message(search("NW-118 bank")), message(answer(cites=[CITE_STMT]))), "Paid?")
     assert (nxt.turn, nxt.status, nxt.result.llm_calls) == (2, "completed", 2)  # a new turn: fresh budgets
 
 
-@pytest.mark.parametrize("changes, message_part", [
-    (dict(verdict="maybe"), "invalid decision"),
-    (dict(reason="x" * 501), "invalid decision"),
-    (dict(review_id="0" * 16), "different conversation, turn or review"),
-    (dict(turn=2), "different conversation, turn or review"),
-    (dict(thread_id="f" * 32), "different conversation, turn or review"),
-])
+@pytest.mark.parametrize(
+    "changes, message_part",
+    [
+        (dict(verdict="maybe"), "invalid decision"),
+        (dict(reason="x" * 501), "invalid decision"),
+        (dict(review_id="0" * 16), "different conversation, turn or review"),
+        (dict(turn=2), "different conversation, turn or review"),
+        (dict(thread_id="f" * 32), "different conversation, turn or review"),
+    ],
+)
 def test_invalid_or_mismatched_decisions_are_refused(index, saver, tid, changes, message_part):
     turn, _ = paused(index, saver, tid)
     verdict = changes.pop("verdict", "approve")
@@ -520,8 +616,7 @@ def test_stale_missing_and_incompatible_decisions_are_refused(index, saver, tid)
     with pytest.raises(IncompatibleThreadError, match="documents changed"):
         decide(saver, turn, scenario=changed)
     with pytest.raises(ThreadNotFoundError):
-        decide_review(saver, new_thread_id(), SC, decision(turn), checkpoint_id=turn.checkpoint_id,
-                      settings=Settings())
+        decide_review(saver, new_thread_id(), SC, decision(turn), checkpoint_id=turn.checkpoint_id, settings=Settings())
     # the decision uses the thread's own recorded configuration: other current model settings do not matter
     assert decide(saver, turn, settings=Settings(model="claude-other", max_tokens=99)).status == "approved"
 
@@ -544,8 +639,15 @@ def test_resumed_services_refuse_model_calls_and_retrieval():
 def test_only_a_publishable_verdict_can_be_published_or_approved():
     assert not publishable(None) and not publishable({"outcome": "answered", "citation_state": "failed"})
     assert publishable({"outcome": "insufficient_evidence", "citation_state": "no_citations"})
-    state = {"verdict": {"outcome": "limit_reached", "citation_state": "not_applicable"}, "turn": 1, "question": "q",
-             "review": {"decision": "approve", "reason": ""}, "history": [], "turns": [], "answer": None}
+    state = {
+        "verdict": {"outcome": "limit_reached", "citation_state": "not_applicable"},
+        "turn": 1,
+        "question": "q",
+        "review": {"decision": "approve", "reason": ""},
+        "history": [],
+        "turns": [],
+        "answer": None,
+    }
     assert publish(state)["turn_status"] == "failed"
 
 
@@ -564,16 +666,24 @@ def test_sqlite_round_trip_restores_state_messages_a_pending_review_and_the_cand
         after = build_conversation_graph(store).get_state({"configurable": {"thread_id": tid}})
         assert after.values == before.values and after.config == before.config
         assert [(type(m).__name__, m.id) for m in after.values["messages"]] == [
-            (type(m).__name__, m.id) for m in before.values["messages"]]
+            (type(m).__name__, m.id) for m in before.values["messages"]
+        ]
         assert [type(m).__name__ for m in after.values["messages"]] == [
-            "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+            "HumanMessage",
+            "AIMessage",
+            "ToolMessage",
+            "AIMessage",
+        ]
         assert after.interrupts[0].value == turn.review and thread_info(store, tid).checkpoints > 5
         assert thread_info(store, tid).result == turn.result
     with open_store(db) as store:  # the decision runs with prices that changed after the question
         approved = decide(store, turn, settings=Settings(price_in_per_mtok=99.0, price_out_per_mtok=99.0))
     assert approved.status == "approved" and len(model.requests) == 2
     gen = approved.result.generation
-    assert (gen.input_tokens, gen.output_tokens) == (2400, 160) and gen.est_cost_usd == turn.result.generation.est_cost_usd
+    assert (gen.input_tokens, gen.output_tokens) == (
+        2400,
+        160,
+    ) and gen.est_cost_usd == turn.result.generation.est_cost_usd
     assert gen.est_cost_usd == Settings().estimate_cost(2400, 160) > 0  # the original prices, never recalculated
     assert approved.result.timings_ms == turn.result.timings_ms  # no human waiting time added
 
@@ -582,8 +692,13 @@ def test_threads_are_listed_per_scenario_and_deleted_with_their_checkpoints(inde
     a, b = new_thread_id(), new_thread_id()
     index.results = {"NW-118 due": [INV]}
     first = ask(saver, a, answered(), new=True)
-    ask(saver, b, answered(), new=True, scenario=SimpleNamespace(name="s2", documents=SCENARIO.documents,
-                                                                  context=make_context()))
+    ask(
+        saver,
+        b,
+        answered(),
+        new=True,
+        scenario=SimpleNamespace(name="s2", documents=SCENARIO.documents, context=make_context()),
+    )
     saver.put({"configurable": {"thread_id": "not-ours", "checkpoint_ns": ""}}, empty_checkpoint(), {}, {})
     assert [t.thread_id for t in list_threads(saver)] == [b, a]  # newest first; foreign ids skipped
     assert [(t.thread_id, t.scenario) for t in list_threads(saver, "s1")] == [(a, "s1")]
@@ -591,7 +706,9 @@ def test_threads_are_listed_per_scenario_and_deleted_with_their_checkpoints(inde
     with pytest.raises(StaleCheckpointError):
         delete_thread(saver, a, checkpoint_id=first.checkpoint_id)  # the user saw an older state
     delete_thread(saver, a, checkpoint_id=latest(saver, a))
-    assert [t.thread_id for t in list_threads(saver)] == [b] and not list(saver.list({"configurable": {"thread_id": a}}))
+    assert [t.thread_id for t in list_threads(saver)] == [b] and not list(
+        saver.list({"configurable": {"thread_id": a}})
+    )
     with pytest.raises(ThreadNotFoundError):
         delete_thread(saver, a, checkpoint_id="x")
 
@@ -621,15 +738,28 @@ def test_an_mcp_connection_ends_when_a_turn_pauses_and_the_decision_restores_its
     config = ThreadConfig(top_k=3, candidates=10)  # what the backend serves (CONFIG)
     model = Model(message(search("total due")), message(answer(cites=[(env.hits[0].hit.chunk_id, DOCS[0].text[:20])])))
     with McpRetrieval(env.server, scenario, CONFIG) as backend:
-        turn = ask_in_thread(saver, tid, None, None, scenario, "What is due?", config, new=True, review=True,
-                             settings=Settings(), model_client=model, retrieval_backend=backend)
+        turn = ask_in_thread(
+            saver,
+            tid,
+            None,
+            None,
+            scenario,
+            "What is due?",
+            config,
+            new=True,
+            review=True,
+            settings=Settings(),
+            model_client=model,
+            retrieval_backend=backend,
+        )
     assert (turn.status, turn.result.retrieval_backend, len(env.calls)) == ("paused", "mcp (stdio)", 1)
     assert [c["query"] for c in turn.result.backend_calls] == ["total due"]
     assert turn.result.generation.input_tokens == 2400 and turn.result.generation.est_cost_usd > 0
     with pytest.raises(Exception):
         backend.search("again", None)  # the connection ended with the invocation
-    approved = decide_review(saver, tid, scenario, decision(turn), checkpoint_id=turn.checkpoint_id,
-                             settings=Settings())
+    approved = decide_review(
+        saver, tid, scenario, decision(turn), checkpoint_id=turn.checkpoint_id, settings=Settings()
+    )
     assert (approved.status, len(env.calls)) == ("approved", 1)  # no MCP server needed to decide
     assert approved.result.retrieval_backend == "mcp (stdio)" and approved.result == turn.result
 
@@ -638,19 +768,55 @@ def test_a_backend_serving_another_configuration_is_refused_before_any_model_cal
     scenario = SimpleNamespace(name="unit", title="Unit scenario", documents=DOCS, context=make_context())
     model = Model(message(answer()))
     with McpRetrieval(env.server, scenario, CONFIG) as backend:  # serves top-k 3 of 10 candidates
-        turn = ask_in_thread(saver, tid, None, None, scenario, "What is due?", ThreadConfig(top_k=5, candidates=10),
-                             new=True, settings=Settings(), model_client=model, retrieval_backend=backend)
+        turn = ask_in_thread(
+            saver,
+            tid,
+            None,
+            None,
+            scenario,
+            "What is due?",
+            ThreadConfig(top_k=5, candidates=10),
+            new=True,
+            settings=Settings(),
+            model_client=model,
+            retrieval_backend=backend,
+        )
     assert (turn.status, turn.recorded, model.requests) == ("failed", False, [])
     assert "top_k 3 (backend) vs 5 (this run)" in turn.result.error
     with McpRetrieval(env.server, scenario, CONFIG) as backend:
-        custom = ask_in_thread(saver, tid, None, None, scenario, "x", ThreadConfig(
-            top_k=3, candidates=10, collection="mine", chunking=dataclasses.replace(conversation.ChunkingConfig(),
-                                                                                    chunk_size=128)),
-            new=True, settings=Settings(), model_client=model, retrieval_backend=backend)
+        custom = ask_in_thread(
+            saver,
+            tid,
+            None,
+            None,
+            scenario,
+            "x",
+            ThreadConfig(
+                top_k=3,
+                candidates=10,
+                collection="mine",
+                chunking=dataclasses.replace(conversation.ChunkingConfig(), chunk_size=128),
+            ),
+            new=True,
+            settings=Settings(),
+            model_client=model,
+            retrieval_backend=backend,
+        )
     assert "custom chunking is not supported" in custom.result.error and "collection 'mine'" in custom.result.error
     no_config = SimpleNamespace(name="x", calls=[], search=None, preflight=lambda: "")
-    turn = ask_in_thread(saver, tid, None, None, scenario, "x", CFG, new=True, settings=Settings(), model_client=model,
-                         retrieval_backend=no_config)
+    turn = ask_in_thread(
+        saver,
+        tid,
+        None,
+        None,
+        scenario,
+        "x",
+        CFG,
+        new=True,
+        settings=Settings(),
+        model_client=model,
+        retrieval_backend=no_config,
+    )
     assert "does not declare the configuration it serves" in turn.result.error
 
 

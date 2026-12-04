@@ -42,8 +42,16 @@ def indexed():
 @pytest.mark.parametrize("rerank", [False, True])
 def test_every_mode_finds_an_identifier_and_stays_in_its_scenario(indexed, mode, rerank):
     client, embedder, scenarios = indexed
-    r = retrieve(client, embedder, scenarios["b_duplicate"], "KC-2026-031", mode, top_k=3, candidates=10,
-                 reranker=OverlapReranker() if rerank else None)
+    r = retrieve(
+        client,
+        embedder,
+        scenarios["b_duplicate"],
+        "KC-2026-031",
+        mode,
+        top_k=3,
+        candidates=10,
+        reranker=OverlapReranker() if rerank else None,
+    )
     assert r.hits and {h.hit.scenario_id for h in r.hits} == {"b_duplicate"}
     found = [h.hit.doc_id for h in r.hits]
     if mode == "dense":  # fake hashed embeddings: the invoice is found, the exact order is not meaningful
@@ -52,7 +60,7 @@ def test_every_mode_finds_an_identifier_and_stays_in_its_scenario(indexed, mode,
         assert set(found[:2]) == {"D001", "D002"}
     for h in r.hits:  # text and offsets refer to the current document
         doc = next(d for d in scenarios["b_duplicate"].documents if d.doc_id == h.hit.doc_id)
-        assert doc.text[h.hit.char_start:h.hit.char_end] == h.hit.text
+        assert doc.text[h.hit.char_start : h.hit.char_end] == h.hit.text
 
 
 def test_bm25_ignores_other_scenarios_with_the_same_identifier(indexed):
@@ -76,8 +84,16 @@ def test_hybrid_deduplicates_and_keeps_both_component_ranks(indexed):
 @pytest.mark.parametrize("mode", MODES)
 def test_document_type_filter_applies_in_every_mode(indexed, mode):
     client, embedder, scenarios = indexed
-    r = retrieve(client, embedder, scenarios["a_normal"], "Contoso SI-0042", mode, top_k=5, candidates=10,
-                 doc_type="bank_statement")
+    r = retrieve(
+        client,
+        embedder,
+        scenarios["a_normal"],
+        "Contoso SI-0042",
+        mode,
+        top_k=5,
+        candidates=10,
+        doc_type="bank_statement",
+    )
     assert [h.hit.doc_id for h in r.hits] == ["D003"]
 
 
@@ -85,8 +101,13 @@ def test_document_type_filter_applies_in_every_mode(indexed, mode):
 def test_every_mode_refuses_a_stale_index(indexed, mode):
     client, embedder, scenarios = indexed
     s = scenarios["b_duplicate"]
-    changed = s.model_copy(update={"documents": [d.model_copy(update={"text": d.text + "\nAmended."})
-                                                 if d.doc_id == "D002" else d for d in s.documents]})
+    changed = s.model_copy(
+        update={
+            "documents": [
+                d.model_copy(update={"text": d.text + "\nAmended."}) if d.doc_id == "D002" else d for d in s.documents
+            ]
+        }
+    )
     with pytest.raises(StaleIndexError, match="changed: D002"):
         retrieve(client, embedder, changed, "PO-88213", mode, top_k=3, candidates=5)
 
@@ -100,6 +121,7 @@ def test_every_mode_refuses_an_incompatible_index(indexed, mode):
 
 def test_stop_word_query_keeps_dense_results_in_hybrid_but_fails_in_bm25(indexed):
     from ledger_wizard.retrieval.lexical import NoSearchableTermsError
+
     client, embedder, scenarios = indexed
     s = scenarios["a_normal"]
     hybrid = retrieve(client, embedder, s, "is it the?", "hybrid", top_k=3, candidates=5)
@@ -124,8 +146,15 @@ def test_evaluation_dataset_matches_the_scenarios():
     queries = load_queries(DATASET)
     scenarios = {n: load_scenario(n) for n in list_scenarios()}
     assert {q.scenario for q in queries} == set(scenarios)  # all six scenarios are covered
-    assert {q.category for q in queries} == {"identifier", "amount", "name", "paraphrase", "known_dense_miss",
-                                             "filtered", "no_relevant"}
+    assert {q.category for q in queries} == {
+        "identifier",
+        "amount",
+        "name",
+        "paraphrase",
+        "known_dense_miss",
+        "filtered",
+        "no_relevant",
+    }
     for q in queries:
         docs = {d.doc_id: d for d in scenarios[q.scenario].documents}
         assert set(q.relevant) <= set(docs), q.id

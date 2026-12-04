@@ -41,15 +41,19 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, Sp
 from opentelemetry.trace import Link, SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
 SERVICE_NAME = "ledgerwizard"
-SEMCONV_NOTE = ("OpenTelemetry GenAI semantic conventions, status Development (opentelemetry-semantic-conventions "
-                "0.66b2, OpenTelemetry Python 1.45.2)")
+SEMCONV_NOTE = (
+    "OpenTelemetry GenAI semantic conventions, status Development (opentelemetry-semantic-conventions "
+    "0.66b2, OpenTelemetry Python 1.45.2)"
+)
 _provider: TracerProvider | None = None
 _replay: contextvars.ContextVar[str | None] = contextvars.ContextVar("ledgerwizard_replay", default=None)
 # attribute keys that would claim newly incurred usage or a provider request; renamed during a replay
-_REPLAY_KEYS = {"gen_ai.usage.input_tokens": "ledgerwizard.recorded_usage.input_tokens",
-                "gen_ai.usage.output_tokens": "ledgerwizard.recorded_usage.output_tokens",
-                "ledgerwizard.est_cost_usd": "ledgerwizard.recorded_est_cost_usd",
-                "ledgerwizard.generation": "ledgerwizard.recorded_generation"}
+_REPLAY_KEYS = {
+    "gen_ai.usage.input_tokens": "ledgerwizard.recorded_usage.input_tokens",
+    "gen_ai.usage.output_tokens": "ledgerwizard.recorded_usage.output_tokens",
+    "ledgerwizard.est_cost_usd": "ledgerwizard.recorded_est_cost_usd",
+    "ledgerwizard.generation": "ledgerwizard.recorded_generation",
+}
 _KINDS = {"internal": SpanKind.INTERNAL, "client": SpanKind.CLIENT}
 
 
@@ -128,19 +132,24 @@ def set_attributes(span: Any, **attributes: Any) -> None:
     During a replay, usage, cost and generation keys are renamed and the provider is ``ledgerwizard.replay``."""
     clean = _clean({k.replace("__", "."): v for k, v in attributes.items()})
     if _replay.get() is not None:
-        clean = {_REPLAY_KEYS.get(k, k): ("ledgerwizard.replay" if k == "gen_ai.provider.name" else v)
-                 for k, v in clean.items()}
+        clean = {
+            _REPLAY_KEYS.get(k, k): ("ledgerwizard.replay" if k == "gen_ai.provider.name" else v)
+            for k, v in clean.items()
+        }
     span.set_attributes(clean)
 
 
 @contextmanager
 def span(name: str, kind: str = "internal", links: list[Link] | None = None, **attributes: Any) -> Iterator[Any]:
     """A span around a block. An exception sets ``error.type`` and an error status, then propagates unchanged."""
-    with tracer().start_as_current_span(name, kind=_KINDS[kind], links=links or [], record_exception=False,
-                                        set_status_on_exception=False) as current:
+    with tracer().start_as_current_span(
+        name, kind=_KINDS[kind], links=links or [], record_exception=False, set_status_on_exception=False
+    ) as current:
         if _replay.get() is not None:
-            attributes = {"ledgerwizard__execution": "replay",
-                          "ledgerwizard__recorded_generation": _replay.get()} | attributes
+            attributes = {
+                "ledgerwizard__execution": "replay",
+                "ledgerwizard__recorded_generation": _replay.get(),
+            } | attributes
         set_attributes(current, **attributes)
         try:
             yield current
@@ -155,6 +164,7 @@ def instrument(name: str, kind: str = "internal", start: Any = None, end: Any = 
     ``end(result, *args, **kwargs)`` return attributes (keyword style, see ``set_attributes``); an ``error_type``
     from ``end`` marks a failure the function returned instead of raising. When tracing is off the function runs
     directly, with no span and no attribute computation."""
+
     def decorate(fn: Any) -> Any:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -168,7 +178,9 @@ def instrument(name: str, kind: str = "internal", start: Any = None, end: Any = 
                 if error_type:
                     mark_error(current, error_type)
                 return result
+
         return wrapper
+
     return decorate
 
 
@@ -179,18 +191,25 @@ def current_span() -> Any:
 @contextmanager
 def retrieval_span(transport: str, **attributes: Any) -> Iterator[Any]:
     """A ``retrieval`` span. For MCP it measures the host-side round trip (client call), not server-side work."""
-    with span("retrieval", "client" if transport != "local" else "internal", gen_ai__operation__name="retrieval",
-              ledgerwizard__retrieval__transport=transport,
-              ledgerwizard__timing_scope="host_side_round_trip" if transport != "local" else "in_process",
-              **attributes) as current:
+    with span(
+        "retrieval",
+        "client" if transport != "local" else "internal",
+        gen_ai__operation__name="retrieval",
+        ledgerwizard__retrieval__transport=transport,
+        ledgerwizard__timing_scope="host_side_round_trip" if transport != "local" else "in_process",
+        **attributes,
+    ) as current:
         yield current
 
 
 def record_retrieval(current: Any, result: Any) -> None:
-    set_attributes(current, ledgerwizard__retrieval__hits=len(result.hits),
-                   ledgerwizard__retrieval__candidates=result.candidates,
-                   ledgerwizard__retrieval__reranked=result.reranked,
-                   ledgerwizard__retrieval__notes=len(result.notes))
+    set_attributes(
+        current,
+        ledgerwizard__retrieval__hits=len(result.hits),
+        ledgerwizard__retrieval__candidates=result.candidates,
+        ledgerwizard__retrieval__reranked=result.reranked,
+        ledgerwizard__retrieval__notes=len(result.notes),
+    )
 
 
 def mark_error(current: Any, error_type: str) -> None:
@@ -217,8 +236,16 @@ def link(ids: dict[str, str] | None) -> list[Link]:
     """A span link to an earlier operation (e.g. the paused turn a review decision continues), if known."""
     if not ids:
         return []
-    return [Link(SpanContext(int(ids["trace_id"], 16), int(ids["span_id"], 16), is_remote=True,
-                             trace_flags=TraceFlags(TraceFlags.SAMPLED)))]
+    return [
+        Link(
+            SpanContext(
+                int(ids["trace_id"], 16),
+                int(ids["span_id"], 16),
+                is_remote=True,
+                trace_flags=TraceFlags(TraceFlags.SAMPLED),
+            )
+        )
+    ]
 
 
 @contextmanager
@@ -226,13 +253,22 @@ def chat_span(model: str, generation: str) -> Iterator[Any]:
     """A model-invocation span: ``chat {model}`` (CLIENT, GenAI attributes) for a live or stand-in call;
     ``replay chat {model}`` (INTERNAL, no ``gen_ai.operation.name``) while replaying recorded responses."""
     if _replay.get() is not None:
-        with span(f"replay chat {model}", ledgerwizard__operation="replayed_chat", gen_ai__request__model=model,
-                  gen_ai__provider__name="ledgerwizard.replay") as s:
+        with span(
+            f"replay chat {model}",
+            ledgerwizard__operation="replayed_chat",
+            gen_ai__request__model=model,
+            gen_ai__provider__name="ledgerwizard.replay",
+        ) as s:
             yield s
         return
     provider = "anthropic" if generation == "live" else f"ledgerwizard.{generation}"
-    with span(f"chat {model}", "client", gen_ai__operation__name="chat", gen_ai__provider__name=provider,
-              gen_ai__request__model=model) as s:
+    with span(
+        f"chat {model}",
+        "client",
+        gen_ai__operation__name="chat",
+        gen_ai__provider__name=provider,
+        gen_ai__request__model=model,
+    ) as s:
         yield s
 
 
@@ -246,10 +282,13 @@ class TracedClient:
     def create(self, **request: Any) -> Any:
         with chat_span(self.model, self.generation) as s:
             response = self.inner.create(**request)
-            set_attributes(s, gen_ai__response__model=getattr(response, "model", None),
-                           gen_ai__response__finish_reasons=[response.stop_reason],
-                           gen_ai__usage__input_tokens=response.usage.input_tokens,
-                           gen_ai__usage__output_tokens=response.usage.output_tokens)
+            set_attributes(
+                s,
+                gen_ai__response__model=getattr(response, "model", None),
+                gen_ai__response__finish_reasons=[response.stop_reason],
+                gen_ai__usage__input_tokens=response.usage.input_tokens,
+                gen_ai__usage__output_tokens=response.usage.output_tokens,
+            )
             return response
 
 
@@ -265,14 +304,25 @@ def span_record(s: ReadableSpan) -> dict[str, Any]:
     """A finished span as plain JSON (for the local file exporter, reports and the Streamlit timeline)."""
     ctx, parent = s.get_span_context(), s.parent
     return {
-        "name": s.name, "trace_id": format(ctx.trace_id, "032x"), "span_id": format(ctx.span_id, "016x"),
-        "parent_id": format(parent.span_id, "016x") if parent else None, "kind": s.kind.name.lower(),
-        "start_ns": s.start_time, "end_ns": s.end_time,
+        "name": s.name,
+        "trace_id": format(ctx.trace_id, "032x"),
+        "span_id": format(ctx.span_id, "016x"),
+        "parent_id": format(parent.span_id, "016x") if parent else None,
+        "kind": s.kind.name.lower(),
+        "start_ns": s.start_time,
+        "end_ns": s.end_time,
         "duration_ms": round((s.end_time - s.start_time) / 1e6, 3) if s.end_time and s.start_time else None,
-        "status": s.status.status_code.name.lower(), "attributes": dict(s.attributes or {}),
+        "status": s.status.status_code.name.lower(),
+        "attributes": dict(s.attributes or {}),
         "events": [{"name": e.name, "attributes": dict(e.attributes or {})} for e in s.events],
-        "links": [{"trace_id": format(lk.context.trace_id, "032x"), "span_id": format(lk.context.span_id, "016x"),
-                   "attributes": dict(lk.attributes or {})} for lk in s.links],
+        "links": [
+            {
+                "trace_id": format(lk.context.trace_id, "032x"),
+                "span_id": format(lk.context.span_id, "016x"),
+                "attributes": dict(lk.attributes or {}),
+            }
+            for lk in s.links
+        ],
     }
 
 

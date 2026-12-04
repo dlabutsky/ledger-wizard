@@ -58,15 +58,27 @@ def texts(mock_method) -> str:
 
 @pytest.fixture
 def result(scenario_unit):
-    return workflow.build_result(scenario_unit, AgentRun(
-        mode="mock", model="m", termination="completed", accepted=True,
-        proposal=Proposal.model_validate(good_proposal_dict())))
+    return workflow.build_result(
+        scenario_unit,
+        AgentRun(
+            mode="mock",
+            model="m",
+            termination="completed",
+            accepted=True,
+            proposal=Proposal.model_validate(good_proposal_dict()),
+        ),
+    )
 
 
 @pytest.fixture
 def scenario_unit(books):
-    return SimpleNamespace(name="unit", title="Unit title", description="Unit description",
-                           context=books.context, documents=books.documents)
+    return SimpleNamespace(
+        name="unit",
+        title="Unit title",
+        description="Unit description",
+        context=books.context,
+        documents=books.documents,
+    )
 
 
 # --------------------------------------------------------------------- pure helpers
@@ -77,8 +89,10 @@ def test_fmt(value, expected):
     assert app.fmt(value) == expected
 
 
-@pytest.mark.parametrize("status, expected", [
-    ("validated", ":green[**validated**]"), ("rejected", ":red[**rejected**]"), ("odd", ":gray[**odd**]")])
+@pytest.mark.parametrize(
+    "status, expected",
+    [("validated", ":green[**validated**]"), ("rejected", ":red[**rejected**]"), ("odd", ":gray[**odd**]")],
+)
 def test_badge(status, expected):
     assert app.badge(status) == expected
 
@@ -89,35 +103,56 @@ def test_amount_or_blank():
 
 def test_opening_rows(books):
     assert app.opening_rows(books.context) == [
-        {"Account": "1000 Bank", "Balance": "5,000.00"}, {"Account": "3000 Share Capital", "Balance": "-5,000.00"}]
+        {"Account": "1000 Bank", "Balance": "5,000.00"},
+        {"Account": "3000 Share Capital", "Balance": "-5,000.00"},
+    ]
 
 
 def test_entry_line_rows_marks_unknown_accounts(books):
-    e = JournalEntry.model_validate(invoice_entry(lines=[
-        {"account": "6100", "side": "debit", "amount": "10"},
-        {"account": "9999", "side": "credit", "amount": "10", "counterparty": "K"}]))
+    e = JournalEntry.model_validate(
+        invoice_entry(
+            lines=[
+                {"account": "6100", "side": "debit", "amount": "10"},
+                {"account": "9999", "side": "credit", "amount": "10", "counterparty": "K"},
+            ]
+        )
+    )
     assert app.entry_line_rows(e, books.context) == [
         {"Account": "6100 Consulting Expense", "Debit": "10.00", "Credit": "", "Counterparty": ""},
-        {"Account": "9999 (unknown)", "Debit": "", "Credit": "10.00", "Counterparty": "K"}]
+        {"Account": "9999 (unknown)", "Debit": "", "Credit": "10.00", "Counterparty": "K"},
+    ]
 
 
 def test_evidence_lines_mark_verified_quotes():
-    e = JournalEntry.model_validate(invoice_entry(evidence=[
-        {"doc_id": "D001", "quote": "found"}, {"doc_id": "D002", "quote": "missing"}]))
-    a = EntryAssessment(entry_id="E1", status=EntryStatus.REJECTED,
-                        evidence=[ResolvedEvidence(doc_id="D001", quote="found", start=0, end=5, contains_amount=False)])
+    e = JournalEntry.model_validate(
+        invoice_entry(evidence=[{"doc_id": "D001", "quote": "found"}, {"doc_id": "D002", "quote": "missing"}])
+    )
+    a = EntryAssessment(
+        entry_id="E1",
+        status=EntryStatus.REJECTED,
+        evidence=[ResolvedEvidence(doc_id="D001", quote="found", start=0, end=5, contains_amount=False)],
+    )
     assert app.evidence_lines(e, a) == ["✅ **D001**: “found”", "❌ **D002**: “missing”"]
 
 
 def test_statement_row_builders(result):
     assert app.recon_rows(result.bank_reconciliation)[0] == {
-        "Account": "1000", "Date": "2026-02-28", "Bank statement (source document)": "4,000.00",
-        "Provisional ledger": "4,000.00", "Unreconciled difference": "0.00", "Status": "reconciled", "Note": ""}
+        "Account": "1000",
+        "Date": "2026-02-28",
+        "Bank statement (source document)": "4,000.00",
+        "Provisional ledger": "4,000.00",
+        "Unreconciled difference": "0.00",
+        "Status": "reconciled",
+        "Note": "",
+    }
     pnl = app.pnl_rows(result.profit_and_loss, "EUR")
     assert pnl[0] == {"Line": "Total revenue", "EUR": "0.00"}
     assert {"Line": "6100 Consulting Expense", "EUR": "-1,000.00"} in pnl and pnl[-1]["EUR"] == "-1,000.00"
     bs = app.bs_rows(result.balance_sheet, "EUR")
-    assert {"Line": "Current period result", "EUR": "-1,000.00"} in bs and bs[-1] == {"Line": "Total equity", "EUR": "4,000.00"}
+    assert {"Line": "Current period result", "EUR": "-1,000.00"} in bs and bs[-1] == {
+        "Line": "Total equity",
+        "EUR": "4,000.00",
+    }
     tb = app.tb_rows(result.trial_balance)
     assert {"Account": "1000 Bank", "Debit": "4,000.00", "Credit": ""} in tb
     assert tb[-1] == {"Account": "Total", "Debit": "5,000.00", "Credit": "5,000.00"}
@@ -125,17 +160,29 @@ def test_statement_row_builders(result):
 
 def test_recon_rows_show_unknown_ledger_balance_as_dash_not_zero():
     """Live-run regression: an unverified claim on an invalid account displayed a provisional ledger of 0.00."""
-    rec = BankReconciliation(account="Alpine Bank business current account (EUR)", date=dt.date(2026, 3, 31),
-                             statement_balance=Decimal("10400.00"), ledger_balance=None, difference=None,
-                             status="unverified", doc_id="D003", note="not a bank account code")
+    rec = BankReconciliation(
+        account="Alpine Bank business current account (EUR)",
+        date=dt.date(2026, 3, 31),
+        statement_balance=Decimal("10400.00"),
+        ledger_balance=None,
+        difference=None,
+        status="unverified",
+        doc_id="D003",
+        note="not a bank account code",
+    )
     (row,) = app.recon_rows([rec])
     assert row["Provisional ledger"] == "—" and row["Unreconciled difference"] == "—"
     assert row["Bank statement (source document)"] == "10,400.00"
 
 
 def test_statement_row_builders_with_revenue():
-    pnl = SimpleNamespace(revenue=[SimpleNamespace(code="4000", name="Rev", amount=Decimal("5"))], expenses=[],
-                          total_revenue=Decimal("5"), total_expenses=Decimal("0"), net_income=Decimal("5"))
+    pnl = SimpleNamespace(
+        revenue=[SimpleNamespace(code="4000", name="Rev", amount=Decimal("5"))],
+        expenses=[],
+        total_revenue=Decimal("5"),
+        total_expenses=Decimal("0"),
+        net_income=Decimal("5"),
+    )
     assert app.pnl_rows(pnl, "EUR")[0] == {"Line": "4000 Rev", "EUR": "5.00"}
 
 
@@ -154,11 +201,25 @@ def test_rendered_statement_tables_carry_a_non_eur_currency(st, result):
 
 
 def test_ledger_rows():
-    acc = LedgerAccount(code="1000", name="Bank", opening=Decimal("5"), closing=Decimal("4"), rows=[
-        LedgerRow(date=dt.date(2026, 2, 1), entry_id="E2", description="pay", debit=Decimal("0"),
-                  credit=Decimal("1"), balance=Decimal("4"))])
-    assert app.ledger_rows(acc) == [{"Date": "2026-02-01", "Entry": "E2", "Description": "pay",
-                                     "Debit": "", "Credit": "1.00", "Balance": "4.00"}]
+    acc = LedgerAccount(
+        code="1000",
+        name="Bank",
+        opening=Decimal("5"),
+        closing=Decimal("4"),
+        rows=[
+            LedgerRow(
+                date=dt.date(2026, 2, 1),
+                entry_id="E2",
+                description="pay",
+                debit=Decimal("0"),
+                credit=Decimal("1"),
+                balance=Decimal("4"),
+            )
+        ],
+    )
+    assert app.ledger_rows(acc) == [
+        {"Date": "2026-02-01", "Entry": "E2", "Description": "pay", "Debit": "", "Credit": "1.00", "Balance": "4.00"}
+    ]
 
 
 # ------------------------------------------------------------------- render functions
@@ -209,10 +270,21 @@ def test_render_inputs_shows_documents_and_context(st, scenario_unit):
 
 
 def run_record(**kw):
-    base = dict(mode="mock", model="m", termination="completed", api_calls=2, input_tokens=1500, output_tokens=20,
-                est_cost_usd=0.00016, tool_calls=[
-                    ToolCallRecord(iteration=1, name="read_documents", input={"doc_ids": ["D1"]}, output="text", is_error=False),
-                    ToolCallRecord(iteration=2, name="submit_proposal", input={}, output="REJECTED.", is_error=True)])
+    base = dict(
+        mode="mock",
+        model="m",
+        termination="completed",
+        api_calls=2,
+        input_tokens=1500,
+        output_tokens=20,
+        est_cost_usd=0.00016,
+        tool_calls=[
+            ToolCallRecord(
+                iteration=1, name="read_documents", input={"doc_ids": ["D1"]}, output="text", is_error=False
+            ),
+            ToolCallRecord(iteration=2, name="submit_proposal", input={}, output="REJECTED.", is_error=True),
+        ],
+    )
     return AgentRun(**(base | kw))
 
 
@@ -235,18 +307,27 @@ def test_render_run_live_with_error_and_no_text(st):
 
 
 def test_render_run_replay_shows_recorded_usage_note_and_timing(st):
-    calls = [ModelCallRecord(iteration=1, latency_ms=812.4, response={}),
-             ModelCallRecord(iteration=2, latency_ms=1430.0, response={})]
-    app.render_run(run_record(mode="replay", started_at="2026-11-30T10:00:00+00:00", duration_ms=2300.2,
-                              model_calls=calls))
+    calls = [
+        ModelCallRecord(iteration=1, latency_ms=812.4, response={}),
+        ModelCallRecord(iteration=2, latency_ms=1430.0, response={}),
+    ]
+    app.render_run(
+        run_record(mode="replay", started_at="2026-11-30T10:00:00+00:00", duration_ms=2300.2, model_calls=calls)
+    )
     captions = texts(st.caption)
     assert "Replay: token counts and cost are those recorded in the original run" in captions
     assert "Started 2026-11-30T10:00:00+00:00 · duration 2,300 ms · model call latency (ms): 812, 1,430" in captions
 
 
 def replay_report(**kw):
-    base = dict(trace=str(Path("traces") / "2026-11-30T10-00-00_unit_live.json"), recorded_at="2026-11-30T10:00:00+00:00",
-                recorded_mode="live", recorded_model="claude-haiku-5-5", differences=[], compatibility=[])
+    base = dict(
+        trace=str(Path("traces") / "2026-11-30T10-00-00_unit_live.json"),
+        recorded_at="2026-11-30T10:00:00+00:00",
+        recorded_mode="live",
+        recorded_model="claude-haiku-5-5",
+        differences=[],
+        compatibility=[],
+    )
     return ReplayReport(**(base | kw))
 
 
@@ -285,16 +366,19 @@ def test_render_trace_info_incompatible_inputs_with_identical_results_is_never_g
 def test_render_trace_info_compatible_inputs_with_different_results(st, result):
     result.replay = replay_report(differences=["termination: recorded completed, replayed api_error"])
     app.render_trace_info(result)
-    assert "Execution results differ from the recorded run:\n- termination: recorded completed, replayed api_error" \
+    assert (
+        "Execution results differ from the recorded run:\n- termination: recorded completed, replayed api_error"
         in texts(st.error)
+    )
     assert "Diagnostic replay" not in texts(st.error)
     st.success.assert_not_called()
     st.warning.assert_not_called()
 
 
 def test_render_trace_info_incompatible_inputs_and_different_results(st, result):
-    result.replay = replay_report(compatibility=["system prompt changed since recording"],
-                                  differences=["tool calls: recorded 1, replayed 2"])
+    result.replay = replay_report(
+        compatibility=["system prompt changed since recording"], differences=["tool calls: recorded 1, replayed 2"]
+    )
     app.render_trace_info(result)
     assert st.error.call_count == 2 and "system prompt changed" in texts(st.error)
     assert "tool calls: recorded 1, replayed 2" in texts(st.error)
@@ -309,7 +393,8 @@ def test_render_entries_without_proposal(st):
 
 def test_render_entries_with_issues_and_general_findings(st, books, result):
     result.run.proposal.issues = Proposal.model_validate(
-        {"issues": [{"kind": "contradiction", "description": "gap", "doc_ids": ["D001"], "entry_ids": []}]}).issues
+        {"issues": [{"kind": "contradiction", "description": "gap", "doc_ids": ["D001"], "entry_ids": []}]}
+    ).issues
     result.report.general = [Finding(severity=Severity.WARNING, category="agent", message="unknown doc")]
     result.report.assessments[0].findings = [Finding(severity=Severity.REVIEW, category="evidence", message="m")]
     app.render_entries(result, books.context)
@@ -326,8 +411,10 @@ def test_render_entries_without_issues(st, books, result):
     assert ":green[**validated**]" in texts(st.markdown)
 
 
-@pytest.mark.parametrize("status, element", [
-    ("complete", "success"), ("partial", "warning"), ("incomplete", "error"), ("unavailable", "error")])
+@pytest.mark.parametrize(
+    "status, element",
+    [("complete", "success"), ("partial", "warning"), ("incomplete", "error"), ("unavailable", "error")],
+)
 def test_render_statements_banner_matches_ledger_status(st, result, status, element):
     result.ledger_status = status
     app.render_statements(result, "EUR")
@@ -335,8 +422,9 @@ def test_render_statements_banner_matches_ledger_status(st, result, status, elem
 
 
 def test_render_statements_stops_without_statements(st):
-    r = SimpleNamespace(ledger_status="unavailable", notes=["no proposal"], balance_sheet=None,
-                        unreferenced_documents=["D002"])
+    r = SimpleNamespace(
+        ledger_status="unavailable", notes=["no proposal"], balance_sheet=None, unreferenced_documents=["D002"]
+    )
     app.render_statements(r, "EUR")
     assert "- no proposal" in texts(st.markdown)
     assert "informational" in texts(st.info) and "D002" in texts(st.info)
@@ -357,14 +445,23 @@ def test_render_statements_exclusions_imbalances_and_no_bank(st, result):
     result.excluded = {"E2": "needs_review"}
     result.unreferenced_documents = []
     result.bank_reconciliation = []
-    result.trial_balance = TrialBalance(rows=[TrialBalanceRow(code="1", name="x", debit=Decimal("1"), credit=Decimal("0"))],
-                                        total_debit=Decimal("1"), total_credit=Decimal("0"))
+    result.trial_balance = TrialBalance(
+        rows=[TrialBalanceRow(code="1", name="x", debit=Decimal("1"), credit=Decimal("0"))],
+        total_debit=Decimal("1"),
+        total_credit=Decimal("0"),
+    )
     result.balance_sheet.total_assets += 1
-    result.general_ledger = [LedgerAccount(code="3000", name="Cap", opening=Decimal("-5"), rows=[], closing=Decimal("-5"))]
+    result.general_ledger = [
+        LedgerAccount(code="3000", name="Cap", opening=Decimal("-5"), rows=[], closing=Decimal("-5"))
+    ]
     app.render_statements(result, "EUR")
     assert "E2 (:orange[**needs_review**])" in texts(st.markdown)
     captions = texts(st.caption)
-    assert "Not available: no bank statement" in captions and "NOT balanced ❌" in captions and "Does NOT balance ❌" in captions
+    assert (
+        "Not available: no bank statement" in captions
+        and "NOT balanced ❌" in captions
+        and "Does NOT balance ❌" in captions
+    )
     assert st.dataframe.call_count == 3  # P&L, TB, BS; no recon, no ledger rows
     st.info.assert_not_called()  # every document referenced: no diagnostic
 

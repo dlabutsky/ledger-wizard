@@ -83,4 +83,5 @@ def test_runtime_code_never_references_expected_answers():
         text = path.read_text(encoding="utf-8")
         assert "tests/expected" not in text and "expected/" not in text, path
 
+
 pytestmark = pytest.mark.integration

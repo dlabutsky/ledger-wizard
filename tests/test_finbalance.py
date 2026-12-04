@@ -58,19 +58,32 @@ def test_gold_postings_replay_to_gold_balance_sheet(record_id):
     s = load_scenario(scenario_name(record_id))
     g = gold(record_id)
     code = {a.name: a.code for a in s.context.accounts}
-    entries = [JournalEntry.model_validate({
-        "entry_id": f"G{i}", "date": p["posting_date"], "description": p["label"], "event_type": "x",
-        "document_ref": "x", "currency": s.context.currency, "evidence": [],
-        "lines": [{"account": code[p["debit_account"]], "side": "debit", "amount": str(p["amount"])},
-                  {"account": code[p["credit_account"]], "side": "credit", "amount": str(p["amount"])}],
-    }) for i, p in enumerate(g["expected_entries"])]
+    entries = [
+        JournalEntry.model_validate(
+            {
+                "entry_id": f"G{i}",
+                "date": p["posting_date"],
+                "description": p["label"],
+                "event_type": "x",
+                "document_ref": "x",
+                "currency": s.context.currency,
+                "evidence": [],
+                "lines": [
+                    {"account": code[p["debit_account"]], "side": "debit", "amount": str(p["amount"])},
+                    {"account": code[p["credit_account"]], "side": "credit", "amount": str(p["amount"])},
+                ],
+            }
+        )
+        for i, p in enumerate(g["expected_entries"])
+    ]
     bs = balance_sheet(s.context, post(s.context.opening_balances, entries))
     ours = {x.name: x.amount for x in bs.assets + bs.liabilities + bs.equity if x.name != "Current period result"}
     assert ours == gold_balance_by_name(g["expected_balance_sheet"])
     exp = g["expected_balance_sheet"]
     assert bs.equity[-1].amount == Decimal(str(exp["equity"]["Retained Earnings"]))
     assert (bs.total_assets, bs.total_liabilities, bs.total_equity) == tuple(
-        Decimal(str(exp[k])) for k in ("total_assets", "total_liabilities", "total_equity"))
+        Decimal(str(exp[k])) for k in ("total_assets", "total_liabilities", "total_equity")
+    )
 
 
 def entry_key(debit, credit, amount, date, doc_refs):
@@ -93,8 +106,10 @@ def test_mock_run_end_to_end(record_id):
         (cr,) = [ln for ln in e.lines if ln.side == "credit"]
         assert dr.amount == cr.amount
         ours.append(entry_key(name[dr.account], name[cr.account], dr.amount, e.date, {ev.doc_id for ev in e.evidence}))
-    expected = [entry_key(p["debit_account"], p["credit_account"], p["amount"], p["posting_date"], p["doc_refs"])
-                for p in g["expected_entries"]]
+    expected = [
+        entry_key(p["debit_account"], p["credit_account"], p["amount"], p["posting_date"], p["doc_refs"])
+        for p in g["expected_entries"]
+    ]
     assert sorted(ours) == sorted(expected)
 
     exp = g["expected_balance_sheet"]

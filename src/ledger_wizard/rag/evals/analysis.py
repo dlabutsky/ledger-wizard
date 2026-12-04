@@ -36,16 +36,30 @@ def load_report(path: Path) -> dict[str, Any]:
 def describe(report: dict[str, Any]) -> dict[str, Any]:
     """The configuration a report recorded (missing fields stay None)."""
     cfg, st = report["config"], report["settings"]
-    return {"pipeline": cfg.get("pipeline", "standard"), "top_k": cfg.get("top_k"), "mode": cfg.get("mode"),
-            "rerank": cfg.get("rerank"), "candidates": cfg.get("candidates"), "generation": cfg.get("generation"),
-            "model": st.get("model"), "created": report.get("created"), "git_commit": report.get("git_commit"),
-            "manifest": "present" if report.get("manifest") else "absent (report predates manifests)",
-            "questions": len(report["questions"]), "stopped": report.get("stopped") or ""}
+    return {
+        "pipeline": cfg.get("pipeline", "standard"),
+        "top_k": cfg.get("top_k"),
+        "mode": cfg.get("mode"),
+        "rerank": cfg.get("rerank"),
+        "candidates": cfg.get("candidates"),
+        "generation": cfg.get("generation"),
+        "model": st.get("model"),
+        "created": report.get("created"),
+        "git_commit": report.get("git_commit"),
+        "manifest": "present" if report.get("manifest") else "absent (report predates manifests)",
+        "questions": len(report["questions"]),
+        "stopped": report.get("stopped") or "",
+    }
 
 
-def analyze_report(report: dict[str, Any], references: dict[str, Any], label: str,
-                   annotation_sets: list[AnnotationSet] = (), report_name: str = "",
-                   report_sha256: str | None = None) -> dict[str, Any]:
+def analyze_report(
+    report: dict[str, Any],
+    references: dict[str, Any],
+    label: str,
+    annotation_sets: list[AnnotationSet] = (),
+    report_name: str = "",
+    report_sha256: str | None = None,
+) -> dict[str, Any]:
     """Deterministic metrics, recorded usage and the annotations of one saved report. ``references`` is the result of
     ``dataset.resolve_references`` for this report: only questions whose identity it confirmed are graded."""
     prices, transport = report_prices(report["settings"]), recorded_transport(report)
@@ -63,13 +77,18 @@ def analyze_report(report: dict[str, Any], references: dict[str, Any], label: st
             rejected.append({"evaluator": a.evaluator.model_dump(), "problems": identity["problems"]})
             continue
         annotations.setdefault(a.evaluator.type, []).append(summarize(a, ids) | {"identity": identity["status"]})
-    return {"label": label, "report": report_name, "config": describe(report),
-            "references": {k: v for k, v in references.items() if k != "references"},
-            "metrics": graded["summary"]["metrics"], "by_category": graded["summary"]["by_category"],
-            "usage": run_usage([question_usage(e, prices, "recorded", transport) for e in report["questions"]],
-                               prices),
-            "annotations": annotations, "rejected_annotations": rejected,
-            "failed_cases": failed_cases(graded_entries, graded)}
+    return {
+        "label": label,
+        "report": report_name,
+        "config": describe(report),
+        "references": {k: v for k, v in references.items() if k != "references"},
+        "metrics": graded["summary"]["metrics"],
+        "by_category": graded["summary"]["by_category"],
+        "usage": run_usage([question_usage(e, prices, "recorded", transport) for e in report["questions"]], prices),
+        "annotations": annotations,
+        "rejected_annotations": rejected,
+        "failed_cases": failed_cases(graded_entries, graded),
+    }
 
 
 def failed_cases(entries: list[dict[str, Any]], graded: dict[str, Any]) -> list[dict[str, Any]]:
@@ -78,23 +97,41 @@ def failed_cases(entries: list[dict[str, Any]], graded: dict[str, Any]) -> list[
     out = []
     for e in entries:
         g, res = graded["per_question"][e["id"]], e["result"]
-        reasons = [r for r, hit in (("status mismatch", not g["status_acceptable"]),
-                                    ("citation failure", g["citation_state"] == "failed"),
-                                    ("infrastructure error", g["infrastructure_error"]),
-                                    ("did not submit", g["termination"] not in (None, "submitted")),
-                                    ("required sources missing from context",
-                                     g["required_sources_in_context"] is False)) if hit]
+        reasons = [
+            r
+            for r, hit in (
+                ("status mismatch", not g["status_acceptable"]),
+                ("citation failure", g["citation_state"] == "failed"),
+                ("infrastructure error", g["infrastructure_error"]),
+                ("did not submit", g["termination"] not in (None, "submitted")),
+                ("required sources missing from context", g["required_sources_in_context"] is False),
+            )
+            if hit
+        ]
         if reasons:
-            out.append({"id": e["id"], "category": e.get("category"), "reasons": reasons, "status": g["status"],
-                        "outcome": g["outcome"], "citation_state": g["citation_state"],
-                        "citation_problems": res.get("citation_problems") or [], "termination": g["termination"],
-                        "answer": (res.get("answer") or {}).get("answer", res.get("error", ""))[:400]})
+            out.append(
+                {
+                    "id": e["id"],
+                    "category": e.get("category"),
+                    "reasons": reasons,
+                    "status": g["status"],
+                    "outcome": g["outcome"],
+                    "citation_state": g["citation_state"],
+                    "citation_problems": res.get("citation_problems") or [],
+                    "termination": g["termination"],
+                    "answer": (res.get("answer") or {}).get("answer", res.get("error", ""))[:400],
+                }
+            )
     return out
 
 
-def historical_comparison(runs: list[tuple[str, Path]], dataset: Path = DATASET,
-                          annotation_sets: list[AnnotationSet] = (), regrade: bool = False,
-                          history: Any = None) -> dict[str, Any]:
+def historical_comparison(
+    runs: list[tuple[str, Path]],
+    dataset: Path = DATASET,
+    annotation_sets: list[AnnotationSet] = (),
+    regrade: bool = False,
+    history: Any = None,
+) -> dict[str, Any]:
     """Several saved configurations of the same questions, side by side, with the practical trade-offs between
     retrieval depth and additional agentic calls (descriptive only: one recording per configuration). Each report
     is graded with the references it was graded with (``resolve_references``; raises if they changed and
@@ -102,26 +139,56 @@ def historical_comparison(runs: list[tuple[str, Path]], dataset: Path = DATASET,
     analyses = []
     for label, p in runs:
         report = load_report(p)
-        analyses.append(analyze_report(report, resolve_references(report, dataset, regrade, history), label,
-                                       annotation_sets, Path(p).name, report_fingerprint(p)))
-    rows = [{"label": a["label"], **{k: a["config"][k] for k in ("pipeline", "top_k", "questions")},
-             "status_match": a["metrics"]["status_match"],
-             "required_sources_in_context": a["metrics"]["required_sources_in_context"],
-             "answers_citations_verified": a["metrics"]["answers_citations_verified"],
-             "citations_structurally_valid": a["metrics"]["citations_structurally_valid"],
-             "model_calls": a["usage"]["logical_invocations"], "input_tokens": a["usage"]["input_tokens"],
-             "output_tokens": a["usage"]["output_tokens"], "est_cost_usd": a["usage"]["est_cost_usd"],
-             "latency_ms": a["metrics"]["latency_ms"],
-             "references": a["references"]["status"],
-             "answer_quality": {kind: [s["correct"] | {"evaluator": s["evaluator"]["id"], "annotated": s["annotated"],
-                                                       "stated_totals": s["stated_totals"]} for s in sets]
-                                for kind, sets in a["annotations"].items()}}
-            for a in analyses]
-    return {"runs": rows, "analyses": analyses, "trade_offs": trade_offs(rows),
-            "note": ("One recorded run per configuration of the same 15 questions: differences describe these "
-                     "recordings, not run-to-run variation, and support no claim of statistical significance. "
-                     "Status match is not answer accuracy; answer quality comes from annotations, labelled by "
-                     "evaluator type.")}
+        analyses.append(
+            analyze_report(
+                report,
+                resolve_references(report, dataset, regrade, history),
+                label,
+                annotation_sets,
+                Path(p).name,
+                report_fingerprint(p),
+            )
+        )
+    rows = [
+        {
+            "label": a["label"],
+            **{k: a["config"][k] for k in ("pipeline", "top_k", "questions")},
+            "status_match": a["metrics"]["status_match"],
+            "required_sources_in_context": a["metrics"]["required_sources_in_context"],
+            "answers_citations_verified": a["metrics"]["answers_citations_verified"],
+            "citations_structurally_valid": a["metrics"]["citations_structurally_valid"],
+            "model_calls": a["usage"]["logical_invocations"],
+            "input_tokens": a["usage"]["input_tokens"],
+            "output_tokens": a["usage"]["output_tokens"],
+            "est_cost_usd": a["usage"]["est_cost_usd"],
+            "latency_ms": a["metrics"]["latency_ms"],
+            "references": a["references"]["status"],
+            "answer_quality": {
+                kind: [
+                    s["correct"]
+                    | {
+                        "evaluator": s["evaluator"]["id"],
+                        "annotated": s["annotated"],
+                        "stated_totals": s["stated_totals"],
+                    }
+                    for s in sets
+                ]
+                for kind, sets in a["annotations"].items()
+            },
+        }
+        for a in analyses
+    ]
+    return {
+        "runs": rows,
+        "analyses": analyses,
+        "trade_offs": trade_offs(rows),
+        "note": (
+            "One recorded run per configuration of the same 15 questions: differences describe these "
+            "recordings, not run-to-run variation, and support no claim of statistical significance. "
+            "Status match is not answer accuracy; answer quality comes from annotations, labelled by "
+            "evaluator type."
+        ),
+    }
 
 
 def trade_offs(rows: list[dict[str, Any]]) -> list[str]:
@@ -137,5 +204,6 @@ def trade_offs(rows: list[dict[str, Any]]) -> list[str]:
             f"top-k {top_k}: agentic used {agent['model_calls']} model calls vs {std['model_calls']}, "
             f"{agent['input_tokens']:,} vs {std['input_tokens']:,} input tokens, est. ${agent['est_cost_usd']:.4f} vs "
             f"${std['est_cost_usd']:.4f}, mean latency {agent['latency_ms']['mean']} vs {std['latency_ms']['mean']} "
-            f"ms; required sources in context {cov_a['n']}/{cov_a['of']} vs {cov_s['n']}/{cov_s['of']}")
+            f"ms; required sources in context {cov_a['n']}/{cov_a['of']} vs {cov_s['n']}/{cov_s['of']}"
+        )
     return out

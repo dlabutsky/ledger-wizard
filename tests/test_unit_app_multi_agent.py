@@ -26,7 +26,8 @@ def ma(ui, index, monkeypatch):  # noqa: F811
     index.results = {"NW-118": [INV]}
     env = SimpleNamespace(choice=app.OWN_QUESTION, calls=[], result=None)
     ui.st.radio.side_effect = lambda label, options, **kw: (
-        env.choice if label == "Demonstration" else MULTI if label == "Pipeline" else options[0])
+        env.choice if label == "Demonstration" else MULTI if label == "Pipeline" else options[0]
+    )
 
     def fake_ask(client, embedder, scenario, question, **kw):
         env.calls.append((embedder, scenario.name, question, kw))
@@ -42,8 +43,15 @@ def accepted():
 
 def held():
     bad = [(INV.hit.chunk_id, "EUR 900.00")]
-    return run_workflow(Model(message(search("NW-118")), message(answer(cites=bad)), rv("accept"),
-                              message(answer(cites=bad)), rv("accept")))
+    return run_workflow(
+        Model(
+            message(search("NW-118")),
+            message(answer(cites=bad)),
+            rv("accept"),
+            message(answer(cites=bad)),
+            rv("accept"),
+        )
+    )
 
 
 def test_the_default_pipeline_is_unchanged_and_multi_agent_is_opt_in():
@@ -90,8 +98,12 @@ def test_nothing_runs_without_a_question_model_or_loadable_models(ma, monkeypatc
 
 
 def test_a_stored_result_is_shown_only_for_the_same_question_and_choice(ma):
-    ma.st.session_state[app.MULTI_AGENT_KEY] = {"scenario": "a_normal", "choice": app.OWN_QUESTION,
-                                                "question": "other", "result": accepted()}
+    ma.st.session_state[app.MULTI_AGENT_KEY] = {
+        "scenario": "a_normal",
+        "choice": app.OWN_QUESTION,
+        "question": "other",
+        "result": accepted(),
+    }
     app.render_multi_agent(DEMO_SCENARIO, Settings(), "client", app.ChunkingConfig())
     assert not ma.st.graphviz_chart.called
     ma.st.session_state[app.MULTI_AGENT_KEY]["question"] = "What is due?"
@@ -105,9 +117,14 @@ def test_a_result_without_reviews_shows_no_review_table(ma, monkeypatch):
     assert app.multi_agent_review_rows(held())[0]["Decision"] == "accept"
     row = app.multi_agent_usage_rows(accepted())[1]
     assert row.pop("Generation latency (ms)") >= 0
-    assert row == {"Role": "reviewer", "Model calls": 1, "Searches": "",
-                   "Input tokens": 1200, "Output tokens": 80,
-                   "Est. cost (USD)": Settings().estimate_cost(1200, 80)}
+    assert row == {
+        "Role": "reviewer",
+        "Model calls": 1,
+        "Searches": "",
+        "Input tokens": 1200,
+        "Output tokens": 80,
+        "Est. cost (USD)": Settings().estimate_cost(1200, 80),
+    }
     monkeypatch.setattr(multi_agent, "preflight_error", lambda *a: "retrieval preflight failed: stale")
     app._render_multi_agent_result(run_workflow(Model()))
     assert "NOT PUBLISHED" in texts(ma.st.error) and "Reviewer decisions" not in texts(ma.st.markdown)

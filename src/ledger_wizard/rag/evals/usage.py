@@ -74,8 +74,9 @@ def transport_attempts(invocations: int, execution: str, transport: dict[str, An
     return None, "unknown: SDK retries " + ("not recorded" if observed is None else f"= {observed}")
 
 
-def question_usage(entry: dict[str, Any], prices: dict[str, float], execution: str,
-                   transport: dict[str, Any] | None = None) -> dict[str, Any]:
+def question_usage(
+    entry: dict[str, Any], prices: dict[str, float], execution: str, transport: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Usage of one recorded question (see the module docstring)."""
     calls = entry["model_calls"]
     responses = [c["response"] for c in calls if "response" in c]
@@ -87,13 +88,20 @@ def question_usage(entry: dict[str, Any], prices: dict[str, float], execution: s
     interrupted = sum("response" not in c and "error" not in c for c in calls)  # marked, or cut off before marking
     attempts, basis = transport_attempts(len(calls), execution, transport)
     return {
-        "execution": execution, "logical_invocations": len(calls), "provider_responses": len(responses),
-        "failed_requests": failed, "interrupted_requests": interrupted,
-        "refused_invocations": entry.get("refused_invocations", 0), "responses_without_usage": without_usage,
+        "execution": execution,
+        "logical_invocations": len(calls),
+        "provider_responses": len(responses),
+        "failed_requests": failed,
+        "interrupted_requests": interrupted,
+        "refused_invocations": entry.get("refused_invocations", 0),
+        "responses_without_usage": without_usage,
         "usage_unknown_requests": failed + interrupted + without_usage,
         "conversion_failures": int(conversion_failed(entry["result"], calls)),
-        "derived_transport_attempts": attempts, "transport_basis": basis, "observed_http_attempts": None,
-        "input_tokens": input_tokens, "output_tokens": output_tokens,
+        "derived_transport_attempts": attempts,
+        "transport_basis": basis,
+        "observed_http_attempts": None,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "est_cost_usd": estimate_cost(input_tokens, output_tokens, prices),
         "incurred": execution == "live",
     }
@@ -101,9 +109,18 @@ def question_usage(entry: dict[str, Any], prices: dict[str, float], execution: s
 
 def run_usage(per_question: list[dict[str, Any]], prices: dict[str, float]) -> dict[str, Any]:
     """Run totals as the sum of the questions (so they always reconcile), plus what was incurred now."""
-    keys = ("logical_invocations", "provider_responses", "failed_requests", "interrupted_requests",
-            "refused_invocations", "responses_without_usage", "usage_unknown_requests", "conversion_failures",
-            "input_tokens", "output_tokens")
+    keys = (
+        "logical_invocations",
+        "provider_responses",
+        "failed_requests",
+        "interrupted_requests",
+        "refused_invocations",
+        "responses_without_usage",
+        "usage_unknown_requests",
+        "conversion_failures",
+        "input_tokens",
+        "output_tokens",
+    )
     totals: dict[str, Any] = {k: sum(q[k] for q in per_question) for k in keys}
     attempts = [q["derived_transport_attempts"] for q in per_question]
     totals["derived_transport_attempts"] = None if None in attempts else sum(attempts)  # unknown if any is
@@ -111,8 +128,10 @@ def run_usage(per_question: list[dict[str, Any]], prices: dict[str, float]) -> d
     totals["est_cost_usd"] = round(sum(q["est_cost_usd"] for q in per_question), 6)
     totals["incurred_est_cost_usd"] = round(sum(q["est_cost_usd"] for q in per_question if q["incurred"]), 6)
     totals["prices"] = prices
-    totals["note"] = ("estimated from the stated prices (sum of per-question costs rounded to 6 decimals), not "
-                      "provider billing; missing provider usage is unknown, not zero")
+    totals["note"] = (
+        "estimated from the stated prices (sum of per-question costs rounded to 6 decimals), not "
+        "provider billing; missing provider usage is unknown, not zero"
+    )
     return totals
 
 
@@ -127,5 +146,8 @@ def recorded_transport(report: dict[str, Any]) -> dict[str, Any]:
         return {"sdk_max_retries": None, "basis": "no transport: stand-in model"}
     if configured is None:
         return {"sdk_max_retries": None, "basis": "not recorded"}
-    return {"sdk_max_retries": None, "configured_sdk_max_retries": configured,
-            "basis": "configured in the report (the CLI passed it to the client); not observed"}
+    return {
+        "sdk_max_retries": None,
+        "configured_sdk_max_retries": configured,
+        "basis": "configured in the report (the CLI passed it to the client); not observed",
+    }

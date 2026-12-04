@@ -97,7 +97,9 @@ def test_dense_mode_keeps_dense_order_and_scores(backends):
     assert backends.dense_calls == [("where is NW-118", 4, "memo", "ledgerwizard_documents")]
     assert backends.chunk_calls == [] and backends.bm25_calls == []
     assert [(h.rank, h.hit.doc_id, h.score, h.dense_rank, h.dense_score, h.bm25_rank, h.rrf_score) for h in r.hits] == [
-        (1, "D1", 0.9, 1, 0.9, None, None), (2, "D2", 0.8, 2, 0.8, None, None)]
+        (1, "D1", 0.9, 1, 0.9, None, None),
+        (2, "D2", 0.8, 2, 0.8, None, None),
+    ]
     assert (r.mode, r.reranked, r.candidates) == ("dense", False, 4)
     assert set(r.timings_ms) == {"dense", "retrieval", "total"}
 
@@ -112,7 +114,9 @@ def test_bm25_mode_never_embeds_the_query(backends):
     assert backends.dense_calls == [] and backends.chunk_calls == [("s1", "ledgerwizard_documents")]
     assert backends.bm25_calls == [(["all chunks"], "NW-118", 5, "x")]
     assert [(h.hit.doc_id, h.score, h.bm25_rank, h.bm25_score, h.dense_rank) for h in r.hits] == [
-        ("D3", 2.5, 1, 2.5, None), ("D1", 1.1, 2, 1.1, None)]
+        ("D3", 2.5, 1, 2.5, None),
+        ("D1", 1.1, 2, 1.1, None),
+    ]
     assert set(r.timings_ms) == {"bm25", "retrieval", "total"}
 
 
@@ -193,7 +197,9 @@ def test_reranking_reorders_the_candidate_set_before_top_k(backends):
     r = run("dense", top_k=2, candidates=3, reranker=reranker)
     assert reranker.calls == [("where is NW-118", ["p1", "p2", "p3"])]  # every candidate, not just the top-k
     assert [(h.rank, h.hit.doc_id, h.score, h.rerank_score, h.dense_rank) for h in r.hits] == [
-        (1, "D2", 3.0, 3.0, 2), (2, "D3", 3.0, 3.0, 3)]  # tie keeps the retrieval order
+        (1, "D2", 3.0, 3.0, 2),
+        (2, "D3", 3.0, 3.0, 3),
+    ]  # tie keeps the retrieval order
     assert r.reranked and "rerank" in r.timings_ms
 
 
@@ -204,13 +210,16 @@ def test_no_candidates_means_no_reranker_call(backends):
     assert "rerank" not in r.timings_ms
 
 
-@pytest.mark.parametrize("kwargs, message", [
-    ({"mode": "sparse"}, "mode must be one of dense, bm25, hybrid"),
-    ({"top_k": 0}, "top_k <= candidates"),
-    ({"top_k": 6, "candidates": 5}, "top_k <= candidates"),
-    ({"candidates": 51}, "candidates <= 50"),
-    ({"query": "   "}, "query is empty"),
-])
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"mode": "sparse"}, "mode must be one of dense, bm25, hybrid"),
+        ({"top_k": 0}, "top_k <= candidates"),
+        ({"top_k": 6, "candidates": 5}, "top_k <= candidates"),
+        ({"candidates": 51}, "candidates <= 50"),
+        ({"query": "   "}, "query is empty"),
+    ],
+)
 def test_invalid_requests_are_rejected_before_any_search(backends, kwargs, message):
     args = {"mode": "hybrid", "query": "q", "top_k": 3, "candidates": 5} | kwargs
     with pytest.raises(ValueError, match=message):
@@ -230,8 +239,9 @@ def pair_tokenizer() -> Tokenizer:
     vocab = {w: i for i, w in enumerate(["[UNK]", "[CLS]", "[SEP]", "invoice", "bank", "payment"])}
     tok = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
     tok.pre_tokenizer = Whitespace()
-    tok.post_processor = TemplateProcessing(single="[CLS] $A [SEP]", pair="[CLS] $A [SEP] $B [SEP]",
-                                            special_tokens=[("[CLS]", 1), ("[SEP]", 2)])
+    tok.post_processor = TemplateProcessing(
+        single="[CLS] $A [SEP]", pair="[CLS] $A [SEP] $B [SEP]", special_tokens=[("[CLS]", 1), ("[SEP]", 2)]
+    )
     tok.enable_truncation(max_length=5)  # FastEmbed truncates; the wrapper must measure without it
     return tok
 
@@ -253,6 +263,7 @@ class FakeCrossEncoder:
 @pytest.fixture
 def cross_encoder(monkeypatch, tmp_path):
     import fastembed.rerank.cross_encoder as module
+
     monkeypatch.setattr(module, "TextCrossEncoder", FakeCrossEncoder)
     monkeypatch.setattr(rerank.CrossEncoderReranker, "max_tokens", 8)
     return rerank.CrossEncoderReranker(cache_dir=tmp_path), FakeCrossEncoder.instances[-1]
@@ -266,6 +277,7 @@ def test_reranker_loads_the_selected_model_on_cpu(cross_encoder, tmp_path):
 
 def test_reranker_default_cache_dir(monkeypatch, tmp_path):
     import fastembed.rerank.cross_encoder as module
+
     monkeypatch.setattr(module, "TextCrossEncoder", FakeCrossEncoder)
     monkeypatch.setenv("LEDGERWIZARD_MODEL_CACHE", str(tmp_path / "models"))
     rerank.CrossEncoderReranker()
@@ -303,10 +315,16 @@ def test_is_reranker_cached_uses_default_dir(monkeypatch, tmp_path):
 # ------------------------------------------------------------------ retrieval preflight (review 10.3 F5)
 
 
-@pytest.mark.parametrize("mode, top_k, candidates, rrf_k, message", [
-    ("semantic", 5, 20, 60, "mode must be one of"), ("hybrid", 0, 20, 60, "require 1 <= top_k"),
-    ("hybrid", 6, 5, 60, "require 1 <= top_k"), ("hybrid", 5, 500, 60, "require 1 <= top_k"),
-    ("hybrid", 5, 20, 0, "RRF constant k must be at least 1")])
+@pytest.mark.parametrize(
+    "mode, top_k, candidates, rrf_k, message",
+    [
+        ("semantic", 5, 20, 60, "mode must be one of"),
+        ("hybrid", 0, 20, 60, "require 1 <= top_k"),
+        ("hybrid", 6, 5, 60, "require 1 <= top_k"),
+        ("hybrid", 5, 500, 60, "require 1 <= top_k"),
+        ("hybrid", 5, 20, 0, "RRF constant k must be at least 1"),
+    ],
+)
 def test_invalid_retrieval_settings_are_rejected_before_any_search(mode, top_k, candidates, rrf_k, message):
     with pytest.raises(ValueError, match=message):
         search.validate_settings(mode, top_k, candidates, rrf_k)

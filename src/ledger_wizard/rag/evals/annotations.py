@@ -58,6 +58,7 @@ class Evaluator(BaseModel):
 class StatedTotals(BaseModel):
     """Totals a review stated for a whole run without per-question grades (13.2). They are reported as stated and
     never converted into per-question annotations."""
+
     model_config = ConfigDict(extra="forbid")
     correct: int
     of: int
@@ -86,6 +87,7 @@ class AnnotationSet(BaseModel):
 class WorkflowDecision(BaseModel):
     """A human decision in the review workflow (approve or reject a paused candidate). It records who submitted the
     decision and what it relied on; it is not an answer-quality grade and never counts as a human annotation."""
+
     model_config = ConfigDict(extra="forbid")
     kind: Literal["workflow_decision"] = "workflow_decision"
     report: str
@@ -116,8 +118,9 @@ def _load_dir(directory: Path, load: Any, errors: list[str] | None) -> list[Any]
 
 def load_decision_dir(directory: Path, errors: list[str] | None = None) -> list[WorkflowDecision]:
     """Every ``*.json`` workflow decision in a directory (none if it does not exist)."""
-    return _load_dir(directory, lambda p: WorkflowDecision.model_validate(json.loads(p.read_text(encoding="utf-8"))),
-                     errors)
+    return _load_dir(
+        directory, lambda p: WorkflowDecision.model_validate(json.loads(p.read_text(encoding="utf-8"))), errors
+    )
 
 
 def report_fingerprint(path: Path) -> str:
@@ -127,18 +130,23 @@ def report_fingerprint(path: Path) -> str:
 
 def candidate_fingerprint(question_id: str, question: str, answer: Any) -> str:
     """SHA-256 of what a grade is about: the question and the recorded candidate answer (status, text, citations)."""
-    return hashlib.sha256(json.dumps({"id": question_id, "question": question, "answer": answer}, sort_keys=True,
-                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            {"id": question_id, "question": question, "answer": answer}, sort_keys=True, ensure_ascii=False
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def report_candidates(report: dict[str, Any]) -> dict[str, str]:
     """Candidate fingerprints of a saved RAG evaluation report, by question id."""
-    return {e["id"]: candidate_fingerprint(e["id"], e["question"], e["result"].get("answer"))
-            for e in report["questions"]}
+    return {
+        e["id"]: candidate_fingerprint(e["id"], e["question"], e["result"].get("answer")) for e in report["questions"]
+    }
 
 
-def check_identity(annotation_set: AnnotationSet, candidates: dict[str, str],
-                   report_sha256: str | None = None) -> dict[str, Any]:
+def check_identity(
+    annotation_set: AnnotationSet, candidates: dict[str, str], report_sha256: str | None = None
+) -> dict[str, Any]:
     """Whether a set grades this report's actual candidates: ``verified`` (report and every candidate fingerprint
     match), ``partially_verifiable`` (fingerprints missing) or ``incompatible`` (a fingerprint contradicts the
     report). Annotations for question ids the report does not contain are listed in ``unknown_question_ids``."""
@@ -154,8 +162,12 @@ def check_identity(annotation_set: AnnotationSet, candidates: dict[str, str],
             problems.append(f"{a.question_id}: candidate fingerprint differs")
     complete = bool(annotation_set.report_sha256 and report_sha256) and missing == 0
     status = "incompatible" if problems else ("verified" if complete else "partially_verifiable")
-    return {"status": status, "problems": problems, "unknown_question_ids": unknown,
-            "annotations_without_candidate_fingerprint": missing}
+    return {
+        "status": status,
+        "problems": problems,
+        "unknown_question_ids": unknown,
+        "annotations_without_candidate_fingerprint": missing,
+    }
 
 
 def load_annotation_set(path: Path) -> AnnotationSet:
@@ -182,25 +194,31 @@ def summarize(annotation_set: AnnotationSet, question_ids: list[str] | None = No
     abstention = [a for a in rows if a.abstention not in SKIP]
     graded = {a.question_id for a in rows}
     return {
-        "evaluator": annotation_set.evaluator.model_dump(), "run_label": annotation_set.run_label,
-        "report": annotation_set.report, "annotated": len(rows),
+        "evaluator": annotation_set.evaluator.model_dump(),
+        "run_label": annotation_set.run_label,
+        "report": annotation_set.report,
+        "annotated": len(rows),
         "excluded_unknown_ids": len(annotation_set.annotations) - len(rows),
         "stated_totals": None if annotation_set.stated_totals is None else annotation_set.stated_totals.model_dump(),
         "ungraded": None if question_ids is None else len([q for q in question_ids if q not in graded]),
         "correctness": dict(Counter(a.correctness for a in rows)),
         "correct": _rate(sum(a.correctness == "correct" for a in assessable), len(assessable)),
-        "correct_or_partial": _rate(sum(a.correctness in ("correct", "partially_correct") for a in assessable),
-                                    len(assessable)),
-        "complete": _rate(sum(a.completeness == "complete" for a in rows), sum(a.completeness not in SKIP
-                                                                                for a in rows)),
-        "evidence_supported": _rate(sum(a.evidence_support == "supported" for a in rows),
-                                    sum(a.evidence_support not in SKIP for a in rows)),
+        "correct_or_partial": _rate(
+            sum(a.correctness in ("correct", "partially_correct") for a in assessable), len(assessable)
+        ),
+        "complete": _rate(
+            sum(a.completeness == "complete" for a in rows), sum(a.completeness not in SKIP for a in rows)
+        ),
+        "evidence_supported": _rate(
+            sum(a.evidence_support == "supported" for a in rows), sum(a.evidence_support not in SKIP for a in rows)
+        ),
         "appropriate_abstentions": _rate(sum(a.abstention == "appropriate" for a in abstention), len(abstention)),
     }
 
 
-def agreement(reference: AnnotationSet, other: AnnotationSet, field: str = "correctness",
-              question_ids: list[str] | None = None) -> dict[str, Any]:
+def agreement(
+    reference: AnnotationSet, other: AnnotationSet, field: str = "correctness", question_ids: list[str] | None = None
+) -> dict[str, Any]:
     """Agreement of ``other`` with ``reference`` on one label, over the candidates both graded. Pairs where either
     side is ``not_assessable`` / ``not_applicable`` are counted apart and left out of the agreement denominators.
     Cohen's kappa is reported with its pair count; it is undefined (None) when chance agreement is 1.
@@ -213,6 +231,7 @@ def agreement(reference: AnnotationSet, other: AnnotationSet, field: str = "corr
         raise ValueError(f"annotation sets grade different reports: {reference.report} vs {other.report}")
     if reference.report_sha256 and other.report_sha256 and reference.report_sha256 != other.report_sha256:
         raise ValueError("annotation sets grade different versions of the report (report fingerprints differ)")
+
     def known(q: str) -> bool:
         return question_ids is None or q in question_ids
 
@@ -224,7 +243,8 @@ def agreement(reference: AnnotationSet, other: AnnotationSet, field: str = "corr
         if a and b and a != b:
             raise ValueError(f"{q}: the two sets grade different candidate answers (fingerprints differ)")
     backed = bool(reference.report_sha256 and other.report_sha256) and all(
-        ref_rows[q].candidate_sha256 and oth_rows[q].candidate_sha256 for q in shared)
+        ref_rows[q].candidate_sha256 and oth_rows[q].candidate_sha256 for q in shared
+    )
     ref = {q: getattr(a, field) for q, a in ref_rows.items()}
     oth = {q: getattr(a, field) for q, a in oth_rows.items()}
     excluded = [q for q in shared if {ref[q], oth[q]} & {"not_assessable", "not_applicable", "not_recorded"}]
@@ -232,14 +252,25 @@ def agreement(reference: AnnotationSet, other: AnnotationSet, field: str = "corr
     n = len(pairs)
     observed = sum(a == b for a, b in pairs) / n if n else None
     labels = sorted({x for p in pairs for x in p})
-    expected = (sum((sum(a == lab for a, _ in pairs) / n) * (sum(b == lab for _, b in pairs) / n) for lab in labels)
-                if n else None)
+    expected = (
+        sum((sum(a == lab for a, _ in pairs) / n) * (sum(b == lab for _, b in pairs) / n) for lab in labels)
+        if n
+        else None
+    )
     kappa = None if n == 0 or expected == 1 else round((observed - expected) / (1 - expected), 3)
     confusion = Counter(f"{a}->{b}" for a, b in pairs)
-    return {"field": field, "reference": reference.evaluator.model_dump(), "other": other.evaluator.model_dump(),
-            "identity": "verified" if backed else "partially_verifiable",
-            "shared_questions": len(shared), "excluded_not_assessable": len(excluded),
-            "only_in_reference": len(ref.keys() - oth.keys()), "only_in_other": len(oth.keys() - ref.keys()),
-            "pairs": n, "agreement": _rate(sum(a == b for a, b in pairs), n), "cohen_kappa": kappa,
-            "confusion": dict(sorted(confusion.items())),
-            "note": "small samples: agreement figures describe these pairs only, not a general judge quality"}
+    return {
+        "field": field,
+        "reference": reference.evaluator.model_dump(),
+        "other": other.evaluator.model_dump(),
+        "identity": "verified" if backed else "partially_verifiable",
+        "shared_questions": len(shared),
+        "excluded_not_assessable": len(excluded),
+        "only_in_reference": len(ref.keys() - oth.keys()),
+        "only_in_other": len(oth.keys() - ref.keys()),
+        "pairs": n,
+        "agreement": _rate(sum(a == b for a, b in pairs), n),
+        "cohen_kappa": kappa,
+        "confusion": dict(sorted(confusion.items())),
+        "note": "small samples: agreement figures describe these pairs only, not a general judge quality",
+    }
